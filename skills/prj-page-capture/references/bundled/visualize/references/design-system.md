@@ -11,7 +11,7 @@ Apply these defaults. They are opinionated and tested — override only when use
 - **Chart.js: DOM-ready lifecycle** — Use the single [Chart Lifecycle Example](recipes.md#chart-lifecycle-example). Its binding handles loading and already-ready documents. If a hidden container becomes visible later, resize the managed instance after that layout change rather than registering another initializer.
 
 ### Typography
-- **Primary font:** Inter via Google Fonts CDN — `https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap`
+- **Primary font:** Use the skeleton's system font stack for offline viewing.
 - **Professional letter-spacing (Apple/Stripe-inspired):**
   - **Hero headings (h1):** `letter-spacing: -0.03em` — tight like Apple keynote titles
   - **Section headings (h2-h3):** `letter-spacing: -0.02em`
@@ -26,27 +26,21 @@ Apply these defaults. They are opinionated and tested — override only when use
   - **Labels:** `font-weight: 500` (medium)
 - **Text colors (Vercel-inspired):** Never pure white. Use `#ededed` or `var(--text)` which maps to `#f5f5f7` in dark mode. Secondary text at 60% opacity feel (`#888` or `var(--text-secondary)`)
 - **NO gradient text on headings** — use solid colors only. Gradient text looks cheap at scale.
-- **Multilingual support:** When content includes non-Latin text (Korean, Japanese, Chinese, etc.), add the appropriate Google Fonts:
-  - **Korean:** Noto Sans KR — `https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@300;400;500;600;700;800;900&display=swap`
-  - **Japanese:** Noto Sans JP — `https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@300;400;500;600;700;800;900&display=swap`
-  - **Chinese (Simplified):** Noto Sans SC — `https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@300;400;500;600;700;800;900&display=swap`
-  - **Arabic:** Noto Sans Arabic — `https://fonts.googleapis.com/css2?family=Noto+Sans+Arabic:wght@300;400;500;600;700;800;900&display=swap`
-  - Set `font-family: 'Noto Sans KR', 'Inter', sans-serif;` (CJK font first, then Inter fallback for numbers/Latin)
-  - Set `<html lang="ko">` (or appropriate language code)
+- **Multilingual support:** Select an appropriate system fallback for the script and set the document's language and direction. If the document needs a particular face or glyph coverage, embed a licensed font.
 - **Custom fonts:** When the user requests a specific font or vibe:
   - **Serif/editorial:** Lora, Playfair Display, Source Serif Pro
   - **Monospace/code:** JetBrains Mono, Fira Code, Source Code Pro
   - **Display/creative:** Space Grotesk, Outfit, Sora, Poppins
   - **Handwritten:** Caveat, Patrick Hand
-  - Always load via Google Fonts CDN: `https://fonts.googleapis.com/css2?family=FONTNAME:wght@WEIGHTS&display=swap`
+  - Follow [embedding assets](libraries.md#embedding-assets) for licensed WOFF2 and glyph coverage.
   - Update the `--font-primary` CSS var and `body { font-family: ... }` accordingly
 - **Light mode text optimization:** Use softer text colors, not harsh black:
   - Primary text: `#1a1a1a` (not #000000) for better readability
   - Secondary text: `#666666` for proper hierarchy
   - Never pure black text on white backgrounds - it's too harsh
 - **Font detection:** Infer the right font from context:
-  - Korean/Japanese/Chinese content → auto-add Noto Sans KR/JP/SC
-  - Code-heavy content (cheat sheets) → add JetBrains Mono for code blocks
+  - Korean/Japanese/Chinese content → verify script coverage with system or embedded fonts
+  - Code-heavy content (cheat sheets) → use a system monospace stack
   - Formal/editorial content → consider a serif font for headings
   - Playful/creative content → consider display fonts
 - **Monospace:** JetBrains Mono or system `'SF Mono', 'Fira Code', 'Consolas', monospace`

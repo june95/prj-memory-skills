@@ -188,7 +188,7 @@ Charts are the second most common failure. These rules are MANDATORY for every c
 ```html
 <!-- MANDATORY PATTERN FOR EVERY CHART -->
 <div role="img" aria-label="Detailed description of chart data and insights">
-  <div class="chart-container" style="height: 360px; padding: 40px; border-radius: 12px; background: var(--surface);">
+  <div class="chart-container" style="position: relative; height: 360px; padding: 40px; border-radius: 12px; background: var(--surface);">
     <canvas id="myChart" role="img" aria-label="Detailed description of chart data and insights"></canvas>
   </div>
 </div>
@@ -332,7 +332,7 @@ function bindChartLifecycle() {
 bindChartLifecycle();
 ```
 
-Keep `Chart.defaults.animation = false;` immediately after the required Chart.js CDN script in `<head>` as required by [SKILL](../SKILL.md#required-output-contract). The lifecycle example repeats the setting after checking library availability. It is valid JavaScript on its own; the full chart requires the skeleton, Chart.js, a sized canvas, and actual data.
+Inline the verified Chart.js bundle in `<head>` using [embedding assets](libraries.md#embedding-assets). The lifecycle sets `Chart.defaults.animation = false;` after checking library availability. The full chart requires the skeleton, the inline bundle, a sized canvas, and actual data.
 
 ### Styling and Configuration Details
 

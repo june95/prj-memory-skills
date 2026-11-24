@@ -232,21 +232,19 @@
   from { transform: translateX(100%); opacity: 0; }
 }
 
-.main-content {
+#main-content {
   view-transition-name: slide-it;
 }
 </style>
 
 <script>
-// Trigger: call this when swapping content
-function navigate(newHTML) {
-  if (!document.startViewTransition) {
-    document.querySelector('.main-content').innerHTML = newHTML;
-    return;
-  }
-  document.startViewTransition(() => {
-    document.querySelector('.main-content').innerHTML = newHTML;
-  });
+// Call with an authored template already present in the HTML.
+function navigate(template) {
+  const update = () => {
+    document.querySelector('#main-content').replaceChildren(template.content.cloneNode(true));
+  };
+  if (document.startViewTransition) document.startViewTransition(update);
+  else update();
 }
 </script>
 ```
@@ -1001,16 +999,8 @@ small { font-size: var(--fs-sm); }
 ### 7.3 Variable Fonts
 
 ```css
-@font-face {
-  font-family: 'Inter';
-  src: url('Inter-VariableFont.woff2') format('woff2-variations');
-  font-weight: 100 900;
-  font-style: normal;
-  font-display: swap;
-}
-
 .variable-demo {
-  font-family: 'Inter', system-ui;
+  font-family: system-ui, sans-serif;
   font-variation-settings: 'wght' 400, 'slnt' 0;
   transition: font-variation-settings 0.3s ease;
 }
@@ -1298,46 +1288,19 @@ body {
 }
 ```
 
-### 10.4 Lazy Loading & Resource Hints
+### 10.4 Embedded Images and Fonts
 
-```html
-<!-- Native lazy loading -->
-<img src="hero.jpg" alt="Hero" loading="eager" fetchpriority="high">
-<img src="below-fold.jpg" alt="" loading="lazy">
+Use data URLs or inline SVG for images. Keep images used in PNG capture available on first render. For custom fonts, embed WOFF2 as described in [embedding assets](libraries.md#embedding-assets) and preserve the glyphs used by the document.
 
-<!-- Preload critical resources -->
-<link rel="preload" href="critical-font.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="preload" href="hero.jpg" as="image" fetchpriority="high">
-
-<!-- Preconnect to external origins -->
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="dns-prefetch" href="https://analytics.example.com">
-
-<!-- Optimal font loading -->
-<style>
-@font-face {
-  font-family: 'MyFont';
-  src: url('myfont.woff2') format('woff2');
-  font-display: swap; /* Show fallback immediately, swap when ready */
-  unicode-range: U+0000-00FF; /* Only load Latin chars */
-}
-</style>
-```
-
-### 10.5 Critical CSS Pattern
+### 10.5 Inline CSS
 
 ```html
 <head>
-  <!-- Inline critical CSS for above-the-fold content -->
   <style>
-    /* Only what's needed for first paint */
     body { margin: 0; font-family: system-ui; }
     .hero { min-height: 100vh; display: grid; place-content: center; }
+    .detail { margin-block: 3rem; }
   </style>
-
-  <!-- Defer non-critical CSS -->
-  <link rel="preload" href="full-styles.css" as="style" onload="this.onload=null;this.rel='stylesheet'">
-  <noscript><link rel="stylesheet" href="full-styles.css"></noscript>
 </head>
 ```
 

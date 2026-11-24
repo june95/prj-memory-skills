@@ -1,6 +1,6 @@
 ## Mandatory HTML Skeleton
 
-**EVERY visualization MUST start from this skeleton.** Copy it, then add content. This gives you themes, print styles, Inter font, animations, menu, and hover effects — all working out of the box.
+Start every visualization with this skeleton. Follow [embedding assets](libraries.md#embedding-assets) to replace the PNG marker with verified inline code. Replace the chart marker only when the document uses Chart.js. Remove the marker for a chart-free document.
 
 **Design philosophy: CSS-first, JS-minimal.** Animations use CSS `@keyframes` and `transition` (always reliable). JavaScript is only for: menu, theme toggle, scroll observer, number counters, and PNG download. No animation libraries required.
 
@@ -11,12 +11,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>YOUR TITLE HERE</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet">
-  <!-- ADD LANGUAGE FONTS IF NEEDED: e.g. Noto Sans KR for Korean, Noto Sans JP for Japanese -->
-  <!-- <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet"> -->
-  <!-- ADD CDN LIBRARIES HERE (Chart.js, Mermaid, etc.) -->
-  <script src="https://cdn.jsdelivr.net/npm/html-to-image@1.11.11/dist/html-to-image.js"></script>
+  <!-- INLINE_PNG_BUNDLE -->
+  <!-- INLINE_CHART_BUNDLE -->
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
     :root { interpolate-size: allow-keywords; } /* Enable smooth height:auto transitions (Chrome 129+) */
@@ -38,10 +34,10 @@
     }
 
     body {
-      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      font-family: system-ui, 'Malgun Gothic', 'Apple SD Gothic Neo', sans-serif;
       background: var(--bg); color: var(--text);
       line-height: 1.6; -webkit-font-smoothing: antialiased;
-      letter-spacing: -0.01em; font-feature-settings: 'cv11', 'ss01';
+      letter-spacing: -0.01em;
       transition: background 0.3s, color 0.3s;
       scrollbar-gutter: stable;
     }
@@ -95,6 +91,10 @@
     /* Scroll-triggered: JS adds .reveal, then .visible on scroll */
     .reveal { opacity: 0; transform: translateY(24px); transition: opacity 0.6s ease, transform 0.6s ease; }
     .reveal.visible { opacity: 1; transform: translateY(0); }
+    .viz-exporting *, .viz-exporting *::before, .viz-exporting *::after {
+      animation: none !important; transition: none !important;
+    }
+    .viz-exporting .reveal { opacity: 1; transform: none; }
 
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { animation: none !important; transition: none !important; }
@@ -235,7 +235,9 @@
       if (saved === 'light' || saved === '1') return 'light';
       return window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
     }
-    var savedTheme = localStorage.getItem('viz-theme');
+    var savedTheme;
+    try { savedTheme = localStorage.getItem('viz-theme'); }
+    catch { /* Theme storage availability varies for local files. */ }
     var currentTheme = resolveTheme(savedTheme);
     function applyTheme(t) {
       var theme = resolveTheme(t);
@@ -245,7 +247,8 @@
       var label = document.getElementById('themeLabel');
       if (icon) icon.textContent = theme === 'dark' ? '🌙' : '☀️';
       if (label) label.textContent = theme === 'dark' ? 'Dark' : 'Light';
-      localStorage.setItem('viz-theme', theme);
+      try { localStorage.setItem('viz-theme', theme); }
+      catch { /* The current page can still switch themes. */ }
       currentTheme = theme;
       if (typeof onThemeChange === 'function') onThemeChange();
     }
@@ -267,9 +270,11 @@
         var target = parseFloat(el.dataset.count), prefix = el.dataset.prefix || '', suffix = el.dataset.suffix || '';
         var start = performance.now(), duration = 1200;
         (function tick(now) {
+          if (el.dataset.counted === 'done') return;
           var p = Math.min((now - start) / duration, 1), eased = 1 - Math.pow(1 - p, 3);
           el.textContent = prefix + Math.round(target * eased).toLocaleString() + suffix;
           if (p < 1) requestAnimationFrame(tick);
+          else el.dataset.counted = 'done';
         })(start);
       });
     }
@@ -283,14 +288,34 @@
 
     // === Download PNG ===
     async function downloadImage() {
-      var menu = document.querySelector('.viz-menu');
-      menu.style.display = 'none';
+      var body = document.body;
+      if (body.classList.contains('viz-exporting')) return;
+      body.classList.add('viz-exporting');
       try {
-        var url = await htmlToImage.toPng(document.body, { quality: 1, pixelRatio: 2, filter: function(n) { return !n.classList || !n.classList.contains('viz-menu'); } });
-        var a = document.createElement('a'); a.href = url;
-        a.download = document.title.replace(/\s+/g, '-').toLowerCase() + '.png'; a.click();
-      } catch(e) { console.error('Download failed:', e); }
-      menu.style.display = '';
+        document.querySelectorAll('[data-count]').forEach(function(el) {
+          var target = Number.parseFloat(el.dataset.count);
+          if (el.dataset.counted === 'done' || !Number.isFinite(target)) return;
+          el.dataset.counted = 'done';
+          el.textContent = (el.dataset.prefix || '') + Math.round(target).toLocaleString() + (el.dataset.suffix || '');
+        });
+        await document.fonts.ready;
+        var url = await htmlToImage.toPng(body, {
+          pixelRatio: 2,
+          filter: function(node) {
+            return !node.classList || !node.classList.contains('viz-menu');
+          }
+        });
+        if (!url.startsWith('data:image/png;')) throw new Error('No PNG was produced');
+        var link = document.createElement('a');
+        link.href = url;
+        link.download = (document.title || 'visualization').replace(/\s+/g, '-').toLowerCase() + '.png';
+        link.click();
+      } catch (error) {
+        console.error('PNG export failed:', error);
+        window.alert('PNG export failed.');
+      } finally {
+        body.classList.remove('viz-exporting');
+      }
     }
 
     // === Chart lifecycle ===

@@ -1,9 +1,22 @@
-# CDN Library Reference
+# Offline Asset Reference
 
-Preferred CDN libraries and when to use them. Always use jsDelivr for consistent, fast loading.
+## Embedding Assets
+
+Prepare assets while generating the HTML. The file should contain the bytes it needs, including any vendor code, fonts, images, and data. The reader only needs the HTML.
+
+| Use | Exact upstream release | File inside the npm archive | Expected SHA-256 of the file |
+| --- | --- | --- | --- |
+| PNG export | [html-to-image 1.11.11](https://registry.npmjs.org/html-to-image/-/html-to-image-1.11.11.tgz) | `package/dist/html-to-image.js` | `0181b9a4ea3351540751b2e72b6baecb5c2297093fcb0bd2af94fc531cb0fbda` |
+| Chart.js charts | [Chart.js 4.4.7](https://registry.npmjs.org/chart.js/-/chart.js-4.4.7.tgz) | `package/dist/chart.umd.js` | `2812cb8825fdc57469eb2f7bb055e9429244e599920511ee477e828499b632cb` |
+
+1. Use a local copy of the exact file if available. Otherwise obtain the pinned npm archive in a permitted generation environment without installing or running the package. Read the listed distribution file from the archive.
+2. Hash the original bytes (for example, with `Get-FileHash -Algorithm SHA256` or `shasum -a 256`) and compare them to the recorded value. If the hash differs or the bytes are unavailable, report the missing verified asset. Keep the expected hash independent of the current fetch.
+3. Replace the corresponding marker in the [skeleton](skeleton.md) with a classic inline script containing the verified browser code. Remove its final source-map directive so developer tools do not try to read a sibling file. Reject code that contains a script-closing sequence (case-insensitive `</script`) before insertion. Keep the bundle's existing notices. Include complete license notices as text in a `<template>` in the document head. Escape `&` and `<` in the notice text before inserting it into HTML. The notices are `package/LICENSE` for html-to-image, and `package/LICENSE.md` for Chart.js and its bundled [@kurkle/color 0.3.2](https://registry.npmjs.org/@kurkle/color/-/color-0.3.2.tgz).
+4. Use system fonts by default. If including a custom font, embed the licensed WOFF2 as a data URL in inline CSS. Embed images and data too. For an optional library, follow the same fixed version, independent integrity check, and license process. A module-based library must be bundled at generation time with all imports, workers, and assets resolved within the HTML, or replaced with an offline representation.
+5. Remove unused markers and test a copy of just the HTML in an empty folder with browser requests blocked before opening it. Render the content and download a valid PNG. A link that a reader deliberately opens can point to an external source.
 
 ## Table of Contents
-- [Motion](#motion) ⭐ (animations — included in skeleton)
+- [Motion](#motion)
 - [Chart.js](#chartjs)
 - [D3.js](#d3js)
 - [Three.js](#threejs)
@@ -17,11 +30,7 @@ Preferred CDN libraries and when to use them. Always use jsDelivr for consistent
 
 **Best for:** ALL animations. Spring physics, scroll-triggered reveals, staggered entrances, number counters, hover micro-interactions. Replaces raw CSS @keyframes and IntersectionObserver.
 
-```html
-<script src="https://cdn.jsdelivr.net/npm/motion@12/dist/motion.js"></script>
-```
-
-**Included in the mandatory skeleton.** Exposes global `Motion` object.
+For spring physics, inline a verified standalone browser build that exposes `Motion`.
 
 ```javascript
 // Spring-animated card entrance
@@ -44,44 +53,13 @@ See [animations.md](animations.md) for complete API reference and recipes (~15KB
 
 **Best for:** Standard charts with beautiful defaults. Bar, line, pie, doughnut, radar, polar area, scatter, bubble.
 
-```html
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
-```
+Use the pinned bundle above and the [chart lifecycle](recipes.md#chart-lifecycle-example). Include Chart.js only when a chart uses it.
 
 ### When to Use
 - Quick data visualization with minimal config
 - Standard chart types (bar, line, pie, doughnut, radar)
 - When you want great defaults without deep customization
 - Responsive, animated charts out of the box
-
-### Pattern
-```html
-<canvas id="myChart"></canvas>
-<script>
-new Chart(document.getElementById('myChart'), {
-  type: 'bar', // line, pie, doughnut, radar, polarArea, scatter, bubble
-  data: {
-    labels: ['Jan', 'Feb', 'Mar'],
-    datasets: [{
-      label: 'Revenue',
-      data: [12, 19, 3],
-      backgroundColor: 'hsla(220, 80%, 55%, 0.7)',
-      borderColor: 'hsl(220, 80%, 55%)',
-      borderWidth: 2,
-      borderRadius: 6,
-    }]
-  },
-  options: {
-    responsive: true,
-    plugins: {
-      legend: { position: 'bottom' },
-      title: { display: true, text: 'Monthly Revenue' }
-    },
-    scales: { y: { beginAtZero: true } }
-  }
-});
-</script>
-```
 
 ### Tips
 - Use `borderRadius` for rounded bar charts
@@ -94,9 +72,7 @@ new Chart(document.getElementById('myChart'), {
 
 **Best for:** Custom, complex, or unconventional data visualizations. Force-directed graphs, geographic maps, treemaps, sunbursts.
 
-```html
-<script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
-```
+The example assumes a verified inline browser build exposing `d3`.
 
 ### When to Use
 - Custom visualizations Chart.js can't handle
@@ -140,9 +116,7 @@ svg.selectAll('rect').data(data).join('rect')
 
 **Best for:** 3D visualizations, immersive data displays, architectural/spatial representations.
 
-```html
-<script src="https://cdn.jsdelivr.net/npm/three@0.170/build/three.module.min.js" type="module"></script>
-```
+Prepare a self-contained build with all modules and models included before embedding it.
 
 ### When to Use
 - 3D data visualization (3D scatter, terrain)
@@ -156,10 +130,7 @@ svg.selectAll('rect').data(data).join('rect')
 
 **Best for:** Diagrams from text definitions. Flowcharts, sequence diagrams, Gantt charts, ER diagrams, class diagrams.
 
-```html
-<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
-<script>mermaid.initialize({ startOnLoad: true, theme: 'neutral' });</script>
-```
+Prefer rendering the diagram at generation time and embedding the resulting SVG. If keeping interactivity, inline a self-contained build and check any fonts or icons it references.
 
 ### When to Use
 - Quick flowcharts and process diagrams
@@ -190,11 +161,7 @@ graph TD
 
 **Best for:** Full-featured slide decks when you need more than the basic template.
 
-```html
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/reveal.js@5/dist/reveal.css">
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/reveal.js@5/dist/theme/white.css">
-<script src="https://cdn.jsdelivr.net/npm/reveal.js@5/dist/reveal.js"></script>
-```
+Inline the verified CSS, JavaScript, and any resources used by the theme.
 
 ### When to Use
 - Complex presentations with nested slides (vertical + horizontal)
@@ -213,10 +180,7 @@ graph TD
 
 **Best for:** Interactive maps with markers, polygons, heatmaps.
 
-```html
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1/dist/leaflet.css">
-<script src="https://cdn.jsdelivr.net/npm/leaflet@1/dist/leaflet.js"></script>
-```
+Use verified inline CSS and JavaScript with embedded, licensed geographic data. Render map boundaries from that data. For markers, use inline geometry or embed the required icon images and preserve their notices.
 
 ### When to Use
 - Location data visualization
@@ -224,14 +188,4 @@ graph TD
 - Travel/route visualization
 - Any data with lat/lng coordinates
 
-### Pattern
-```html
-<div id="map" style="height: 500px; border-radius: 12px;"></div>
-<script>
-const map = L.map('map').setView([37.5, -122.3], 10);
-L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-  attribution: '© OpenStreetMap'
-}).addTo(map);
-L.marker([37.5, -122.3]).addTo(map).bindPopup('Location');
-</script>
-```
+Pass embedded GeoJSON to `L.geoJSON` and fit the map to its bounds. Keep map data attribution visible. Use a single embedded SVG map when interactivity adds little.

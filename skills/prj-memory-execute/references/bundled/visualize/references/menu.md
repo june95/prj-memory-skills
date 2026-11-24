@@ -5,11 +5,9 @@ Every visualization MUST include a hamburger menu in the top-right corner with t
 2. **Download as image** — PNG export via html-to-image
 3. **Print as PDF** — browser print with optimized print styles
 
-## Required CDN
+## PNG Export Bundle
 
-```html
-<script src="https://cdn.jsdelivr.net/npm/html-to-image@1.11.11/dist/html-to-image.js"></script>
-```
+Inline the verified browser build and notices using [embedding assets](libraries.md#embedding-assets). The [skeleton](skeleton.md) owns `downloadImage()`.
 
 ## Complete Menu Implementation
 
@@ -179,39 +177,6 @@ function applyTheme(t) {
 function cycleTheme() { applyTheme(currentTheme === 'dark' ? 'light' : 'dark'); }
 applyTheme(currentTheme);
 
-// === Download as PNG ===
-async function downloadImage() {
-  const btn = event.target.closest('button');
-  const origText = btn.querySelector('span:last-child').textContent;
-  btn.querySelector('span:last-child').textContent = 'Generating...';
-
-  try {
-    // Hide menu during capture
-    const menu = document.querySelector('.viz-menu');
-    menu.style.display = 'none';
-
-    const dataUrl = await htmlToImage.toPng(document.body, {
-      quality: 1,
-      pixelRatio: 2, // 2x for retina quality
-      cacheBust: true,
-      filter: (node) => !node.classList?.contains('viz-menu'),
-    });
-
-    menu.style.display = '';
-
-    // Trigger download
-    const link = document.createElement('a');
-    link.download = `${document.title || 'visualization'}.png`;
-    link.href = dataUrl;
-    link.click();
-  } catch (err) {
-    console.error('Image export failed:', err);
-    alert('Image export failed. Try Print → Save as PDF instead.');
-  }
-
-  btn.querySelector('span:last-child').textContent = origText;
-}
-
 // === Print as PDF ===
 function printPDF() {
   window.print();
@@ -290,10 +255,10 @@ Always include optimized print styles:
 
 1. **html-to-image over html2canvas** — better SVG support, smaller bundle, handles CSS custom properties
 2. **pixelRatio: 2** for retina-quality exports
-3. **Hide UI elements** during capture (menu, nav, progress bars)
-4. **cacheBust: true** to avoid stale image caching issues
-5. **filter function** to exclude interactive elements from the export
-6. **Fallback** — if html-to-image fails (CORS, complex SVG), suggest Print → Save as PDF
+3. **Use the capture filter** to exclude controls such as menus and navigation
+4. **Keep images and fonts embedded** so capture works without network or cache
+5. **Check the downloaded PNG** for expected text, graphics, and chart pixels
+6. **Report export failures** and fix missing assets or unsupported graphics before delivery
 7. **localStorage** for theme persistence across page reloads
 8. **Backdrop-filter** on the menu for frosted glass effect
 9. **print-color-adjust: exact** to preserve colors when printing
@@ -301,32 +266,4 @@ Always include optimized print styles:
 
 ## Slide Deck Special Handling
 
-For slide decks, the Download button should capture only the **current slide**, not the entire page:
-
-```javascript
-async function downloadImage() {
-  // For slide decks, capture only the active slide
-  const target = document.querySelector('.slide.active') || document.body;
-  const menu = document.querySelector('.viz-menu');
-  const nav = document.querySelector('.nav');
-
-  menu.style.display = 'none';
-  if (nav) nav.style.display = 'none';
-
-  const dataUrl = await htmlToImage.toPng(target, {
-    quality: 1,
-    pixelRatio: 2,
-    width: target.scrollWidth,
-    height: target.scrollHeight,
-  });
-
-  menu.style.display = '';
-  if (nav) nav.style.display = '';
-
-  const link = document.createElement('a');
-  const slideNum = document.querySelector('.slide.active')?.dataset?.slide || '';
-  link.download = `${document.title}-slide${slideNum}.png`;
-  link.href = dataUrl;
-  link.click();
-}
-```
+For a slide deck, adapt the existing `downloadImage()` to capture the active slide and include its number in the filename. Keep the offline bundle, capture state cleanup, PNG check, and error handling.

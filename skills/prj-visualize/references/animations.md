@@ -6,13 +6,9 @@
 
 **Rule: Content must ALWAYS be visible in CSS.** JavaScript adds `.visible` class for entrance animations. If JS fails, everything still shows.
 
-## CDN (Optional — only include when needed)
+## Optional Motion library
 
-Motion.js is available for advanced spring physics but is NOT required:
-```html
-<!-- OPTIONAL: only include for spring physics or complex orchestration -->
-<script src="https://cdn.jsdelivr.net/npm/motion@12/dist/motion.js"></script>
-```
+For advanced spring physics, use a verified local browser build of Motion and inline it using [embedding assets](libraries.md#embedding-assets). The skeleton already provides CSS motion, scroll reveals, and counters.
 
 ## CSS Animations (Primary)
 

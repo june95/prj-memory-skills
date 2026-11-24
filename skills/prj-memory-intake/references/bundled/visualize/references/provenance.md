@@ -23,6 +23,7 @@
 | `2c09d9c` (`fix(visualize): repair and consolidate chart examples`) | 단일 ChartManager/lifecycle 예제, 초기화·재시도·destroy 실패 경계, 코드 예제/관련 디자인 안내 정리 |
 | `f73a36c6e2b388d7c3efc388afa70869e1cf1c04` (`fix(visualize): align skeleton markup print and theme examples`) | 단일 `main-content`, 메뉴 인쇄 선택자, class 기반 테마·저장값 복원·다른 root class 보존·단일 theme hook 정렬 |
 | 이번 정리 | 긴 형식/Chart.js/디버깅 예제와 인접 맥락을 [recipes](recipes.md)로 이동, 상황별 참조 지도·출처/업데이트 안내, rubric와 역사 메모의 역할 구분. Chart.js/테마/메뉴/출력 정책과 예제 코드는 유지 |
+| 오프라인 HTML | Chart.js와 PNG 내보내기의 검증된 브라우저 번들을 생성 시 필요한 출력에 삽입한다. [배포 자원과 라이선스](libraries.md#embedding-assets)에 버전·해시·출처를 기록했다. 기본 템플릿은 시스템 글꼴을 사용한다. |
 
 이번 정리의 실제 commit은 로컬 Git 이력으로 확인한다. 문서가 포함될 자기 commit SHA를 미리 생성하거나 hash 기록을 위해 amend하지 않는다.
 
@@ -39,7 +40,7 @@
 
 1. 외부 업데이트가 필요하면 원 URL/버전/SHA·license 고지와 현재 로컬 기준을 먼저 확인한다. 출처가 미확인이면 차이·동일성을 확인됐다고 주장하지 않는다.
 2. 외부와 로컬의 차이를 읽어 조사하고, 필요한 변경과 유지할 로컬 수정을 구분한다. 기존 동작의 새로운 선택은 사용자 승인 범위에서 결정한다.
-3. 승인된 변경만 별도 작업 범위로 반영한다. Chart.js 포함/lifecycle·class 기반 dark/light·theme 저장값·메뉴/PNG/print·단일 main과 예제 맥락을 보존한다.
+3. 승인된 변경만 별도 작업 범위로 반영한다. 오프라인 자원 계약, 차트 lifecycle, class 기반 dark/light, theme 저장값, 메뉴/PNG/print, 단일 main과 예제 맥락을 보존한다.
 4. 영향 코드/예제의 구문·ID·링크와 동작 경계를 검증하고, 실제 렌더링/모델 실행을 했다면 그 범위와 한계를 구분한다. 원 attribution·license와 로컬 변경 근거를 함께 갱신한다.
 
 자동 fetch/업데이트·외부 원본 수정·개인 설치본 덮어쓰기·전역 visualize 수정은 이 절차에 포함하지 않는다. 저장소 검증기는 개발용이며 사용 프로젝트에 별도 프로그램/특정 구조를 요구하지 않는다.

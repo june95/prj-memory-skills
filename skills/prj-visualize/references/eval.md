@@ -14,7 +14,7 @@ The score labels and target below describe visual quality goals. They do not aut
 | D4 | Layout | 15% | Consistent spacing, whitespace, responsive, alignment |
 | D5 | Content | 15% | Accurate, clear message in 5s, right density, zero filler |
 | D6 | Interactivity | 10% | Menu, theme, download, print, navigation, hover states |
-| D7 | Technical | 10% | Zero errors, <200KB, semantic HTML, print CSS, a11y |
+| D7 | Technical | 10% | First open offline, working chart and PNG export, zero errors, semantic HTML, print CSS, a11y. Keep file size proportionate to the embedded assets. |
 | D8 | Shareability | 10% | Would you tweet this? Better than Gamma/Canva? |
 
 ## Scoring Anchor Points

@@ -800,6 +800,25 @@ function decodeHtmlId(value) {
   }) };
 }
 
+function* htmlStartTags(html) {
+  const tags = /<!--[\s\S]*?(?:-->|$)|<![^>]*>|<\?[^>]*>|<\/?([a-z][^ \t\n\f\r/>]*)(?=[ \t\n\f\r/>])((?:[^>"']|"[^"]*"|'[^']*')*)>/gi;
+  let tag;
+  while ((tag = tags.exec(html))) {
+    if (!tag[1] || tag[0].startsWith('</')) continue;
+    const name = tag[1].toLowerCase();
+    let rawText = '';
+    if (['script', 'style', 'textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes'].includes(name)) {
+      const end = new RegExp(`</${name}(?=[ \\t\\n\\f\\r/>])(?:[^>"']|"[^"]*"|'[^']*')*>`, 'gi');
+      end.lastIndex = tags.lastIndex;
+      const close = end.exec(html);
+      if (name === 'style') rawText = html.slice(tags.lastIndex, close?.index ?? html.length);
+      tags.lastIndex = close ? end.lastIndex : html.length;
+    }
+    yield { tag, name, rawText };
+    if (name === 'plaintext') break;
+  }
+}
+
 /** HTML fence마다 태그의 ID를 비교하고 raw-text·주석은 태그로 세지 않는다. */
 export function checkHtmlIds(files) {
   const out = result();
@@ -812,10 +831,7 @@ export function checkHtmlIds(files) {
       if (/skill-check:\s*fragment/.test(fence.preceding)) { diagnostic(out, 'html-ids', file, fence.line, 'fragment 제외에 구체적인 이유 필요'); continue; }
       const ids = new Map();
       const html = fence.content;
-      const tags = /<!--[\s\S]*?(?:-->|$)|<![^>]*>|<\?[^>]*>|<\/?([a-z][^ \t\n\f\r/>]*)(?=[ \t\n\f\r/>])((?:[^>"']|"[^"]*"|'[^']*')*)>/gi;
-      let tag;
-      while ((tag = tags.exec(html))) {
-        if (!tag[1] || tag[0].startsWith('</')) continue;
+      for (const { tag } of htmlStartTags(html)) {
         const positions = new Map();
         const attributes = htmlAttributes(tag[2], positions);
         if (attributes.has('id')) {
@@ -828,13 +844,34 @@ export function checkHtmlIds(files) {
             else ids.set(decoded.value, line);
           }
         }
-        const name = tag[1].toLowerCase();
-        if (name === 'plaintext') break;
-        if (['script', 'style', 'textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes'].includes(name)) {
-          const end = new RegExp(`</${name}(?=[ \\t\\n\\f\\r/>])(?:[^>"']|"[^"]*"|'[^']*')*>`, 'gi');
-          end.lastIndex = tags.lastIndex;
-          const close = end.exec(html);
-          tags.lastIndex = close ? end.lastIndex : html.length;
+      }
+    }
+  }
+  return out;
+}
+
+/** 오프라인 시각화 템플릿의 script, link, CSS import 로딩 회귀를 검사한다. */
+export function checkOfflineHtmlResources(files) {
+  const out = result();
+  const resourceRelations = new Set(['stylesheet', 'preload', 'modulepreload', 'prefetch', 'preconnect', 'dns-prefetch', 'prerender']);
+  const cssTokens = /\/\*[\s\S]*?(?:\*\/|$)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(@import\b)/gi;
+  for (const file of files) {
+    for (const fence of readFences(fs.readFileSync(file, 'utf8')).fences) {
+      if (fence.language !== 'html' || !fence.closed) continue;
+      out.checked++;
+      for (const { tag, name, rawText } of htmlStartTags(fence.content)) {
+        if (!['script', 'link', 'style'].includes(name)) continue;
+        const attributes = htmlAttributes(tag[2]);
+        const relations = (attributes.get('rel') ?? '').toLowerCase().split(/[\t\n\f\r ]+/);
+        const location = fence.bodyLine + lineAt(fence.content, tag.index) - 1;
+        if (name === 'script' && attributes.has('src') ||
+            name === 'link' && attributes.has('href') && relations.some(rel => resourceRelations.has(rel))) {
+          diagnostic(out, 'offline-html', file, location, `자동 로딩 <${name}> 자원을 HTML에 내장해야 함`);
+        }
+        for (const match of rawText.matchAll(cssTokens)) {
+          if (!match[1]) continue;
+          const line = fence.bodyLine + lineAt(fence.content, tag.index + tag[0].length + match.index) - 1;
+          diagnostic(out, 'offline-html', file, line, 'CSS @import 대신 스타일을 HTML에 내장해야 함');
         }
       }
     }
@@ -1089,6 +1126,8 @@ export function main({ root = projectRoot, runRegressionTests = true } = {}) {
       'public-frontmatter': checkSkillFrontmatter(root, files, { skillRoot: 'skills' }),
       links: checkLinks(root, files), messages: checkTaskMessages(root, files),
       examples: checkExamples(files), 'html-ids': checkHtmlIds(files),
+      'offline-html': checkOfflineHtmlResources(files.filter(file =>
+        /[\\/](?:visualize|prj-visualize)[\\/]references[\\/]skeleton\.md$/.test(file))),
       'memory-examples': checkMemoryExamples(root, files), git: checkGitCases()
     };
     console.log(`Documents: ${files.length}`);

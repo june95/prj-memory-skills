@@ -36,17 +36,17 @@
     ".agents/skills/page-capture/references/capture-contract.md": "f84f6a7ca8ece78c81544dbdc246d2b4859eed77d7665084aff01f2cb52713d4",
     ".agents/skills/page-capture/references/scenarios.md": "7db647f8a0f2926a98f704c66ce8c659788bf9e4d7c954396ade58336c494ff1",
     ".agents/skills/tester/SKILL.md": "ce3d54f3cb7878099ee5bc09a5f7e1fe2611fe5b534aa9d415a6028c28a374a3",
-    ".agents/skills/visualize/SKILL.md": "74ed905ab6f35ae6d02abe30e732f0509794d75502ad96a0cf9aad1a2fb8bcf9",
-    ".agents/skills/visualize/references/animations.md": "8a78f7f21237971cefe3e8850b8dd4e3ddfb37dbd3fdf27feeb1c811789799c7",
+    ".agents/skills/visualize/SKILL.md": "792a16b3622faa60facec17e56b442e77200956399b92d61072f12102ef3679b",
+    ".agents/skills/visualize/references/animations.md": "ff55dc58fbad105d8c06d742c354e8fca0cac3e13abf15e718d493365a7b7877",
     ".agents/skills/visualize/references/anthropic-skill-guide-notes.md": "951e56b3cdc9f095c2184d80177ffe8840f3b02685f553fb56a2711a72f2e80e",
-    ".agents/skills/visualize/references/css-techniques.md": "3c3738e18b56f62423d4666ef53ceb48e63beb848eb63be01a3255d9f2fbbc21",
-    ".agents/skills/visualize/references/design-system.md": "3c3656824729e43b5c84c96c378bc936c0a0a784e3360665c5b4f82dd115b63d",
-    ".agents/skills/visualize/references/eval.md": "060b568b930547ca65abd19b40a73b8ee836584d368279a817f3cc23aff5b58e",
-    ".agents/skills/visualize/references/libraries.md": "4ebe83118fe38258b59aec5000fb65fb17d26bcb68a3c8df31d3c3f5414abfe6",
-    ".agents/skills/visualize/references/menu.md": "53770ee571f2318e1c4a5a0ab580acf102b459832a876ed9592e3b9384e033b2",
-    ".agents/skills/visualize/references/provenance.md": "0c08e268c629adc3850225a904679a0ec39014ed5f64d73d7ba8e0d98caa9eae",
-    ".agents/skills/visualize/references/recipes.md": "fb5cb38d89db1caf7a028d2350f1ef89fe76bff1b1da4b0ac948f8681ede3fe7",
-    ".agents/skills/visualize/references/skeleton.md": "4362899f2afbbfe66ad3e9be072f5cfd032f1ed4cf458f166ee645ca1567c024",
+    ".agents/skills/visualize/references/css-techniques.md": "6e99c14f5a7bb64676dae37e4cdd4fe3017be7d69047dd334fbbcf934554a7ca",
+    ".agents/skills/visualize/references/design-system.md": "f1f7b930c7983838b9d124fd2fe3565451bf5345fe005261306bcbf13cfb68c9",
+    ".agents/skills/visualize/references/eval.md": "7365837c293c042eb034a86a62e4427a55feb350e8e536c5ef7aaadf14db5e21",
+    ".agents/skills/visualize/references/libraries.md": "d791b9c6c3177d366accf7e3af58d5574af76ec33ec9ca330f6a9ae3e6c4d777",
+    ".agents/skills/visualize/references/menu.md": "66d9ba3135f6f76bb13a8ce7f9b8a6444dc1cabd9eb541a77309c13334c14c0e",
+    ".agents/skills/visualize/references/provenance.md": "a0e4d40e95063ddf065d40eacbd349d0edb1b16c169e4c6c7243a17365f3e755",
+    ".agents/skills/visualize/references/recipes.md": "923607eb7b9e46a574057317c775b91a9c53d1310687deb7bee9a1e174bbafd9",
+    ".agents/skills/visualize/references/skeleton.md": "b909965fcf1c7fb842de6264045c4e3ce5b79e60eaab4d0fc62dbce2cdc9ce44",
     ".agents/skills/visualize/references/types.md": "08e1258465739854a2b3953f20c21d59d98e0b863609f846ea7b60290a24c3e3"
   },
   "files": [
@@ -180,11 +180,11 @@
     },
     {
       "path": "prj-grill-me/references/bundled/visualize/guide.md",
-      "sha256": "f1983d2c079c726af35a4cc1ff2d7745338ef928f1dc43804e2a30f2d5aaa82a"
+      "sha256": "688d28714471ed8f528cc2f392ee5e4db03839e80c5f5db6e51ce7821bb48456"
     },
     {
       "path": "prj-grill-me/references/bundled/visualize/references/animations.md",
-      "sha256": "8a78f7f21237971cefe3e8850b8dd4e3ddfb37dbd3fdf27feeb1c811789799c7"
+      "sha256": "ff55dc58fbad105d8c06d742c354e8fca0cac3e13abf15e718d493365a7b7877"
     },
     {
       "path": "prj-grill-me/references/bundled/visualize/references/anthropic-skill-guide-notes.md",
@@ -192,35 +192,35 @@
     },
     {
       "path": "prj-grill-me/references/bundled/visualize/references/css-techniques.md",
-      "sha256": "3c3738e18b56f62423d4666ef53ceb48e63beb848eb63be01a3255d9f2fbbc21"
+      "sha256": "6e99c14f5a7bb64676dae37e4cdd4fe3017be7d69047dd334fbbcf934554a7ca"
     },
     {
       "path": "prj-grill-me/references/bundled/visualize/references/design-system.md",
-      "sha256": "3c3656824729e43b5c84c96c378bc936c0a0a784e3360665c5b4f82dd115b63d"
+      "sha256": "f1f7b930c7983838b9d124fd2fe3565451bf5345fe005261306bcbf13cfb68c9"
     },
     {
       "path": "prj-grill-me/references/bundled/visualize/references/eval.md",
-      "sha256": "86e09a7599b8a22d81f1a2f281d7d7c0281b6f1861d52cb050f98e44b5186e1c"
+      "sha256": "e1719373cd696ca2c402705f49f0125daf262062b6d104ea5542c5af463fd5ca"
     },
     {
       "path": "prj-grill-me/references/bundled/visualize/references/libraries.md",
-      "sha256": "4ebe83118fe38258b59aec5000fb65fb17d26bcb68a3c8df31d3c3f5414abfe6"
+      "sha256": "d791b9c6c3177d366accf7e3af58d5574af76ec33ec9ca330f6a9ae3e6c4d777"
     },
     {
       "path": "prj-grill-me/references/bundled/visualize/references/menu.md",
-      "sha256": "53770ee571f2318e1c4a5a0ab580acf102b459832a876ed9592e3b9384e033b2"
+      "sha256": "66d9ba3135f6f76bb13a8ce7f9b8a6444dc1cabd9eb541a77309c13334c14c0e"
     },
     {
       "path": "prj-grill-me/references/bundled/visualize/references/provenance.md",
-      "sha256": "9365e84d57fae260c5a4abdb672fe3d2a15acd5e2c13c8a57b316e48ad5b7b61"
+      "sha256": "9839eda545b18296eea9e1679a082ecd0a6fc1133800c6de2ea3d2babfb9a946"
     },
     {
       "path": "prj-grill-me/references/bundled/visualize/references/recipes.md",
-      "sha256": "d03719fd35005020746545e575d4091bf6e3a81cf60028807b1dff203e446625"
+      "sha256": "c31f14aeb4dd6288a5151f0d460db467e42431e1c0ec0bac5df4d07af2e0e563"
     },
     {
       "path": "prj-grill-me/references/bundled/visualize/references/skeleton.md",
-      "sha256": "4362899f2afbbfe66ad3e9be072f5cfd032f1ed4cf458f166ee645ca1567c024"
+      "sha256": "b909965fcf1c7fb842de6264045c4e3ce5b79e60eaab4d0fc62dbce2cdc9ce44"
     },
     {
       "path": "prj-grill-me/references/bundled/visualize/references/types.md",
@@ -304,11 +304,11 @@
     },
     {
       "path": "prj-memory-execute/references/bundled/visualize/guide.md",
-      "sha256": "f1983d2c079c726af35a4cc1ff2d7745338ef928f1dc43804e2a30f2d5aaa82a"
+      "sha256": "688d28714471ed8f528cc2f392ee5e4db03839e80c5f5db6e51ce7821bb48456"
     },
     {
       "path": "prj-memory-execute/references/bundled/visualize/references/animations.md",
-      "sha256": "8a78f7f21237971cefe3e8850b8dd4e3ddfb37dbd3fdf27feeb1c811789799c7"
+      "sha256": "ff55dc58fbad105d8c06d742c354e8fca0cac3e13abf15e718d493365a7b7877"
     },
     {
       "path": "prj-memory-execute/references/bundled/visualize/references/anthropic-skill-guide-notes.md",
@@ -316,35 +316,35 @@
     },
     {
       "path": "prj-memory-execute/references/bundled/visualize/references/css-techniques.md",
-      "sha256": "3c3738e18b56f62423d4666ef53ceb48e63beb848eb63be01a3255d9f2fbbc21"
+      "sha256": "6e99c14f5a7bb64676dae37e4cdd4fe3017be7d69047dd334fbbcf934554a7ca"
     },
     {
       "path": "prj-memory-execute/references/bundled/visualize/references/design-system.md",
-      "sha256": "3c3656824729e43b5c84c96c378bc936c0a0a784e3360665c5b4f82dd115b63d"
+      "sha256": "f1f7b930c7983838b9d124fd2fe3565451bf5345fe005261306bcbf13cfb68c9"
     },
     {
       "path": "prj-memory-execute/references/bundled/visualize/references/eval.md",
-      "sha256": "86e09a7599b8a22d81f1a2f281d7d7c0281b6f1861d52cb050f98e44b5186e1c"
+      "sha256": "e1719373cd696ca2c402705f49f0125daf262062b6d104ea5542c5af463fd5ca"
     },
     {
       "path": "prj-memory-execute/references/bundled/visualize/references/libraries.md",
-      "sha256": "4ebe83118fe38258b59aec5000fb65fb17d26bcb68a3c8df31d3c3f5414abfe6"
+      "sha256": "d791b9c6c3177d366accf7e3af58d5574af76ec33ec9ca330f6a9ae3e6c4d777"
     },
     {
       "path": "prj-memory-execute/references/bundled/visualize/references/menu.md",
-      "sha256": "53770ee571f2318e1c4a5a0ab580acf102b459832a876ed9592e3b9384e033b2"
+      "sha256": "66d9ba3135f6f76bb13a8ce7f9b8a6444dc1cabd9eb541a77309c13334c14c0e"
     },
     {
       "path": "prj-memory-execute/references/bundled/visualize/references/provenance.md",
-      "sha256": "9365e84d57fae260c5a4abdb672fe3d2a15acd5e2c13c8a57b316e48ad5b7b61"
+      "sha256": "9839eda545b18296eea9e1679a082ecd0a6fc1133800c6de2ea3d2babfb9a946"
     },
     {
       "path": "prj-memory-execute/references/bundled/visualize/references/recipes.md",
-      "sha256": "d03719fd35005020746545e575d4091bf6e3a81cf60028807b1dff203e446625"
+      "sha256": "c31f14aeb4dd6288a5151f0d460db467e42431e1c0ec0bac5df4d07af2e0e563"
     },
     {
       "path": "prj-memory-execute/references/bundled/visualize/references/skeleton.md",
-      "sha256": "4362899f2afbbfe66ad3e9be072f5cfd032f1ed4cf458f166ee645ca1567c024"
+      "sha256": "b909965fcf1c7fb842de6264045c4e3ce5b79e60eaab4d0fc62dbce2cdc9ce44"
     },
     {
       "path": "prj-memory-execute/references/bundled/visualize/references/types.md",
@@ -484,11 +484,11 @@
     },
     {
       "path": "prj-memory-explain/references/bundled/visualize/guide.md",
-      "sha256": "f1983d2c079c726af35a4cc1ff2d7745338ef928f1dc43804e2a30f2d5aaa82a"
+      "sha256": "688d28714471ed8f528cc2f392ee5e4db03839e80c5f5db6e51ce7821bb48456"
     },
     {
       "path": "prj-memory-explain/references/bundled/visualize/references/animations.md",
-      "sha256": "8a78f7f21237971cefe3e8850b8dd4e3ddfb37dbd3fdf27feeb1c811789799c7"
+      "sha256": "ff55dc58fbad105d8c06d742c354e8fca0cac3e13abf15e718d493365a7b7877"
     },
     {
       "path": "prj-memory-explain/references/bundled/visualize/references/anthropic-skill-guide-notes.md",
@@ -496,35 +496,35 @@
     },
     {
       "path": "prj-memory-explain/references/bundled/visualize/references/css-techniques.md",
-      "sha256": "3c3738e18b56f62423d4666ef53ceb48e63beb848eb63be01a3255d9f2fbbc21"
+      "sha256": "6e99c14f5a7bb64676dae37e4cdd4fe3017be7d69047dd334fbbcf934554a7ca"
     },
     {
       "path": "prj-memory-explain/references/bundled/visualize/references/design-system.md",
-      "sha256": "3c3656824729e43b5c84c96c378bc936c0a0a784e3360665c5b4f82dd115b63d"
+      "sha256": "f1f7b930c7983838b9d124fd2fe3565451bf5345fe005261306bcbf13cfb68c9"
     },
     {
       "path": "prj-memory-explain/references/bundled/visualize/references/eval.md",
-      "sha256": "86e09a7599b8a22d81f1a2f281d7d7c0281b6f1861d52cb050f98e44b5186e1c"
+      "sha256": "e1719373cd696ca2c402705f49f0125daf262062b6d104ea5542c5af463fd5ca"
     },
     {
       "path": "prj-memory-explain/references/bundled/visualize/references/libraries.md",
-      "sha256": "4ebe83118fe38258b59aec5000fb65fb17d26bcb68a3c8df31d3c3f5414abfe6"
+      "sha256": "d791b9c6c3177d366accf7e3af58d5574af76ec33ec9ca330f6a9ae3e6c4d777"
     },
     {
       "path": "prj-memory-explain/references/bundled/visualize/references/menu.md",
-      "sha256": "53770ee571f2318e1c4a5a0ab580acf102b459832a876ed9592e3b9384e033b2"
+      "sha256": "66d9ba3135f6f76bb13a8ce7f9b8a6444dc1cabd9eb541a77309c13334c14c0e"
     },
     {
       "path": "prj-memory-explain/references/bundled/visualize/references/provenance.md",
-      "sha256": "9365e84d57fae260c5a4abdb672fe3d2a15acd5e2c13c8a57b316e48ad5b7b61"
+      "sha256": "9839eda545b18296eea9e1679a082ecd0a6fc1133800c6de2ea3d2babfb9a946"
     },
     {
       "path": "prj-memory-explain/references/bundled/visualize/references/recipes.md",
-      "sha256": "d03719fd35005020746545e575d4091bf6e3a81cf60028807b1dff203e446625"
+      "sha256": "c31f14aeb4dd6288a5151f0d460db467e42431e1c0ec0bac5df4d07af2e0e563"
     },
     {
       "path": "prj-memory-explain/references/bundled/visualize/references/skeleton.md",
-      "sha256": "4362899f2afbbfe66ad3e9be072f5cfd032f1ed4cf458f166ee645ca1567c024"
+      "sha256": "b909965fcf1c7fb842de6264045c4e3ce5b79e60eaab4d0fc62dbce2cdc9ce44"
     },
     {
       "path": "prj-memory-explain/references/bundled/visualize/references/types.md",
@@ -660,11 +660,11 @@
     },
     {
       "path": "prj-memory-intake/references/bundled/visualize/guide.md",
-      "sha256": "f1983d2c079c726af35a4cc1ff2d7745338ef928f1dc43804e2a30f2d5aaa82a"
+      "sha256": "688d28714471ed8f528cc2f392ee5e4db03839e80c5f5db6e51ce7821bb48456"
     },
     {
       "path": "prj-memory-intake/references/bundled/visualize/references/animations.md",
-      "sha256": "8a78f7f21237971cefe3e8850b8dd4e3ddfb37dbd3fdf27feeb1c811789799c7"
+      "sha256": "ff55dc58fbad105d8c06d742c354e8fca0cac3e13abf15e718d493365a7b7877"
     },
     {
       "path": "prj-memory-intake/references/bundled/visualize/references/anthropic-skill-guide-notes.md",
@@ -672,35 +672,35 @@
     },
     {
       "path": "prj-memory-intake/references/bundled/visualize/references/css-techniques.md",
-      "sha256": "3c3738e18b56f62423d4666ef53ceb48e63beb848eb63be01a3255d9f2fbbc21"
+      "sha256": "6e99c14f5a7bb64676dae37e4cdd4fe3017be7d69047dd334fbbcf934554a7ca"
     },
     {
       "path": "prj-memory-intake/references/bundled/visualize/references/design-system.md",
-      "sha256": "3c3656824729e43b5c84c96c378bc936c0a0a784e3360665c5b4f82dd115b63d"
+      "sha256": "f1f7b930c7983838b9d124fd2fe3565451bf5345fe005261306bcbf13cfb68c9"
     },
     {
       "path": "prj-memory-intake/references/bundled/visualize/references/eval.md",
-      "sha256": "86e09a7599b8a22d81f1a2f281d7d7c0281b6f1861d52cb050f98e44b5186e1c"
+      "sha256": "e1719373cd696ca2c402705f49f0125daf262062b6d104ea5542c5af463fd5ca"
     },
     {
       "path": "prj-memory-intake/references/bundled/visualize/references/libraries.md",
-      "sha256": "4ebe83118fe38258b59aec5000fb65fb17d26bcb68a3c8df31d3c3f5414abfe6"
+      "sha256": "d791b9c6c3177d366accf7e3af58d5574af76ec33ec9ca330f6a9ae3e6c4d777"
     },
     {
       "path": "prj-memory-intake/references/bundled/visualize/references/menu.md",
-      "sha256": "53770ee571f2318e1c4a5a0ab580acf102b459832a876ed9592e3b9384e033b2"
+      "sha256": "66d9ba3135f6f76bb13a8ce7f9b8a6444dc1cabd9eb541a77309c13334c14c0e"
     },
     {
       "path": "prj-memory-intake/references/bundled/visualize/references/provenance.md",
-      "sha256": "9365e84d57fae260c5a4abdb672fe3d2a15acd5e2c13c8a57b316e48ad5b7b61"
+      "sha256": "9839eda545b18296eea9e1679a082ecd0a6fc1133800c6de2ea3d2babfb9a946"
     },
     {
       "path": "prj-memory-intake/references/bundled/visualize/references/recipes.md",
-      "sha256": "d03719fd35005020746545e575d4091bf6e3a81cf60028807b1dff203e446625"
+      "sha256": "c31f14aeb4dd6288a5151f0d460db467e42431e1c0ec0bac5df4d07af2e0e563"
     },
     {
       "path": "prj-memory-intake/references/bundled/visualize/references/skeleton.md",
-      "sha256": "4362899f2afbbfe66ad3e9be072f5cfd032f1ed4cf458f166ee645ca1567c024"
+      "sha256": "b909965fcf1c7fb842de6264045c4e3ce5b79e60eaab4d0fc62dbce2cdc9ce44"
     },
     {
       "path": "prj-memory-intake/references/bundled/visualize/references/types.md",
@@ -832,11 +832,11 @@
     },
     {
       "path": "prj-memory-plan/references/bundled/visualize/guide.md",
-      "sha256": "f1983d2c079c726af35a4cc1ff2d7745338ef928f1dc43804e2a30f2d5aaa82a"
+      "sha256": "688d28714471ed8f528cc2f392ee5e4db03839e80c5f5db6e51ce7821bb48456"
     },
     {
       "path": "prj-memory-plan/references/bundled/visualize/references/animations.md",
-      "sha256": "8a78f7f21237971cefe3e8850b8dd4e3ddfb37dbd3fdf27feeb1c811789799c7"
+      "sha256": "ff55dc58fbad105d8c06d742c354e8fca0cac3e13abf15e718d493365a7b7877"
     },
     {
       "path": "prj-memory-plan/references/bundled/visualize/references/anthropic-skill-guide-notes.md",
@@ -844,35 +844,35 @@
     },
     {
       "path": "prj-memory-plan/references/bundled/visualize/references/css-techniques.md",
-      "sha256": "3c3738e18b56f62423d4666ef53ceb48e63beb848eb63be01a3255d9f2fbbc21"
+      "sha256": "6e99c14f5a7bb64676dae37e4cdd4fe3017be7d69047dd334fbbcf934554a7ca"
     },
     {
       "path": "prj-memory-plan/references/bundled/visualize/references/design-system.md",
-      "sha256": "3c3656824729e43b5c84c96c378bc936c0a0a784e3360665c5b4f82dd115b63d"
+      "sha256": "f1f7b930c7983838b9d124fd2fe3565451bf5345fe005261306bcbf13cfb68c9"
     },
     {
       "path": "prj-memory-plan/references/bundled/visualize/references/eval.md",
-      "sha256": "86e09a7599b8a22d81f1a2f281d7d7c0281b6f1861d52cb050f98e44b5186e1c"
+      "sha256": "e1719373cd696ca2c402705f49f0125daf262062b6d104ea5542c5af463fd5ca"
     },
     {
       "path": "prj-memory-plan/references/bundled/visualize/references/libraries.md",
-      "sha256": "4ebe83118fe38258b59aec5000fb65fb17d26bcb68a3c8df31d3c3f5414abfe6"
+      "sha256": "d791b9c6c3177d366accf7e3af58d5574af76ec33ec9ca330f6a9ae3e6c4d777"
     },
     {
       "path": "prj-memory-plan/references/bundled/visualize/references/menu.md",
-      "sha256": "53770ee571f2318e1c4a5a0ab580acf102b459832a876ed9592e3b9384e033b2"
+      "sha256": "66d9ba3135f6f76bb13a8ce7f9b8a6444dc1cabd9eb541a77309c13334c14c0e"
     },
     {
       "path": "prj-memory-plan/references/bundled/visualize/references/provenance.md",
-      "sha256": "9365e84d57fae260c5a4abdb672fe3d2a15acd5e2c13c8a57b316e48ad5b7b61"
+      "sha256": "9839eda545b18296eea9e1679a082ecd0a6fc1133800c6de2ea3d2babfb9a946"
     },
     {
       "path": "prj-memory-plan/references/bundled/visualize/references/recipes.md",
-      "sha256": "d03719fd35005020746545e575d4091bf6e3a81cf60028807b1dff203e446625"
+      "sha256": "c31f14aeb4dd6288a5151f0d460db467e42431e1c0ec0bac5df4d07af2e0e563"
     },
     {
       "path": "prj-memory-plan/references/bundled/visualize/references/skeleton.md",
-      "sha256": "4362899f2afbbfe66ad3e9be072f5cfd032f1ed4cf458f166ee645ca1567c024"
+      "sha256": "b909965fcf1c7fb842de6264045c4e3ce5b79e60eaab4d0fc62dbce2cdc9ce44"
     },
     {
       "path": "prj-memory-plan/references/bundled/visualize/references/types.md",
@@ -976,11 +976,11 @@
     },
     {
       "path": "prj-memory-review/references/bundled/visualize/guide.md",
-      "sha256": "f1983d2c079c726af35a4cc1ff2d7745338ef928f1dc43804e2a30f2d5aaa82a"
+      "sha256": "688d28714471ed8f528cc2f392ee5e4db03839e80c5f5db6e51ce7821bb48456"
     },
     {
       "path": "prj-memory-review/references/bundled/visualize/references/animations.md",
-      "sha256": "8a78f7f21237971cefe3e8850b8dd4e3ddfb37dbd3fdf27feeb1c811789799c7"
+      "sha256": "ff55dc58fbad105d8c06d742c354e8fca0cac3e13abf15e718d493365a7b7877"
     },
     {
       "path": "prj-memory-review/references/bundled/visualize/references/anthropic-skill-guide-notes.md",
@@ -988,35 +988,35 @@
     },
     {
       "path": "prj-memory-review/references/bundled/visualize/references/css-techniques.md",
-      "sha256": "3c3738e18b56f62423d4666ef53ceb48e63beb848eb63be01a3255d9f2fbbc21"
+      "sha256": "6e99c14f5a7bb64676dae37e4cdd4fe3017be7d69047dd334fbbcf934554a7ca"
     },
     {
       "path": "prj-memory-review/references/bundled/visualize/references/design-system.md",
-      "sha256": "3c3656824729e43b5c84c96c378bc936c0a0a784e3360665c5b4f82dd115b63d"
+      "sha256": "f1f7b930c7983838b9d124fd2fe3565451bf5345fe005261306bcbf13cfb68c9"
     },
     {
       "path": "prj-memory-review/references/bundled/visualize/references/eval.md",
-      "sha256": "86e09a7599b8a22d81f1a2f281d7d7c0281b6f1861d52cb050f98e44b5186e1c"
+      "sha256": "e1719373cd696ca2c402705f49f0125daf262062b6d104ea5542c5af463fd5ca"
     },
     {
       "path": "prj-memory-review/references/bundled/visualize/references/libraries.md",
-      "sha256": "4ebe83118fe38258b59aec5000fb65fb17d26bcb68a3c8df31d3c3f5414abfe6"
+      "sha256": "d791b9c6c3177d366accf7e3af58d5574af76ec33ec9ca330f6a9ae3e6c4d777"
     },
     {
       "path": "prj-memory-review/references/bundled/visualize/references/menu.md",
-      "sha256": "53770ee571f2318e1c4a5a0ab580acf102b459832a876ed9592e3b9384e033b2"
+      "sha256": "66d9ba3135f6f76bb13a8ce7f9b8a6444dc1cabd9eb541a77309c13334c14c0e"
     },
     {
       "path": "prj-memory-review/references/bundled/visualize/references/provenance.md",
-      "sha256": "9365e84d57fae260c5a4abdb672fe3d2a15acd5e2c13c8a57b316e48ad5b7b61"
+      "sha256": "9839eda545b18296eea9e1679a082ecd0a6fc1133800c6de2ea3d2babfb9a946"
     },
     {
       "path": "prj-memory-review/references/bundled/visualize/references/recipes.md",
-      "sha256": "d03719fd35005020746545e575d4091bf6e3a81cf60028807b1dff203e446625"
+      "sha256": "c31f14aeb4dd6288a5151f0d460db467e42431e1c0ec0bac5df4d07af2e0e563"
     },
     {
       "path": "prj-memory-review/references/bundled/visualize/references/skeleton.md",
-      "sha256": "4362899f2afbbfe66ad3e9be072f5cfd032f1ed4cf458f166ee645ca1567c024"
+      "sha256": "b909965fcf1c7fb842de6264045c4e3ce5b79e60eaab4d0fc62dbce2cdc9ce44"
     },
     {
       "path": "prj-memory-review/references/bundled/visualize/references/types.md",
@@ -1124,11 +1124,11 @@
     },
     {
       "path": "prj-memory-tidy/references/bundled/visualize/guide.md",
-      "sha256": "f1983d2c079c726af35a4cc1ff2d7745338ef928f1dc43804e2a30f2d5aaa82a"
+      "sha256": "688d28714471ed8f528cc2f392ee5e4db03839e80c5f5db6e51ce7821bb48456"
     },
     {
       "path": "prj-memory-tidy/references/bundled/visualize/references/animations.md",
-      "sha256": "8a78f7f21237971cefe3e8850b8dd4e3ddfb37dbd3fdf27feeb1c811789799c7"
+      "sha256": "ff55dc58fbad105d8c06d742c354e8fca0cac3e13abf15e718d493365a7b7877"
     },
     {
       "path": "prj-memory-tidy/references/bundled/visualize/references/anthropic-skill-guide-notes.md",
@@ -1136,35 +1136,35 @@
     },
     {
       "path": "prj-memory-tidy/references/bundled/visualize/references/css-techniques.md",
-      "sha256": "3c3738e18b56f62423d4666ef53ceb48e63beb848eb63be01a3255d9f2fbbc21"
+      "sha256": "6e99c14f5a7bb64676dae37e4cdd4fe3017be7d69047dd334fbbcf934554a7ca"
     },
     {
       "path": "prj-memory-tidy/references/bundled/visualize/references/design-system.md",
-      "sha256": "3c3656824729e43b5c84c96c378bc936c0a0a784e3360665c5b4f82dd115b63d"
+      "sha256": "f1f7b930c7983838b9d124fd2fe3565451bf5345fe005261306bcbf13cfb68c9"
     },
     {
       "path": "prj-memory-tidy/references/bundled/visualize/references/eval.md",
-      "sha256": "86e09a7599b8a22d81f1a2f281d7d7c0281b6f1861d52cb050f98e44b5186e1c"
+      "sha256": "e1719373cd696ca2c402705f49f0125daf262062b6d104ea5542c5af463fd5ca"
     },
     {
       "path": "prj-memory-tidy/references/bundled/visualize/references/libraries.md",
-      "sha256": "4ebe83118fe38258b59aec5000fb65fb17d26bcb68a3c8df31d3c3f5414abfe6"
+      "sha256": "d791b9c6c3177d366accf7e3af58d5574af76ec33ec9ca330f6a9ae3e6c4d777"
     },
     {
       "path": "prj-memory-tidy/references/bundled/visualize/references/menu.md",
-      "sha256": "53770ee571f2318e1c4a5a0ab580acf102b459832a876ed9592e3b9384e033b2"
+      "sha256": "66d9ba3135f6f76bb13a8ce7f9b8a6444dc1cabd9eb541a77309c13334c14c0e"
     },
     {
       "path": "prj-memory-tidy/references/bundled/visualize/references/provenance.md",
-      "sha256": "9365e84d57fae260c5a4abdb672fe3d2a15acd5e2c13c8a57b316e48ad5b7b61"
+      "sha256": "9839eda545b18296eea9e1679a082ecd0a6fc1133800c6de2ea3d2babfb9a946"
     },
     {
       "path": "prj-memory-tidy/references/bundled/visualize/references/recipes.md",
-      "sha256": "d03719fd35005020746545e575d4091bf6e3a81cf60028807b1dff203e446625"
+      "sha256": "c31f14aeb4dd6288a5151f0d460db467e42431e1c0ec0bac5df4d07af2e0e563"
     },
     {
       "path": "prj-memory-tidy/references/bundled/visualize/references/skeleton.md",
-      "sha256": "4362899f2afbbfe66ad3e9be072f5cfd032f1ed4cf458f166ee645ca1567c024"
+      "sha256": "b909965fcf1c7fb842de6264045c4e3ce5b79e60eaab4d0fc62dbce2cdc9ce44"
     },
     {
       "path": "prj-memory-tidy/references/bundled/visualize/references/types.md",
@@ -1260,11 +1260,11 @@
     },
     {
       "path": "prj-memory-wiki/references/bundled/visualize/guide.md",
-      "sha256": "f1983d2c079c726af35a4cc1ff2d7745338ef928f1dc43804e2a30f2d5aaa82a"
+      "sha256": "688d28714471ed8f528cc2f392ee5e4db03839e80c5f5db6e51ce7821bb48456"
     },
     {
       "path": "prj-memory-wiki/references/bundled/visualize/references/animations.md",
-      "sha256": "8a78f7f21237971cefe3e8850b8dd4e3ddfb37dbd3fdf27feeb1c811789799c7"
+      "sha256": "ff55dc58fbad105d8c06d742c354e8fca0cac3e13abf15e718d493365a7b7877"
     },
     {
       "path": "prj-memory-wiki/references/bundled/visualize/references/anthropic-skill-guide-notes.md",
@@ -1272,35 +1272,35 @@
     },
     {
       "path": "prj-memory-wiki/references/bundled/visualize/references/css-techniques.md",
-      "sha256": "3c3738e18b56f62423d4666ef53ceb48e63beb848eb63be01a3255d9f2fbbc21"
+      "sha256": "6e99c14f5a7bb64676dae37e4cdd4fe3017be7d69047dd334fbbcf934554a7ca"
     },
     {
       "path": "prj-memory-wiki/references/bundled/visualize/references/design-system.md",
-      "sha256": "3c3656824729e43b5c84c96c378bc936c0a0a784e3360665c5b4f82dd115b63d"
+      "sha256": "f1f7b930c7983838b9d124fd2fe3565451bf5345fe005261306bcbf13cfb68c9"
     },
     {
       "path": "prj-memory-wiki/references/bundled/visualize/references/eval.md",
-      "sha256": "86e09a7599b8a22d81f1a2f281d7d7c0281b6f1861d52cb050f98e44b5186e1c"
+      "sha256": "e1719373cd696ca2c402705f49f0125daf262062b6d104ea5542c5af463fd5ca"
     },
     {
       "path": "prj-memory-wiki/references/bundled/visualize/references/libraries.md",
-      "sha256": "4ebe83118fe38258b59aec5000fb65fb17d26bcb68a3c8df31d3c3f5414abfe6"
+      "sha256": "d791b9c6c3177d366accf7e3af58d5574af76ec33ec9ca330f6a9ae3e6c4d777"
     },
     {
       "path": "prj-memory-wiki/references/bundled/visualize/references/menu.md",
-      "sha256": "53770ee571f2318e1c4a5a0ab580acf102b459832a876ed9592e3b9384e033b2"
+      "sha256": "66d9ba3135f6f76bb13a8ce7f9b8a6444dc1cabd9eb541a77309c13334c14c0e"
     },
     {
       "path": "prj-memory-wiki/references/bundled/visualize/references/provenance.md",
-      "sha256": "9365e84d57fae260c5a4abdb672fe3d2a15acd5e2c13c8a57b316e48ad5b7b61"
+      "sha256": "9839eda545b18296eea9e1679a082ecd0a6fc1133800c6de2ea3d2babfb9a946"
     },
     {
       "path": "prj-memory-wiki/references/bundled/visualize/references/recipes.md",
-      "sha256": "d03719fd35005020746545e575d4091bf6e3a81cf60028807b1dff203e446625"
+      "sha256": "c31f14aeb4dd6288a5151f0d460db467e42431e1c0ec0bac5df4d07af2e0e563"
     },
     {
       "path": "prj-memory-wiki/references/bundled/visualize/references/skeleton.md",
-      "sha256": "4362899f2afbbfe66ad3e9be072f5cfd032f1ed4cf458f166ee645ca1567c024"
+      "sha256": "b909965fcf1c7fb842de6264045c4e3ce5b79e60eaab4d0fc62dbce2cdc9ce44"
     },
     {
       "path": "prj-memory-wiki/references/bundled/visualize/references/types.md",
@@ -1416,11 +1416,11 @@
     },
     {
       "path": "prj-page-capture/references/bundled/visualize/guide.md",
-      "sha256": "f1983d2c079c726af35a4cc1ff2d7745338ef928f1dc43804e2a30f2d5aaa82a"
+      "sha256": "688d28714471ed8f528cc2f392ee5e4db03839e80c5f5db6e51ce7821bb48456"
     },
     {
       "path": "prj-page-capture/references/bundled/visualize/references/animations.md",
-      "sha256": "8a78f7f21237971cefe3e8850b8dd4e3ddfb37dbd3fdf27feeb1c811789799c7"
+      "sha256": "ff55dc58fbad105d8c06d742c354e8fca0cac3e13abf15e718d493365a7b7877"
     },
     {
       "path": "prj-page-capture/references/bundled/visualize/references/anthropic-skill-guide-notes.md",
@@ -1428,35 +1428,35 @@
     },
     {
       "path": "prj-page-capture/references/bundled/visualize/references/css-techniques.md",
-      "sha256": "3c3738e18b56f62423d4666ef53ceb48e63beb848eb63be01a3255d9f2fbbc21"
+      "sha256": "6e99c14f5a7bb64676dae37e4cdd4fe3017be7d69047dd334fbbcf934554a7ca"
     },
     {
       "path": "prj-page-capture/references/bundled/visualize/references/design-system.md",
-      "sha256": "3c3656824729e43b5c84c96c378bc936c0a0a784e3360665c5b4f82dd115b63d"
+      "sha256": "f1f7b930c7983838b9d124fd2fe3565451bf5345fe005261306bcbf13cfb68c9"
     },
     {
       "path": "prj-page-capture/references/bundled/visualize/references/eval.md",
-      "sha256": "86e09a7599b8a22d81f1a2f281d7d7c0281b6f1861d52cb050f98e44b5186e1c"
+      "sha256": "e1719373cd696ca2c402705f49f0125daf262062b6d104ea5542c5af463fd5ca"
     },
     {
       "path": "prj-page-capture/references/bundled/visualize/references/libraries.md",
-      "sha256": "4ebe83118fe38258b59aec5000fb65fb17d26bcb68a3c8df31d3c3f5414abfe6"
+      "sha256": "d791b9c6c3177d366accf7e3af58d5574af76ec33ec9ca330f6a9ae3e6c4d777"
     },
     {
       "path": "prj-page-capture/references/bundled/visualize/references/menu.md",
-      "sha256": "53770ee571f2318e1c4a5a0ab580acf102b459832a876ed9592e3b9384e033b2"
+      "sha256": "66d9ba3135f6f76bb13a8ce7f9b8a6444dc1cabd9eb541a77309c13334c14c0e"
     },
     {
       "path": "prj-page-capture/references/bundled/visualize/references/provenance.md",
-      "sha256": "9365e84d57fae260c5a4abdb672fe3d2a15acd5e2c13c8a57b316e48ad5b7b61"
+      "sha256": "9839eda545b18296eea9e1679a082ecd0a6fc1133800c6de2ea3d2babfb9a946"
     },
     {
       "path": "prj-page-capture/references/bundled/visualize/references/recipes.md",
-      "sha256": "d03719fd35005020746545e575d4091bf6e3a81cf60028807b1dff203e446625"
+      "sha256": "c31f14aeb4dd6288a5151f0d460db467e42431e1c0ec0bac5df4d07af2e0e563"
     },
     {
       "path": "prj-page-capture/references/bundled/visualize/references/skeleton.md",
-      "sha256": "4362899f2afbbfe66ad3e9be072f5cfd032f1ed4cf458f166ee645ca1567c024"
+      "sha256": "b909965fcf1c7fb842de6264045c4e3ce5b79e60eaab4d0fc62dbce2cdc9ce44"
     },
     {
       "path": "prj-page-capture/references/bundled/visualize/references/types.md",
@@ -1480,7 +1480,7 @@
     },
     {
       "path": "prj-visualize/references/animations.md",
-      "sha256": "8a78f7f21237971cefe3e8850b8dd4e3ddfb37dbd3fdf27feeb1c811789799c7"
+      "sha256": "ff55dc58fbad105d8c06d742c354e8fca0cac3e13abf15e718d493365a7b7877"
     },
     {
       "path": "prj-visualize/references/anthropic-skill-guide-notes.md",
@@ -1488,35 +1488,35 @@
     },
     {
       "path": "prj-visualize/references/css-techniques.md",
-      "sha256": "3c3738e18b56f62423d4666ef53ceb48e63beb848eb63be01a3255d9f2fbbc21"
+      "sha256": "6e99c14f5a7bb64676dae37e4cdd4fe3017be7d69047dd334fbbcf934554a7ca"
     },
     {
       "path": "prj-visualize/references/design-system.md",
-      "sha256": "3c3656824729e43b5c84c96c378bc936c0a0a784e3360665c5b4f82dd115b63d"
+      "sha256": "f1f7b930c7983838b9d124fd2fe3565451bf5345fe005261306bcbf13cfb68c9"
     },
     {
       "path": "prj-visualize/references/eval.md",
-      "sha256": "060b568b930547ca65abd19b40a73b8ee836584d368279a817f3cc23aff5b58e"
+      "sha256": "7365837c293c042eb034a86a62e4427a55feb350e8e536c5ef7aaadf14db5e21"
     },
     {
       "path": "prj-visualize/references/libraries.md",
-      "sha256": "4ebe83118fe38258b59aec5000fb65fb17d26bcb68a3c8df31d3c3f5414abfe6"
+      "sha256": "d791b9c6c3177d366accf7e3af58d5574af76ec33ec9ca330f6a9ae3e6c4d777"
     },
     {
       "path": "prj-visualize/references/menu.md",
-      "sha256": "53770ee571f2318e1c4a5a0ab580acf102b459832a876ed9592e3b9384e033b2"
+      "sha256": "66d9ba3135f6f76bb13a8ce7f9b8a6444dc1cabd9eb541a77309c13334c14c0e"
     },
     {
       "path": "prj-visualize/references/provenance.md",
-      "sha256": "0c08e268c629adc3850225a904679a0ec39014ed5f64d73d7ba8e0d98caa9eae"
+      "sha256": "a0e4d40e95063ddf065d40eacbd349d0edb1b16c169e4c6c7243a17365f3e755"
     },
     {
       "path": "prj-visualize/references/recipes.md",
-      "sha256": "fb5cb38d89db1caf7a028d2350f1ef89fe76bff1b1da4b0ac948f8681ede3fe7"
+      "sha256": "923607eb7b9e46a574057317c775b91a9c53d1310687deb7bee9a1e174bbafd9"
     },
     {
       "path": "prj-visualize/references/skeleton.md",
-      "sha256": "4362899f2afbbfe66ad3e9be072f5cfd032f1ed4cf458f166ee645ca1567c024"
+      "sha256": "b909965fcf1c7fb842de6264045c4e3ce5b79e60eaab4d0fc62dbce2cdc9ce44"
     },
     {
       "path": "prj-visualize/references/types.md",
@@ -1524,7 +1524,7 @@
     },
     {
       "path": "prj-visualize/SKILL.md",
-      "sha256": "73408d5c0694339ae1bd5a2e2df00894690cb8dc1c6f75cdb97813ff5897e279"
+      "sha256": "2401f4c51d12bacb4580922f9c0cf876c80237baf652e26534ea900bfb3667d6"
     }
   ]
 }

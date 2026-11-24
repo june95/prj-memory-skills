@@ -8,12 +8,37 @@ import { fileURLToPath } from 'node:url';
 import {
   collectDocuments, readFences, checkLinks, checkTaskMessages, checkExamples, checkSkillFrontmatter, checkHtmlIds,
   identifyMessage, decodeIgnoreOutput, cleanupGitDirectory, checkGitCases, extractSecretScanCommand, runSecretScanCheck,
-  extractMarkdownAnchors, extractTaskTemplateContract, checkMemoryExamples
+  extractMarkdownAnchors, extractTaskTemplateContract, checkMemoryExamples, checkOfflineHtmlResources
 } from '../scripts/validate-skills.mjs';
 
 const moduleURL = new URL('../scripts/validate-skills.mjs', import.meta.url).href;
 const errors = out => out.diagnostics.filter(d => d.severity === 'error');
 const ticks = '`'.repeat(3);
+
+test('offline HTML allows source links and rejects runtime script and stylesheet loads', t => {
+  const html = [
+    '<style>/* @import is text here */ main::before { content: "@import"; }</style>',
+    '<script>var sample = \'<link rel="stylesheet" href="example.css">\';</script>',
+    '<!-- <script src="example.js"></script> -->',
+    '<main><a href="https://example.org/source">Source</a></main>'
+  ];
+  const markdown = tags => [ticks + 'html', ...tags, ticks].join('\n');
+  const root = fixture(t, {
+    'valid.md': markdown(html),
+    'invalid.md': markdown([
+      ...html,
+      '<SCRIPT SRC="https://example.org/remote.js"></SCRIPT>',
+      '<link href=relative.css rel="alternate StyleSheet">',
+      '<link rel=preconnect href="https://example.org">',
+      '<style>\n@import "theme.css";\n</style>'
+    ])
+  });
+  const valid = checkOfflineHtmlResources([path.join(root, 'valid.md')]);
+  assert.equal(valid.checked, 1);
+  assert.deepEqual(errors(valid), []);
+  const invalid = errors(checkOfflineHtmlResources([path.join(root, 'invalid.md')]));
+  assert.deepEqual(invalid.map(entry => entry.line), [6, 7, 8, 10]);
+});
 
 // 회귀 fixture는 OS temp에만 두며 원본 저장소를 실패 상태로 바꾸지 않는다.
 function fixture(t, documents = {}) {

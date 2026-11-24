@@ -33,7 +33,7 @@ Keep this file and the complete skeleton as the output contract. Read only the r
 | Chart construction, configuration, debugging | [chart lifecycle](references/recipes.md#chart-lifecycle-example); [debugging](references/recipes.md#critical-debugging-patterns) |
 | Adapting theme/menu, PNG export, print or slide capture | [menu](references/menu.md) — replace the existing component, do not add another |
 | Entrance/reveal/counter motion | [animations](references/animations.md) — adapt examples to the skeleton's top-level var/lifecycle/reduced-motion rules |
-| Advanced CSS or optional libraries | [CSS techniques](references/css-techniques.md), [libraries](references/libraries.md), [Reveal.js navigation](references/recipes.md#revealjs-navigation) |
+| Embedding assets and choosing optional libraries | [libraries](references/libraries.md), [CSS techniques](references/css-techniques.md), [Reveal.js navigation](references/recipes.md#revealjs-navigation) |
 | Manual visual quality review | [evaluation rubric](references/eval.md) |
 | Maintained source, attribution and selective updates | [provenance](references/provenance.md) |
 
@@ -56,8 +56,10 @@ The following output requirements remain mandatory. The [evaluation rubric](refe
 
 **EVERY file MUST start from the skeleton template in [references/skeleton.md](references/skeleton.md) — copy the ENTIRE template, then add your content.**
 
+The deliverable is one HTML file. A browser with no network and an empty cache must open it directly and render the content, any charts, and the PNG export. Inline the code, CSS, and data used by the document. Use system fonts or embedded fonts, and embed visual assets as inline markup or data URLs. Ordinary links that the reader chooses to open are allowed.
+
 1. **CSS Custom Properties:** Exact names required: `--bg, --surface, --surface-hover, --border, --text, --text-secondary, --accent, --accent-secondary, --positive, --negative, --warning` — NO other names (not --bg-primary, not --text-primary).  These exact property names are required for the required output contract.
-2. **Utility Menu System (MANDATORY):** Complete `.viz-menu` element with `.viz-menu-toggle` button, `.viz-menu-dropdown` container, download PNG button (`onclick="downloadImage()"`), print button (`onclick="window.print()"`), and html-to-image CDN script (`<script src="https://cdn.jsdelivr.net/npm/html-to-image@1.11.11/dist/html-to-image.js"></script>`).  The complete menu remains required.
+2. **Utility Menu System:** Keep the complete menu with theme, PNG download, and print actions. Inline the verified html-to-image browser bundle and its license using the [asset preparation procedure](references/libraries.md#embedding-assets).
 3. **Theme Classes (required):** Must explicitly define BOTH `.theme-light` and `.theme-dark` classes in stylesheet with complete custom property definitions. **EXAMPLE REQUIRED:**
 ```css
 :root { /* base properties */ }
@@ -66,13 +68,13 @@ The following output requirements remain mandatory. The [evaluation rubric](refe
 ```
 **NEVER rely on just `:root` or `@media (prefers-color-scheme)` — class-based themes are required.**
 4. **Semantic HTML:** `<main id="main-content">` element, **Multiple `<section>` elements for major content blocks** (header, metrics, charts, etc.), skip-to-content link. Each distinct content area must be wrapped in semantic `<section>` tags.
-5. **Chart.js Requirements (required):** MUST include `<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>` before closing `</head>`.  IMMEDIATELY after Chart.js script, add `<script>Chart.defaults.animation = false;</script>` (prevents animation glitches). **MANDATORY CHART VALIDATION:** Every chart function MUST start with `if (typeof Chart === 'undefined') { console.error('Chart.js not loaded'); return; }`. **CHART ACCESSIBILITY:** Every canvas element MUST have `role="img"` and descriptive `aria-label` attributes. **CRITICAL CHART CONFIG:** Set `maintainAspectRatio: false`, `responsive: true`, and `plugins: { tooltip: { enabled: true } }` for accessibility. **NEVER disable tooltips** - tooltips must remain enabled. **CHART RELIABILITY SYSTEM:** Use dedicated ChartManager pattern for bulletproof integration:
+5. **Chart.js Requirements:** For Chart.js charts, inline the verified UMD bundle in the head before using the [Chart Lifecycle Example](references/recipes.md#chart-lifecycle-example). Omit Chart.js in files without charts. Keep the library availability guard, disable chart animation, and give chart canvases a descriptive `aria-label` and `role="img"`. Use responsive sizing, a sized container, and enabled tooltips.
 Use the single [Chart Lifecycle Example](references/recipes.md#chart-lifecycle-example). Copy its manager, DOM-ready binding, and theme hook once; other chart sections provide configuration details.
-Use `ChartManager.safeInit()` instead of raw `new Chart()`. **CRITICAL CHART CONFIG:** Set `maintainAspectRatio: false`, `responsive: true`, and `plugins: { tooltip: { enabled: true } }` for accessibility. **CHART CONTAINER DIMENSIONS:** Container must have explicit `height` >= 300px for charts to render properly. Use theme-aware colors with CSS custom properties, never static hex colors. **NEVER use import/export syntax with Chart.js CDN** — use standard var declarations only.
+Use `ChartManager.safeInit()` with `maintainAspectRatio: false`, `responsive: true`, and enabled tooltips. Give each chart a dedicated, relatively positioned container with a height of at least 300px. Use theme-aware colors with CSS custom properties.
 
 **CHART.JS TROUBLESHOOTING:** If charts appear as blank white spaces:
-- Verify Chart.js CDN is included before `</head>`
-- Verify `Chart.defaults.animation = false;` is immediately after CDN
+- Verify the inline Chart.js bundle appears before the chart lifecycle code
+- Verify the lifecycle sets `Chart.defaults.animation = false;` after checking availability
 - Verify chart initialization is in DOMContentLoaded event listener
 - Verify no module import/export syntax anywhere in the file
 - Verify ChartManager.safeInit() pattern is used correctly
@@ -116,18 +118,12 @@ Users invoke this **mid-conversation** with Claude Code. Use the full conversati
 - Filename: descriptive kebab-case, e.g., `q4-revenue-dashboard.html`, `team-roadmap-deck.html`
 - Start with skeleton.md template, add your content to the `<!-- YOUR CONTENT HERE -->` section
 - All custom styles in `<style>` after the skeleton's base styles
-- **CDN libraries are encouraged** — use the best tool for the job:
-  - **Tailwind CSS** — `https://cdn.tailwindcss.com` (utility-first styling, use freely)
-  - **Chart.js** — `https://cdn.jsdelivr.net/npm/chart.js` (bar, line, pie, radar, doughnut)
-  - **D3.js** — `https://cdn.jsdelivr.net/npm/d3@7` (complex/custom data viz, force graphs)
-  - **Mermaid** — `https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js` (flowcharts, sequence diagrams)
-  - **Three.js** — 3D when appropriate
-  - **Reveal.js** — use numeric dimensions (1280×720), full-height containers, and custom navigation with default controls disabled. Read the complete [Reveal.js navigation recipe](references/recipes.md#revealjs-navigation) before implementing it.
-  - **Leaflet** — maps and geospatial data (`https://unpkg.com/leaflet@1.9/dist/leaflet.js` + CSS). **Required for geographic data** — never hand-draw SVG continent shapes. Use OpenStreetMap tiles or a minimal tile provider.
-- SVG for icons and simple graphics — never use external image URLs unless user provides them
+- Choose optional libraries only when the visualization needs them. Prepare and validate them using [embedding assets](references/libraries.md#embedding-assets).
+- Use inline SVG for icons and diagrams, embedded images for raster graphics, and real embedded geographic data for maps.
+- Insert input text as text nodes or escape it for the output context. For source links, parse the URL, allow only HTTP or HTTPS, and escape the resulting attribute. For JSON embedded in a script element, serialize it and replace literal `<` with the JSON escape `\u003c` before insertion.
 - Prefer CSS animations over JS when possible
 
-See [references/libraries.md](references/libraries.md) for detailed CDN links, patterns, and tips.
+Before delivery, remove any template markers, then open a copy of just the HTML in a fresh browser context with the network blocked. Confirm that the content and charts render, and that the PNG contains the expected content. Report any verification unavailable in the current environment.
 
 ## Design System
 
@@ -147,10 +143,10 @@ Key requirements (read the reference for full details):
 - **Required CSS custom properties:** `--bg, --surface, --text, --accent, --border` (minimum set for the output contract)
 
 **Typography:**
-- **Inter font mandatory** — `https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap`
+- **Font stack:** Use the skeleton's system stack by default. Embed a licensed font when a specific face is required.
 - **MANDATORY font weight hierarchy:** h1 ≥ 700, h2 ≥ 600, h3 ≥ 500, body = 400 (required typography hierarchy)
 - -0.03em tracking on headings
-- **KOREAN TYPOGRAPHY EXCELLENCE:** For Korean content, use Noto Sans KR for body text with Inter for UI elements. Apply `line-height: 1.6` for Korean (vs 1.4 for Latin). Korean Medium weight maps to Western Regular (400). Include: `https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@300;400;500;600;700&display=swap`
+- **Korean typography:** Use a Korean-capable system fallback such as Malgun Gothic or Apple SD Gothic Neo and apply `line-height: 1.6`. Check that all characters display correctly.
 
 **Colors:**
 - Class-based theming only (NO @media prefers-color-scheme)
@@ -336,7 +332,7 @@ Use these when they add value. See [references/css-techniques.md](references/css
 
 **EVERY visualization MUST start from the skeleton.** Copy it, then add content.
 
-**Full skeleton code:** See [references/skeleton.md](references/skeleton.md) for the complete copy-paste HTML template with themes, print styles, Inter font, animations, menu, and hover effects.
+**Full skeleton code:** See [references/skeleton.md](references/skeleton.md) for themes, print styles, system fonts, animations, and the menu.
 
 The skeleton provides:
 - Class-based dark/light theming (OS detection on first visit, localStorage persistence)
@@ -392,7 +388,7 @@ For counter, chart, or menu issues, read [debugging patterns](references/recipes
 1. **Understand** — what's the message? Who's the audience? What format fits?
 2. **Start from skeleton** — copy the Mandatory HTML Skeleton above. NEVER start from a blank file.
 3. **Structure** — outline content/sections BEFORE filling in the skeleton
-4. **Build** — add content, charts, styles. Keep all colors as CSS vars.
+4. **Build** — add content, styling, and verified inline assets. Keep all colors as CSS vars.
 5. **Verify checklist:**
    - [ ] `html.theme-dark` and `html.theme-light` class-based theme selectors (NO @media prefers-color-scheme)?
    - [ ] JS detects OS preference on first visit, stores in localStorage?
@@ -400,7 +396,7 @@ For counter, chart, or menu issues, read [debugging patterns](references/recipes
    - [ ] `@media print` hides menu, shows all content?
    - [ ] `@media (prefers-reduced-motion: reduce)` present?
    - [ ] `.viz-menu` with toggle, theme, download, print?
-   - [ ] Correct font loaded? (Inter default, Noto Sans KR for Korean, etc.)
+   - [ ] Fonts and graphics available without network access?
    - [ ] Non-Latin content has appropriate CJK/RTL font?
    - [ ] Entrance animations via `.animate` classes (CSS @keyframes)?
    - [ ] Scroll sections use `data-reveal` (visible without JS)?
@@ -415,5 +411,6 @@ For counter, chart, or menu issues, read [debugging patterns](references/recipes
    - [ ] Hero/title text visible on both themes?
    - [ ] Minimum sizing rules followed (cards 280px+, text 16px+)?
    - [ ] Zero console errors on load?
+   - [ ] Fresh offline browser opens the HTML alone and saves a PNG with the expected content?
 
 The quality bar: **"good, period"** — not "good for AI-generated."
