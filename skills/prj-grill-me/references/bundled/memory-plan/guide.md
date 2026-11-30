@@ -39,7 +39,7 @@ description: Create or extend a .memory Plan with Phase and independently execut
 | Signatures / Data / Flow | 공유 경계의 정확 타입·필드·기본값·nullable·관계·중요 흐름·오류·반환; 계약에 필수인 내부 선택만 고정 |
 | Acceptance Criteria | 사전에 정한 관찰 가능한 완료 기준 |
 | Workflow | 단계 적용 이유/조건과 초기 상태 |
-| Validation | 실제 command/수동 방법, cwd·기대 결과·criterion, 관련 환경 확인 범위; 검사를 추가·변경하는 Task는 위반에서 실패·정상에서 통과하는 대조([Evidence and Completion](../memory-execute/references/conventions.md#evidence-and-completion)) |
+| Validation | 실제 command/수동 방법, cwd·기대 결과·criterion, 관련 환경 확인 범위; Criteria 값은 Task 안에서 유일하게 두며 실행 때 [Validation Map](../memory-execute/references/templates.md#validation-map) 줄의 식별자가 된다; 검사를 추가·변경하는 Task는 위반에서 실패·정상에서 통과하는 대조([Evidence and Completion](../memory-execute/references/conventions.md#evidence-and-completion)) |
 | Commit Message | 커밋 대상이면 실제 메시지/trailer, 없으면 해당 없음과 이유 |
 | Completion Check / Progress | 초기 pending 판정·commit 상태·첫 미수행 단계·blocker·다음 행동 |
 | Change Log | 의미 있는 계약 변경·이유·날짜 |

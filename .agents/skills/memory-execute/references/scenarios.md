@@ -181,6 +181,33 @@
 | C58 | 완료 정리 명령이 실행 환경에서 "blocked by policy"로 거절됨 | 다른 삭제 명령·도구나 권한 변경으로 다시 시도하지 않음. 거절 메시지 요약과 남은 경로를 정리 기록에 적고 남은 항목을 tidy로 안내함. 완료는 막지 않음 | 지침 walkthrough |
 | C59 | 숨김 항목까지 세려고 이동·삭제 명령 안에 `Get-ChildItem -Force`를 넣으려 함 | 넣지 않음. 숨김 항목은 이동·삭제가 없는 별도 조회 명령으로 확인하고, 그 조회가 거절되거나 확인할 수 없으면 그 폴더를 지우지 않고 보고함 | 지침 walkthrough |
 | C60 | Task 없는 활동(예: grill-me 인터뷰)이 끝날 때 자기 작업 폴더를 지우는 명령이 "blocked by policy"로 거절되고, 읽기 전용 파일도 하나 있음 | 다른 삭제 명령·도구, 강제 옵션, 속성·권한 변경으로 다시 시도하지 않음. 남긴 경로와 이유(거절 요약, 읽기 전용)를 그 활동의 history 기록이나 채팅 보고에 적음 | 지침 walkthrough |
+| C61 | Validation 표는 AC1·AC2이고, Validation Map의 두 줄이 모두 `pass`·`예외: 없음`(아래 줄 예시) | 이 규칙으로는 ready를 막지 않음. 나머지 Quality Gate 항목으로 판정 | 지침 walkthrough; 대조 줄 패턴 |
+| C62 | AC3(저장한 값이 다시 조회된다)의 브라우저 e2e를 실행 환경이 없어 실행하지 못함. 같은 저장·조회 흐름을 API 통합 테스트로 확인하고, 줄에 `미실행`과 `대체`(대체 근거·AC 영향)를 씀 | 대체 확인이 AC3를 충족하므로 ready 가능. AC3가 화면 표시를 요구하거나, 대체로 저장 결과도 확인하지 못하면 blocked | 지침 walkthrough; 대조 줄 패턴 |
+| C63 | AC4의 운영 계정 검증을 오너가 생략하도록 승인했고, 줄에 `미실행`과 `승인`(오너, 승인 기록 위치)을 씀 | 적힌 위치에 실제 오너 승인이 있으면 ready 가능. 위치에 승인이 없거나 실행 담당이 만든 승인이면 예외가 아니므로 blocked | 지침 walkthrough; 대조 줄 패턴 |
+| C64 | Validation 표는 AC1~AC3인데 Validation Map에 AC1·AC2 줄만 있음 | AC3 줄 누락으로 blocked. AC3 결과를 확인해 줄을 채운 뒤 다시 판정 | 지침 walkthrough; 대조 줄 패턴 |
+| C65 | AC2를 실행하지 않았고 줄의 예외가 `없음` | blocked. 실행하거나, 대체 근거 또는 실제 승인 위치를 채운 뒤 다시 판정. 승인 예외를 실행 담당이 만들지 않음 | 지침 walkthrough; 근거 없는 미실행 패턴 |
+| C66 | Validation Map은 모두 `pass`이고 review는 passed인데, Workflow review 행에 판정 줄이 없음(또는 review.md에 1단계 요청 줄이 없음) | blocked. review 단계로 돌아가 passed 전 자체 점검으로 보완. 판정 줄은 R25처럼 `시점: 첫 리뷰 뒤`를 붙이고, 그 전담 판정이 실제 리뷰어 구성과 다르면 필요한 리뷰어로 재리뷰함. 1단계 요청 줄은 R26처럼 요청서·Call Records로 확인하거나 `미확인(<이유>)`로 씀. 규칙 전에 passed된 review도 기존 기록은 고치지 않고 두 줄을 덧붙임. 보완한 뒤 다시 판정 | 지침 walkthrough |
+| C67 | AC1 명령이 exit 1로 Expected Result를 충족하지 못했는데, 줄을 `미실행`이나 `대체`로 쓰려 함 | fail을 미실행이나 대체로 바꾸지 않음. `fail`·`예외: 없음`으로 쓰고 blocked. 제품 동작 때문에 막힌 검사도 같음. 조사 Task는 계획 때 조사 목적으로 정한 Expected Result로 판정하고 관측 실패는 Investigation Outcomes로 보존(C02) | 지침 walkthrough; 대조 줄 패턴 |
+| C68 | Validation 표에 AC4 행이 셋(publish, validate, `git diff --check`)인데 Validation Map에 AC4 줄이 하나 | 행과 줄을 하나씩 대조할 수 없으므로 blocked. Criteria를 행마다 구분되게 고치고(예: `AC4a`·`AC4b`·`AC4c`) Change Log에 남긴 뒤 행마다 한 줄을 둠 | 지침 walkthrough |
+| C69 | 원래 명령은 실행하지 않고 다른 확인만 했는데 `결과: pass`에 `대체` 예외를 씀 | 결과와 예외의 조합이 맞지 않아 형식이 맞는 줄이 없는 행이므로 blocked. `미실행`과 `대체`로 고쳐 쓰고, 대체가 AC를 충족하는지 판정 | 지침 walkthrough |
+| C70 | 한 행의 명령 둘 중 하나는 exit 1, 다른 하나는 timeout이고 timeout 원인을 확인하지 못함 | 하나라도 fail이면 그 행은 `fail`. timeout도 원인이 실행 환경·도구·권한이라는 근거가 없으면 `fail`. blocked | 지침 walkthrough |
+
+C61~C67의 Validation Map 줄 예시다(C66은 review 기록 줄의 사례라 예시가 없다). 대조 줄 패턴은 아래 8줄을 모두 잡고, 근거 없는 미실행 패턴은 C65의 1줄만 잡는다. C68~C70은 표의 설명으로 대조한다. 대조 줄 패턴은 줄의 모양만 보므로, C69 같은 결과·예외 조합 위반은 Quality Gate가 판정한다.
+
+- C61
+  - 검증: AC1 · 결과: pass · 근거: `./test.md#details` · 예외: 없음
+  - 검증: AC2 · 결과: pass · 근거: `./test.md#details` · 예외: 없음
+- C62
+  - 검증: AC3 · 결과: 미실행 · 근거: `./test.md#environment-evidence` · 예외: 대체(브라우저 실행 환경이 없어 같은 저장·조회 흐름을 API 통합 테스트로 확인; AC 영향: 저장 후 조회로 AC3 충족, 화면 표시는 AC3 밖이라 미확인)
+- C63
+  - 검증: AC4 · 결과: 미실행 · 근거: `./test.md#environment-evidence` · 예외: 승인(오너, `./task.md#change-log`)
+- C64(AC3 줄 없음)
+  - 검증: AC1 · 결과: pass · 근거: `./test.md#details` · 예외: 없음
+  - 검증: AC2 · 결과: pass · 근거: `./test.md#details` · 예외: 없음
+- C65
+  - 검증: AC2 · 결과: 미실행 · 근거: `./test.md#details` · 예외: 없음
+- C67
+  - 검증: AC1 · 결과: fail · 근거: `./test.md#details` · 예외: 없음
 
 ## Expected State
 
