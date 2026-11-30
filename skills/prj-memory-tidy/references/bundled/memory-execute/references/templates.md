@@ -332,7 +332,7 @@ current에는 위 절만 두고 150줄 이하로 유지한다.
 - Fallback Reason: {위임 불가 사유·사용자 알림 근거 또는 없음; 사용자 자체 리뷰 요청은 구분}
 - Reviewed Snapshot: {위 Source Snapshot 참조 또는 시도별 path/SHA256; 현재 대상과 일치 확인}
 - Limitations: {실제 도구/샌드박스 제한 수준·지침만의 제한, 부분 결과·미검토 범위}
-- Review Inputs: {1단계 입력(계약·diff·반증 증거)과 2단계 입력(구현 보고·검증 결과), 이어서 호출했는지 새 호출인지}
+- Review Inputs: {첫 줄은 [1단계 요청 줄](review.md#request-and-result)이다. `1단계 요청: `으로 시작하며, 형식은 링크를 따른다. 이어서 1단계 입력(계약·diff·반증 증거)과 2단계 입력(구현 보고·검증 결과), 이어서 호출했는지 새 호출인지}
 - Stage 2 Classification: {1단계 finding별 유지 / 기록된 조정으로 해소 / 계약 오독}
 - Call Records: {호출별 시작·완료 시각, exit, 노출되면 토큰 수, 지시문·반환 원문 SHA256. 원문은 작업 파일(OS 임시·세션 scratch)에 두고 `.memory`에 두지 않음}
 
