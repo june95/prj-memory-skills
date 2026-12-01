@@ -19,6 +19,8 @@
 
 ## 증거 폴더
 
+실행을 시작한 쪽이 CI 출력 위치를 명시했다면 [CI 출력 계약](ci-output.md)을 적용한다. 아래는 기본 대화형 보고의 위치다.
+
 - 위치는 실행 환경의 OS 임시 폴더 아래 `release-tester-<run-id>/`다.
   - OS 임시 폴더는 Windows에서 `%TEMP%`, POSIX에서 `$TMPDIR`(없으면 `/tmp`)다.
   - `run-id`는 `<UTC yyyyMMddTHHmmssZ>-<대상 SHA 앞 7자>`다.

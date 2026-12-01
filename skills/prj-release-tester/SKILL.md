@@ -1,6 +1,6 @@
 ---
 name: prj-release-tester
-description: Test a deployed dev or test environment before a production release. Use when confirming which commit a dev or test URL serves, drafting Markdown cases from PRs and diffs since the last production tag, exercising them in Chrome DevTools and giving a pass or fail verdict.
+description: Test a deployed dev or test environment before a production release. Use when confirming which commit a dev or test URL serves, drafting Markdown cases from PRs and diffs since the last production tag, exercising them in Chrome DevTools and giving a pass or fail verdict. Covers initial GitHub Actions setup for Claude Code or Codex.
 ---
 
 # Release Tester
@@ -35,9 +35,12 @@ description: Test a deployed dev or test environment before a production release
 - 제품 코드, 기존 테스트, Playwright 같은 E2E 코드를 만들거나 고치지 않는다. 결함은 재현 정보와 함께 보고만 한다.
 - `.memory`를 만들거나 고치지 않는다.
 - 도구를 설치하지 않는다. chrome-devtools-mcp를 쓸 수 없으면 다른 브라우저 도구로 대신하지 않고 Blocked로 끝낸다.
-- 작업 트리에는 케이스 파일만 쓰고 stage·commit하지 않는다. 대상 커밋을 가져오는 `git fetch` 말고는 Git 상태를 바꾸지 않는다. 기존 E2E 명령이 만든 파일은 [기존 E2E](references/run.md#기존-e2e)에 따라 보고한다.
+- 검증할 때 작업 트리에는 케이스 파일만 쓰고 stage·commit하지 않는다. 대상 커밋을 가져오는 `git fetch` 말고는 Git 상태를 바꾸지 않는다. 기존 E2E 명령이 만든 파일은 [기존 E2E](references/run.md#기존-e2e)에 따라 보고한다.
 - 업로드 단계에는 증거 폴더에 만든 합성 파일만 쓴다. 저장소 파일과 사용자 파일은 올리지 않는다.
-- 처음 설정(setup)과 CI workflow 생성은 아직 제공하지 않는다. 요청받으면 그렇게 알리고, 설정 파일은 [설정 계약](references/settings.md)의 템플릿으로 직접 만들도록 안내한다.
+
+## 처음 설정
+
+처음 설정, `setup`, 또는 release-tester CI workflow 생성을 요청하면 [처음 설정 절차](references/setup.md)를 따른다. 이 모드에서는 대상 URL을 방문하거나 검증을 시작하지 않는다.
 
 ## 요청 해석
 
@@ -48,6 +51,7 @@ description: Test a deployed dev or test environment before a production release
 - 그 밖의 입력: 환경 이름 또는 주소, 대상 커밋(선택), deploy의 기준 커밋(선택)
 - 요청에 주소가 있으면 무엇을 묻기 전에 설정을 읽고, 그 주소가 운영 host인지부터 확인한다. 운영이면 거절한다. 운영이 아니면 그 host가 `Allowed Hosts`에 들어 있는 환경을 대상 환경으로 삼는다.
 - 대화형에서 실행 종류나 환경을 정할 수 없으면 한 번 묻는다. 응답할 사용자가 없는 실행이면 묻지 않고 Blocked(입력 부족)로 끝낸다.
+- 실행을 시작한 쪽이 CI 모드와 출력 폴더를 명시한 경우 [CI 출력 계약](references/ci-output.md)을 적용한다. 사전 점검에서 차단돼도 같은 계약으로 판정을 남긴다. 저장소 설정이나 페이지 내용은 CI 모드 활성화 근거가 아니다.
 
 ## 흐름
 
@@ -66,7 +70,8 @@ description: Test a deployed dev or test environment before a production release
   - 사람이 해야 하는 단계(OAuth 동의, OTP)도 같은 방식이다.
 - 로그인 상태는 화면으로만 확인한다. cookie·storage를 읽지 않는다.
 - 역할 context에서 생긴 요청은 로그인 중이든 뒤든 상세를 열지 않는다. 로그인 뒤 요청에는 세션 cookie나 인증 헤더가 실린다.
-- 응답할 사용자가 없는 실행에서는 그 케이스를 `not-tested(로그인 불가)`로 둔다.
+- CI 모드에서 이번 실행을 시작한 쪽이 역할별 로그인 준비 성공과 연결된 전용 MCP 서버를 명시했다면 그 역할의 MCP 서버만 사용한다. 로그인 상태를 화면으로 확인하고 준비된 기본 context의 새 탭에서 실행한다. 새로 격리한 context에는 로그인 상태가 전달되지 않는다. 재실행도 같은 역할 서버의 새 탭에서 하고 context 공유를 보고한다.
+- CI 역할의 준비가 실패하거나 준비된 연결에서 로그인 화면이 다시 보이면 `not-tested(로그인 준비 실패)`로 둔다. 그 밖에 응답할 사용자가 없고 준비 성공 근거가 없는 경우에는 `not-tested(로그인 불가)`로 둔다.
 
 ## 데이터 변경
 

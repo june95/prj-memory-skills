@@ -69,6 +69,19 @@ $prj-release-tester release 실행, 환경은 test, 대상 커밋 c0a8cf0
 
 [실행 절차](.agents/skills/release-tester/references/run.md)와 [호스트별 확인 결과](docs/skills-compatibility.md#2026-12-01-prj-release-tester-로컬-검증)를 참고합니다.
 
+### GitHub Actions 처음 설정
+
+대상 저장소에서 `/prj-release-tester 처음 설정, 호스트는 Claude Code` 또는 `$prj-release-tester 처음 설정, 호스트는 Codex`로 요청합니다. 배포 workflow 이름, 환경별 보호 브랜치, 운영 호스트, 버전 확인 방법, 실행 한도와 예약 여부를 지정합니다.
+
+처음 설정은 `release-tests/settings.md`, `release-tests/cases/.gitkeep`, `.github/workflows/release-tester.yml`, `.github/workflows/release-tester-override.yml`을 생성합니다. 이미 있는 파일은 보존하고 충돌 경로와 생성하려던 내용을 알려줍니다.
+
+- 두 workflow를 기본 브랜치에 두고 배포 브랜치를 보호합니다. 검증할 브랜치에는 선택한 호스트의 스킬 설치본과 설정을 커밋하고 서비스가 배포 SHA를 노출하는지 확인합니다.
+- 모델 인증에는 `ANTHROPIC_API_KEY` 또는 `CLAUDE_CODE_OAUTH_TOKEN`, Codex에는 `OPENAI_API_KEY`를 등록합니다. 역할별 테스트 계정은 환경변수 이름만 설정하고 로그인 준비 step에서만 값을 전달합니다.
+- `Mode: pr`이면 Actions의 PR 생성 권한을 확인합니다. 테스트 job은 결과를 artifact로 전달하고, 별도 게시 job이 결과와 케이스를 검사해 PR과 status를 게시합니다. PR 생성이 실패하면 작업 요약과 artifact에서 제안을 확인합니다.
+- 운영 배포에는 `release-tester/release/<환경>`을 연결합니다. 전용 App이 발급한다면 branch protection에서 필수 status와 기대 App을 지정합니다. 여러 workflow가 Actions 발급자를 공유한다면 운영 배포 step에서 발급 workflow, 대상 SHA와 해당 status ID의 증명을 확인합니다. 예외 승인에는 실행자와 사유가 남습니다. [설정 절차와 게이트 예시](.agents/skills/release-tester/references/setup.md)
+
+T02에서 확인한 범위는 로컬 fixture입니다. 실제 GitHub Actions 실행은 Claude Code의 T03과 Codex의 T04에서 확인할 예정입니다.
+
 ## 배포 저장소 관리
 
 편집 정본은 `.agents/skills`와 `packaging/grill-us.json`의 명시 allowlist입니다. source 폴더/name은 기존 내부 ID를 유지하고 source 14개와 CodeBurn은 internal로 숨깁니다. 설치 대상은 생성한 `skills/prj-*`입니다. CodeBurn runtime·개인 기록·개발용 도구는 공식 payload에 포함하지 않습니다.

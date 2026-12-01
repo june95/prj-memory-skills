@@ -15,6 +15,9 @@
 | `## Existing E2E` | 아니오 | full 실행에서 함께 돌릴 기존 E2E 명령 |
 | `## Checks` | 아니오 | DevTools 점검의 실행 종류별 on/off와 기준값 |
 | `## Project Rules` | 아니오 | 자유 서술 규칙 |
+| `## CI` | CI에 필요 | 실행 호스트·트리거·한도 |
+| `## Case Storage` | 아니오 | 케이스 PR 제안 또는 보고만 |
+| `## Release Gate` | CI에 필요 | 릴리즈에 요구할 status와 예외 승인 workflow |
 
 다음 경우는 설정 오류로 Blocked다. 보고에는 고칠 항목을 적는다.
 
@@ -76,6 +79,28 @@ host 또는 `*.example.com` 형식의 목록이다. 비교 규칙은 [host 비�
 | `Human Steps` | 사람이 해야 하는 단계(OAuth 동의, OTP 등). 없으면 `none` |
 
 에이전트는 이 값으로 로그인하지 않는다. 로그인 방법은 [SKILL.md의 로그인](../SKILL.md#로그인)을 따른다.
+
+CI에서 로그인 준비를 쓰면 같은 표의 오른쪽에 `Login Bootstrap`, `Cwd`, `Browser Port` 세 열을 추가한다. 세 열이 없는 기존 표도 유효하다. 세 열이 모두 비어 있으면 그 역할은 대화형 로그인만 가능하다. 준비 명령에는 해당 역할의 `Secret Names`만 환경변수로 전달한다. 명령의 동작과 전용 MCP 연결은 [처음 설정 절차](setup.md#로그인-준비)를 따른다.
+
+## CI
+
+- `Host`: `claude` 또는 `codex`.
+- `Deploy Workflow`: 배포 workflow의 `name`. 자동 실행은 보호된 배포 브랜치의 성공한 같은 저장소 배포만 받는다. PR에서 시작한 실행은 제외한다. 수동으로 과거 SHA를 지정하면 동일 배포 브랜치의 성공 이력을 확인한다.
+- `Branches`: `Branch | Environment` 표. 검증을 허용할 보호된 배포 브랜치와 환경을 일대일로 대응시킨다.
+- `Schedule Full`: `off` 또는 `<cron> | <environment>`. cron은 GitHub Actions의 UTC 기준이다.
+- `Limits`: `Run Kind | Max Turns | Timeout Minutes` 표. `deploy`, `release`, `full`마다 양의 정수를 둔다. Claude는 `Max Turns`를 CLI 한도로 적용한다. Codex는 비대화 사용자 턴 하나를 제출하고 job 시간으로 제한한다. Codex 내부 도구 반복에는 Claude의 `--max-turns`에 해당하는 한도가 없다.
+
+## Case Storage
+
+- `Mode`: `pr`(기본값) 또는 `report-only`.
+- `Branch Prefix`: 기본 `release-tester/cases-`. 환경 이름을 붙인 브랜치는 케이스 제안 전용으로 관리한다.
+
+## Release Gate
+
+- `Status Context`: 환경별 `release-tester/release/<environment>` 형식.
+- `Override Workflow`: `release-tester-override.yml`.
+
+처음 설정은 이 값들을 workflow에 반영한다. 설정과 workflow가 어긋나지 않도록 배포 대상·환경 매핑, 운영 호스트, 실행 한도를 바꾸면 둘을 같은 변경에 포함한다.
 
 ## Data Policy
 
