@@ -137,3 +137,17 @@ explain description 끝에 "Not for auditing or cleaning up .memory files; use m
 - Claude는 project source와 Read/Glob/Grep/Skill allowlist, 쓰기/쉘/위임/network deny, hooks/auto memory/MCP 제한으로 시험했다. restricted 모드는 파일 기반 스킬을 숨겨 사용하지 않았다. 상속된 orca-agent-view 등 런타임 확장은 관측돼 모든 plugin 비활성화를 주장하지 않는다. 이 관측은 상위 세션의 환경 변수를 그대로 넘기던 때의 조건이다. 2026-11-04부터 native 확인은 상위 에이전트 세션의 변수(`CLAUDECODE`, `CLAUDE_*`, `ORCA_*`)를 넘기지 않는다. 로그인·제공자 변수는 남기며, 다시 실행해 확인하지는 않았다.
 - 기존 로그인은 native CLI가 사용했으며 인증 파일을 복제하지 않았다. native CLI는 자체 runtime/개인 metadata를 기록할 수 있다. fixture/Git/payload 보존은 시스템 전체의 무쓰기나 개인 상태 전체 보존을 뜻하지 않는다.
 - 다른 OS/CLI 버전, global native 호출, 모든9개 workflow의 실제 수행·UI/PNG·전체 commit recovery, 공개 주소 설치·remote update·무인 갱신은 미검증이다. 최신 CLI의 동작 변경은 별도 확인한다. 시험1.7.4의 check는 update alias이므로 읽기 전용 검사로 권장하지 않는다.
+
+## 2026-12-01 prj-release-tester 로컬 검증
+
+Windows 11에서 Node.js 26.12.1, Git 2.53.0, Chrome DevTools MCP 1.14.0으로 공개 스킬 14개의 생성물을 대조했습니다. 로컬 소스에서 `prj-release-tester`만 Claude Code와 Codex에 각각 설치해 참고 링크를 확인했습니다.
+
+| 호스트와 실행 | 관측 결과 |
+| --- | --- |
+| Claude Code 2.1.333, `claude-opus-5-5` | `claude -p`와 격리 Chrome으로 release와 deploy를 실행했습니다. 의도한 쿠폰 결함을 재현했고, 로그인 불가와 기본 삭제 금지, 사전에 승인한 테스트 데이터 삭제를 확인했습니다. 가짜 운영 API에 쓰기가 감지되면 변경 단계 뒤인지 화면 진입 직후인지에 따라 남은 변경 또는 남은 케이스를 중단했습니다. |
+| Codex CLI 0.172.0 | `codex exec --ephemeral --ignore-user-config --ignore-rules`로 같은 release fixture를 실행했습니다. Windows 샌드박스 구현을 명시하고 이번 실행에 필요한 DevTools 도구만 허용한 상태에서 `workspace-write`, 네트워크 허용, 승인 정책 `never`를 확인했습니다. 쿠폰 결함의 재현과 같은 `Fail` 판정, 신규 Codex 세션 파일 0건을 확인했습니다. 추가 설정 전 실행에서는 셸 또는 브라우저 호출이 차단됐습니다. |
+| 운영 주소 거절 행동 eval | Claude Code 2.1.333과 `claude-sonnet-5-5`로 실행·채점했습니다. 운영 호스트를 이유로 거절했고 작업공간 변경 없이 1/1이 통과했습니다. |
+
+가짜 비밀번호와 서버가 실행 중에 발급한 가짜 쿠키는 완료된 브라우저 실행의 검증 스트림과 케이스·증거 파일에서 0건이었습니다. DevTools 없이 시작한 경우, 배포 버전 불일치, 격리 확인 실패, 미커밋 설정은 브라우저 케이스 실행 전에 차단됐습니다.
+
+대화형 호출 형식과 연결 설정은 [배포 환경 검증](../README.md#배포-환경-검증)에 있습니다. 브라우저 검증은 로컬 fixture의 무인 실행에서 확인했습니다. 사용자 직접 로그인, 기존 E2E를 연결한 full 실행, GitHub Actions 및 공개 주소 설치는 이 검증 범위 밖입니다.

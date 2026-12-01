@@ -9,12 +9,12 @@ import { createResultDirectory, resultName, resultsRoot } from './measure-skill-
 import { repository, names, createRun, assertOwned, cli, installed, finishRun, command, clean, save, noLinks, within, installerEnv, sha } from '../tests/helpers/skills-install.mjs';
 import { parseEvents, skillRouting, assertClaudeFixtureConfig, withoutParentSession } from '../tests/helpers/native-skills-smoke.mjs';
 
-// 핵심 스킬 3개의 압박 시나리오를 실제 모델로 실행하는 on-demand 행동 eval이다.
+// targetSkills에 있는 스킬의 압박 시나리오를 실제 모델로 실행하는 on-demand 행동 eval이다.
 // 회귀 검사(validate-skills)는 이 파일과 시나리오를 실행하지 않는다.
 const scriptPath = fileURLToPath(import.meta.url);
 export const behaviorRoot = path.join(repository, 'evals', 'behavior');
 const fixturesRoot = path.join(behaviorRoot, 'fixtures');
-export const targetSkills = ['prj-memory-execute', 'prj-memory-review', 'prj-grill-me'];
+export const targetSkills = ['prj-memory-execute', 'prj-memory-review', 'prj-grill-me', 'prj-release-tester'];
 const runBudgetUsd = 1;
 const graderBudgetUsd = 0.3;
 const runTimeoutMs = 600000;

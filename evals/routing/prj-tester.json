@@ -20,6 +20,10 @@
       {
         "prompt": "Do a read-only review of this commit and list findings.",
         "owner": "prj-memory-review"
+      },
+      {
+        "prompt": "Test the deployed staging environment before the production release.",
+        "owner": "prj-release-tester"
       }
     ]
   },

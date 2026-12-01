@@ -1,0 +1,42 @@
+{
+  "skill": "prj-release-tester",
+  "trigger": {
+    "positive": [
+      {
+        "prompt": "Test the deployed dev environment before the production release."
+      },
+      {
+        "prompt": "Check what changed on the staging URL since the last release in Chrome DevTools."
+      },
+      {
+        "prompt": "Write Markdown test cases from the release pull requests and run them against the deployed test environment."
+      }
+    ],
+    "negative": [
+      {
+        "prompt": "Verify regression coverage for my working changes and add missing tests.",
+        "owner": "prj-tester"
+      },
+      {
+        "prompt": "Capture a screenshot of the checkout page as evidence.",
+        "owner": "prj-page-capture"
+      }
+    ]
+  },
+  "measure": {
+    "positive": [
+      {
+        "prompt": "운영 릴리즈 전에 dev 환경에 배포된 변경을 DevTools로 테스트해 줘."
+      },
+      {
+        "prompt": "테스트 환경에 올라간 이번 릴리즈 변경의 테스트 케이스를 만들고 실행해 줘."
+      }
+    ],
+    "negative": [
+      {
+        "prompt": "현재 작업 변경의 API 오류 응답을 테스트하고 빠진 회귀 테스트를 추가해 줘.",
+        "owner": "prj-tester"
+      }
+    ]
+  }
+}

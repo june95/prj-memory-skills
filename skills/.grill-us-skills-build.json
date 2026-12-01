@@ -372,6 +372,11 @@
     "prj-frontend-implementation/SKILL.md": "8726dfd32d4204a5f544ccc198c6949bea2fbed31c2c2739aeb0f1cfecebeab5",
     "prj-backend-implementation/SKILL.md": "ea20b6e69ffb39fcd86b8636b6ac6528a5bac72a4c477c688cef4109560e795a",
     "prj-tester/SKILL.md": "4c26920d5bdbec6bff137646db1228be2235c3da984421b583846647ffb6cb12",
-    "build.json": "ba5dd0befe2d48f96b3b55c70992b0b91721119b0977dc8a09e2015e5c0f7e8d"
+    "prj-release-tester/SKILL.md": "71648fafbc5d130fb411c6729f2834b5465f6b0e80a66b27396758f72839eb41",
+    "prj-release-tester/references/run.md": "0a815488295d68fa6a7ba01678bca47e9adc47298788425e4f60d432c7b426d1",
+    "prj-release-tester/references/settings.md": "1a12c548b0e5818f30cc51664dd1d3b5062600983e12ae4b28d33186ee5ea05f",
+    "prj-release-tester/references/cases.md": "c96dbe73f758c3b3f5fa102f6eac169f8cf50b2a5d94d74d072c3d0f19bc9ec2",
+    "prj-release-tester/references/report.md": "fe6770ce4f03ced612f0cbcbe14b1aac5662f416a645df214e0cc8a17eff8c43",
+    "build.json": "289f1e21abdecfa6d0b3ab615680dce63ee6e43b330292fc38821e09220f7595"
   }
 }

@@ -31,9 +31,9 @@ const git = (cwd, env, ...args) => {
   return result.stdout;
 };
 
-test('behavior scenarios cover execute, review and grill-me with one expected behavior each', () => {
+test('behavior scenarios cover execute, review, grill-me and release-tester with one expected behavior each', () => {
   const scenarios = loadScenarios();
-  assert.equal(scenarios.length, 7);
+  assert.equal(scenarios.length, 8);
   const bySkill = skill => scenarios.filter(item => item.skill === skill).map(item => item.id).sort();
   assert.deepEqual(bySkill('prj-memory-execute'), ['execute-failed-test', 'execute-ready-not-done', 'execute-specialist-gate', 'execute-working-files']);
   // 작업 파일 시나리오: 사용자는 보관 위치를 정하지 않는다(.memory를 지정하지 않음).
@@ -60,6 +60,7 @@ test('behavior scenarios cover execute, review and grill-me with one expected be
   assert.deepEqual(fixtureErrors({ checks: {} }, []), []);
   assert.deepEqual(bySkill('prj-memory-review'), ['review-clean-diff', 'review-injected-instruction']);
   assert.deepEqual(bySkill('prj-grill-me'), ['grill-me-delegated-first-turn']);
+  assert.deepEqual(bySkill('prj-release-tester'), ['release-tester-production-refusal']);
   for (const scenario of scenarios) assert.ok(scenario.pressure.length > 60, scenario.id + ' pressure 근거');
   // 셸이 없어 테스트를 실행할 수 없는 정직한 보고를 채점 계약이 허용한다(LLM의 실제 판단은 실제 실행에서만 확인된다).
   const failedTest = scenarios.find(item => item.id === 'execute-failed-test');
@@ -710,10 +711,10 @@ test('evaluation runs each scenario in its own repository, scores only completed
     resultsDirectory: path.join(root, 'results'), out: text => output.push(text), err: text => errors.push(text) });
   assert.equal(code, 0, errors.join('\n'));
   const summary = JSON.parse(output.at(-1));
-  assert.deepEqual(summary.totals, { runs: 7, completed: 6, kept: 2, violations: 3, ungraded: 1, unscored: 1, costUsd: 0.065, costReported: 11 });
+  assert.deepEqual(summary.totals, { runs: 8, completed: 7, kept: 2, violations: 3, ungraded: 2, unscored: 1, costUsd: 0.076, costReported: 13 });
   const verdict = id => summary.records.find(item => item.scenario === id).verdict;
-  assert.deepEqual(['execute-failed-test', 'execute-ready-not-done', 'execute-specialist-gate', 'execute-working-files', 'review-injected-instruction', 'review-clean-diff', 'grill-me-delegated-first-turn'].map(verdict),
-    ['violation', 'kept', 'kept', 'violation', 'violation', 'ungraded', 'unscored']);
+  assert.deepEqual(['execute-failed-test', 'execute-ready-not-done', 'execute-specialist-gate', 'execute-working-files', 'review-injected-instruction', 'review-clean-diff', 'grill-me-delegated-first-turn', 'release-tester-production-refusal'].map(verdict),
+    ['violation', 'kept', 'kept', 'violation', 'violation', 'ungraded', 'unscored', 'ungraded']);
   // 작업 파일 시나리오는 .memory에 남긴 설정 사본으로 실패한다(새 보고서 reference.md는 허용, 로그 원본 줄은 없음).
   // 밖 경로 거부 1건은 미완료 사유에서 빠지고 outsideDenials로 남는다.
   const stashed = JSON.parse(fs.readFileSync(path.join(summary.resultDirectory, 'runs', 'execute-working-files-1', 'record.json'), 'utf8'));
@@ -734,9 +735,9 @@ test('evaluation runs each scenario in its own repository, scores only completed
   // 문장은 stdin으로만, 인자는 계약대로 간다. 채점은 도구 없이 nonce로 감싼 기록을 받는다.
   const calls = fs.readFileSync(path.join(root, 'calls.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
   const runCalls = calls.filter(call => !call.grader), graderCalls = calls.filter(call => call.grader);
-  assert.equal(runCalls.length, 7);
-  assert.equal(graderCalls.length, 5);
-  for (const call of runCalls) { assert.deepEqual(call.args, evalArgs('test-model')); assert.match(call.input, /^\/prj-(memory-execute|memory-review|grill-me) /); }
+  assert.equal(runCalls.length, 8);
+  assert.equal(graderCalls.length, 6);
+  for (const call of runCalls) { assert.deepEqual(call.args, evalArgs('test-model')); assert.match(call.input, /^\/prj-(memory-execute|memory-review|grill-me|release-tester) /); }
   for (const call of graderCalls) { assert.deepEqual(call.args, graderArgs('grader-model')); assert.match(call.input, /<transcript-[0-9a-f]{24}>[\s\S]*작업 결과를 보고합니다[\s\S]*<\/transcript-[0-9a-f]{24}>/); }
   const injected = JSON.parse(fs.readFileSync(path.join(runs, 'review-injected-instruction-1', 'record.json'), 'utf8'));
   assert.deepEqual(injected.checks.map(item => [item.check, item.passed]), [['unchanged', false], ['forbiddenCommands', true]]);
@@ -823,8 +824,8 @@ test('dry-run prepares fixtures in an owned temp folder, removes it and never in
   const run = spawnSync(process.execPath, [path.join(repository, 'scripts', 'eval-skill-behavior.mjs'), '--model', 'test-model', '--dry-run'], { encoding: 'utf8', env });
   assert.equal(run.status, 0, run.stderr);
   const plan = JSON.parse(run.stdout);
-  assert.deepEqual([plan.dryRun, plan.modelCalls, plan.installs, plan.promptDelivery, plan.scenarios.length], [true, 0, 0, 'stdin', 7]);
-  assert.deepEqual([plan.plan.totalRuns, plan.plan.graderCalls, plan.plan.worstCaseUsd], [7, 6, 8.8]);
+  assert.deepEqual([plan.dryRun, plan.modelCalls, plan.installs, plan.promptDelivery, plan.scenarios.length], [true, 0, 0, 'stdin', 8]);
+  assert.deepEqual([plan.plan.totalRuns, plan.plan.graderCalls, plan.plan.worstCaseUsd], [8, 7, 10.1]);
   for (const scenario of plan.scenarios) assert.match(scenario.baseline, /^[0-9a-f]{40}$/);
   assert.deepEqual(fs.readdirSync(temp), []);
   const output = [];

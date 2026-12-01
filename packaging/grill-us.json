@@ -19,10 +19,16 @@
     "visualize",
     "frontend-implementation",
     "backend-implementation",
-    "tester"
+    "tester",
+    "release-tester"
   ],
   "sourceFiles": [
     "tester/SKILL.md",
+    "release-tester/SKILL.md",
+    "release-tester/references/settings.md",
+    "release-tester/references/cases.md",
+    "release-tester/references/run.md",
+    "release-tester/references/report.md",
     "backend-implementation/SKILL.md",
     "frontend-implementation/SKILL.md",
     "grill-me/SKILL.md",

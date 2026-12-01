@@ -1,6 +1,6 @@
 # Project Memory Starter Kit
 
-Codex·Claude Code용 스킬 13개를 제공합니다. 프로젝트 작업을 로컬 `.memory`에 기록하거나 프론트엔드·백엔드 구현 스킬을 독립적으로 호출할 수 있습니다.
+Codex·Claude Code용 스킬 14개를 제공합니다. 프로젝트 작업을 로컬 `.memory`에 기록하거나 프론트엔드·백엔드 구현 스킬을 독립적으로 호출할 수 있습니다.
 
 ## 설치
 
@@ -27,6 +27,7 @@ npx skills@latest add june95/grill-us
 | [prj-frontend-implementation](.agents/skills/frontend-implementation/SKILL.md) | 화면·컴포넌트·클라이언트 상호작용 구현 |
 | [prj-backend-implementation](.agents/skills/backend-implementation/SKILL.md) | 서버 동작·API·데이터 처리 구현 |
 | [prj-tester](.agents/skills/tester/SKILL.md) | 작업 변경이나 지정 PR·커밋에 맞춰 정적·API·UI 검사와 필요한 회귀 테스트 수행 |
+| [prj-release-tester](.agents/skills/release-tester/SKILL.md) | 운영 릴리즈 전에 배포된 dev/test 환경의 변경 케이스를 만들고 Chrome DevTools로 검증 |
 
 ~~~sh
 npx skills@latest add june95/grill-us --skill prj-memory-explain -a codex
@@ -51,9 +52,26 @@ Codex에서는 `$prj-memory-explain`, Claude Code에서는 `/prj-memory-explain`
 
 등록된 Task는 `$prj-memory-execute --stage test`처럼 요청합니다. `prj-memory-execute`만 설치해도 번들 테스터 지침으로 Task 범위와 완료 조건을 검증하고 결과를 `test.md`에 기록합니다. 새 테스트로 기존 리뷰 근거가 달라지면 재검토가 필요한 범위를 기록합니다.
 
+## 배포 환경 검증
+
+대상 프로젝트에 `prj-release-tester`를 설치합니다. [설정 템플릿](.agents/skills/release-tester/references/settings.md#템플릿)을 따라 `release-tests/settings.md`에 dev/test URL, 운영 호스트, 배포 커밋 확인 방법과 운영 릴리즈 기준을 적고 커밋합니다. 호스트에 Chrome DevTools MCP를 연결한 뒤 대상 환경과 커밋을 지정합니다.
+
+~~~text
+/prj-release-tester release 실행, 환경은 test, 대상 커밋 c0a8cf0
+$prj-release-tester release 실행, 환경은 test, 대상 커밋 c0a8cf0
+~~~
+
+첫 줄은 Claude Code, 둘째 줄은 Codex 예시입니다. `deploy`는 배포 변경 범위와 smoke 케이스, `release`는 마지막 운영 릴리즈 이후 변경과 smoke·core 케이스를 검증합니다. `full`은 저장된 케이스 전체와 설정된 기존 E2E를 실행합니다. 환경이 대상 SHA를 서빙하는지 확인한 뒤 Markdown 케이스를 `release-tests/cases/`에 작성하거나 골라 실행하고 결과를 채팅으로 돌려줍니다. DevTools 연결이나 배포 버전 확인이 실패하면 `Blocked`입니다.
+
+- `--isolated`를 명시해 실행 전용 프로필을 사용합니다. `--autoConnect`, `--browserUrl`, `--wsEndpoint`로 기존 브라우저에 연결하는 옵션과 함께 쓰지 않습니다. 이미 격리한 브라우저를 따로 연결하는 경우 이번 실행의 프롬프트나 사용자 답변에 그 사실을 밝힙니다.
+- `--redactNetworkHeaders`로 민감 헤더 가림을 켭니다. `--blockedUrlPattern`에는 운영 호스트마다 모든 포트를 덮는 패턴을 넣습니다. 예를 들어 `--blockedUrlPattern=*://prod.example.com:*/*`는 같은 호스트의 기본 포트와 명시 포트를 모두 포함합니다. 성능 측정에는 `--no-performance-crux`로 URL 전송을 끕니다.
+- 로그인 역할은 실행 전용 브라우저에서 사용자가 직접 로그인합니다. 로그인할 수 없으면 역할 케이스는 `Not-tested`입니다. 역할 화면의 Lighthouse 접근성 감사도 생략합니다. 해당 점검에 `Threshold`를 두면 관련 케이스가 `Not-tested`이므로, 필요하면 접근성 `Threshold`를 해제하거나 릴리즈 예외 승인을 받습니다.
+
+[실행 절차](.agents/skills/release-tester/references/run.md)와 [호스트별 확인 결과](docs/skills-compatibility.md#2026-12-01-prj-release-tester-로컬-검증)를 참고합니다.
+
 ## 배포 저장소 관리
 
-편집 정본은 `.agents/skills`와 `packaging/grill-us.json`의 명시 allowlist입니다. source 폴더/name은 기존 내부 ID를 유지하고 source 13개와 CodeBurn은 internal로 숨깁니다. 설치 대상은 생성한 `skills/prj-*`입니다. CodeBurn runtime·개인 기록·개발용 도구는 공식 payload에 포함하지 않습니다.
+편집 정본은 `.agents/skills`와 `packaging/grill-us.json`의 명시 allowlist입니다. source 폴더/name은 기존 내부 ID를 유지하고 source 14개와 CodeBurn은 internal로 숨깁니다. 설치 대상은 생성한 `skills/prj-*`입니다. CodeBurn runtime·개인 기록·개발용 도구는 공식 payload에 포함하지 않습니다.
 
 ~~~sh
 node scripts/build-skills.mjs
@@ -292,6 +310,19 @@ visualize는 이 저장소의 수정본을 정본으로 관리합니다. 원 aut
 
 UI 작업에서는 아래 두 도구를 사용할 수 있습니다. `modern-web-guidance`는 프론트엔드 지침의 설계 출처이면서 실행 중 관련 기준을 조회하는 선택적 스킬이고, `chrome-devtools-mcp`는 실제 브라우저 동작을 확인하는 도구입니다.
 
+### prj-release-tester
+
+API·UI 관측은 기존 [prj-tester 지침](.agents/skills/tester/SKILL.md#검증-선택)을, 증거에서 민감 정보를 덜어내는 규칙은 [page-capture 캡처 계약](.agents/skills/page-capture/references/capture-contract.md#sensitive-data)을 기준으로 삼았습니다. 설정의 Markdown 표 형식은 [선택적 프로젝트 프로필](.agents/skills/memory-execute/references/project-profile.md#optional-profile)을 참고했습니다.
+
+| 출처 | 반영한 내용 |
+| --- | --- |
+| [gstack · qa-only](https://github.com/garrytan/gstack/blob/e0b6ca7b403d182634e00bb3d52ced828a3c61d5/qa-only/SKILL.md) · [MIT](https://github.com/garrytan/gstack/blob/e0b6ca7b403d182634e00bb3d52ced828a3c61d5/LICENSE) | 배포 환경에서 발견한 결함은 재현 근거와 함께 보고 |
+| [agent-browser · dogfood](https://github.com/vercel-labs/agent-browser/blob/8c15ff9f71ae60c7e99e66afe1e2d4b9bf414fe2/skill-data/dogfood/SKILL.md) · [Apache-2.0](https://github.com/vercel-labs/agent-browser/blob/8c15ff9f71ae60c7e99e66afe1e2d4b9bf414fe2/LICENSE) | 재현 근거를 확인한 뒤 결함으로 기록 |
+| [qa-skills · Test Reliability](https://github.com/petrkindlmann/qa-skills/blob/5087a3461d49da76b1e794d9b0bfbd23f38dc75b/skills/test-reliability/SKILL.md) · [MIT](https://github.com/petrkindlmann/qa-skills/blob/5087a3461d49da76b1e794d9b0bfbd23f38dc75b/LICENSE) | 재시도에서만 통과하는 결과를 flaky로 집계 |
+| [Compound Engineering · ce-test-browser](https://github.com/EveryInc/compound-engineering-plugin/blob/c8cd09c32deff6836921ef94433f833a8218bb4e/skills/ce-test-browser/SKILL.md) · [MIT](https://github.com/EveryInc/compound-engineering-plugin/blob/c8cd09c32deff6836921ef94433f833a8218bb4e/LICENSE) | 무인 실행에서 직접 응답이 필요한 단계를 사유와 함께 건너뛰는 방식 |
+| [Modern Web Guidance · 배포 원본](https://github.com/GoogleChrome/modern-web-guidance-src/tree/0b45137d7cf1fec9c349b56d82f529c04e0db8d0) · [라이선스 안내](https://github.com/GoogleChrome/modern-web-guidance-src/blob/0b45137d7cf1fec9c349b56d82f529c04e0db8d0/README.md#license) | 접근성·성능 점검에서 조회할 웹 표준 기준. 코드 Apache-2.0, 가이드 CC BY 4.0 |
+| [Chrome DevTools MCP 1.14.0 · 설정](https://github.com/ChromeDevTools/chrome-devtools-mcp/blob/8dd516e3de26ee159a51dae2f3ed58db92ced72a/docs/configuration.md) · [Apache-2.0](https://github.com/ChromeDevTools/chrome-devtools-mcp/blob/8dd516e3de26ee159a51dae2f3ed58db92ced72a/LICENSE) | 실행 전용 브라우저, 요청 주소 차단, 민감 헤더 가림, CrUX 끄기 |
+
 ### modern-web-guidance (선택적 외부 스킬)
 
 UI 검증이 필요한 작업에서는 `prj-memory-execute`의 `test` 단계에서 [UI Testing](.agents/skills/memory-execute/references/testing.md#ui-testing) 순서에 따라 `modern-web-guidance`로 웹 표준 검증 기준을 먼저 확인한 뒤 실제 브라우저 테스트를 수행할 수 있습니다.
@@ -312,4 +343,4 @@ npx skills add GoogleChrome/modern-web-guidance
 
 - **GitHub 저장소**: [ChromeDevTools/chrome-devtools-mcp](https://github.com/ChromeDevTools/chrome-devtools-mcp)
 
-이 도구 역시 본 저장소에 번들되지 않은 선택적 외부 MCP 도구이며 필수로 고정하지 않습니다. 미설치·사용 불가 시 자동 설치하지 않고 호스트의 다른 브라우저 도구나 프로젝트 기존 E2E 명령으로 진행하며, 기존 E2E suite가 필수 AC인 경우 수동 MCP 확인으로 대체·생략하지 않습니다.
+이 도구는 본 저장소에 번들되지 않습니다. 구현과 독립 테스트에서는 선택 사항이고, 배포 환경 검증에는 연결이 필요합니다. 구현과 독립 테스트에서 미설치·사용 불가 시 자동 설치하지 않고 호스트의 다른 브라우저 도구나 프로젝트 기존 E2E 명령으로 진행하며, 기존 E2E suite가 필수 AC인 경우 수동 MCP 확인으로 대체·생략하지 않습니다.
