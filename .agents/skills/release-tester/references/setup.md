@@ -6,7 +6,7 @@
 
 1. 저장소의 배포 workflow 이름, 보호된 배포 브랜치, 설치한 스킬 위치와 이미 정의한 환경을 읽는다. 명시 요청과 커밋된 설정에 있는 값은 다시 묻지 않는다.
 2. 부족한 값만 확인한다. 대상 환경과 허용 호스트, 운영 호스트, 서비스별 버전 확인 방법, 운영 태그나 브랜치, 테스트 호스트(Claude 또는 Codex), 예약과 실행 한도, 케이스 저장 방식, 역할별 로그인과 기존 E2E가 대상이다. 무인 실행에서 값이 부족하면 생성 전에 그 항목을 보고한다.
-3. 보호된 배포 브랜치와 환경 이름을 일대일로 대응시킨다. 호스트·환경·브랜치가 검증용인지 확인한다. 운영 호스트는 모두 지정하고 dev/test 허용 호스트와 겹치지 않게 한다. GitHub Actions branch glob으로 해석되는 문자나 shell 메타문자가 필요한 이름은 이 템플릿에서 지원하지 않으므로 입력을 확인한다.
+3. 자동 배포에서는 보호된 브랜치와 환경 이름을 일대일로 대응시킨다. 비공개 저장소에서 브랜치 보호를 사용하지 않으면 아래 수동 검증 방식을 선택한다. 운영 호스트와 dev/test 허용 호스트를 구분한다. 브랜치 이름에 GitHub Actions glob이나 shell 메타문자가 있으면 입력을 확인한다.
 4. 아래 네 경로와 부모의 기존 파일·링크를 확인한다. 기존 파일 또는 링크가 있으면 바꾸지 않고, 충돌 경로와 생성하려던 파일 내용을 채팅에 적는다. 링크된 부모 아래에는 쓰지 않는다. 동시 변경에 대비해 새 파일은 기존 파일 교체가 일어나지 않는 방식으로 생성한다.
 
 ## 생성
@@ -60,6 +60,17 @@ CI 절 예시. 실행하지 않는 예약과 역할 준비는 비워 두는 대�
 - 각 배포 브랜치에 설치본이 커밋되어 있어야 한다. Claude는 `.claude/skills/prj-release-tester`, Codex는 `.agents/skills/prj-release-tester`를 읽는다. 호스트 step 외의 test 권한이나 publish 구조를 수정하지 않는다.
 - 모델 키는 Claude의 `ANTHROPIC_API_KEY` 또는 `CLAUDE_CODE_OAUTH_TOKEN` 중 하나, Codex의 `OPENAI_API_KEY`를 선택한다. 로그인 준비 step에는 모델 키를 넘기지 않는다. 에이전트 step에는 테스트 계정 secret을 넘기지 않는다.
 
+## 비공개 수동 검증
+
+Claude와 Codex의 공통 옵션이다. GitHub Free 개인·조직의 비공개 저장소에서도 쓸 수 있다. 이 방식에서는 배포를 자동으로 승인하지 않는다.
+
+1. 저장소 쓰기 권한과 runner 접근이 신뢰된 운영자로 제한되는지 확인한다. 다른 브랜치가 자격 정보를 사용하는 workflow를 변경·실행할 수 있는 사용자도 이 신뢰 범위에 든다. 제3자가 수정할 수 있는 저장소나 runner에는 계정 세션을 연결하지 않는다.
+2. 환경 브랜치에 fixture와 선택한 스킬을 먼저 커밋한다. 로그인 준비 스크립트, 스킬·프로젝트 설정, 기존 E2E까지 검토한 뒤 해당 커밋의 전체 SHA를 구한다. 기본 브랜치의 workflow에 별도 커밋으로 `RT_CONFIG.reviewedTargets`를 추가한다. 예시는 `"reviewedTargets":{"dev":"0123456789abcdef0123456789abcdef01234567"}`이다. 대상 SHA는 운영자가 승인할 때마다 이 설정에서 바꾼다.
+3. 실행 workflow의 트리거는 `workflow_dispatch`만 남기고 `target_sha`를 필수로 설정한다. `Schedule Full: off`, `Mode: report-only`를 사용하고 예시의 `## Release Gate` 절을 생략한다. publish 권한은 `actions: read`, `statuses: write`만 둔다. 예외 승인 workflow는 생성 시 resolve job을 `if: ${{ false }}`로 비활성화한다.
+4. 기본 브랜치에서 환경·종류·승인한 SHA로 dispatch한다. resolve는 비공개 여부, 기본 브랜치, 수동 이벤트, 고정 SHA와 입력 SHA 및 환경 브랜치 HEAD의 일치를 검사한다. checkout은 검증한 SHA를 사용한다. 결과 context는 `release-tester/manual/<종류>/<환경>`이다. PR 제안과 운영 릴리즈 게이트 연결은 자동 배포 검증에서 사용한다.
+
+Codex의 **ChatGPT 계정 인증**을 선택하면 test job에는 조직에서 승인한 전용 비공개 Linux runner를 지정한다. runner 운영자가 신뢰하는 별도 CI 세션을 안전하게 복원하고 갱신본을 보관할 수 있어야 한다. 같은 세션을 쓰는 작업을 직렬화하고 checkout, 에이전트 도구, 로그 및 artifact에서 인증 저장소에 접근할 수 없도록 격리한다. runner 라벨만으로 이러한 조건을 보장할 수 없다. 계정 인증을 위한 runner 구성과 세션 보관 방법은 관리자와 확인한 뒤 적용한다. API 키를 사용하는 기존 Codex 템플릿과 Claude의 OAuth 설정은 각 호스트의 인증 절차를 따른다. [OpenAI의 비공개 CI 계정 인증 지침](https://learn.chatgpt.com/docs/auth/ci-cd-auth)
+
 ## 로그인 준비
 
 각 역할의 `Login Bootstrap`을 별도 step으로 실행한다. `Cwd`는 저장소 안의 프로젝트 상대 경로다. `Browser Port`는 역할별로 고유한 1024–65535 정수다. workflow 작성 때 기대한 secret **이름**만 `secrets.NAME` 참조로 넣는다.
@@ -73,9 +84,10 @@ CI 절 예시. 실행하지 않는 예약과 역할 준비는 비워 두는 대�
 ## 사용자에게 반환할 확인 목록
 
 - 추가할 모델 키와 테스트 계정 secret의 이름. 로그인 준비 명령은 프로젝트가 작성하며, 연결 계약과 템플릿 예시를 안내한다.
-- workflow 두 파일을 기본 브랜치에 두고, 매핑한 배포 브랜치를 보호한다. 사이트가 서비스별 검증용 SHA를 노출하는지 확인하고 선택한 스킬 설치본을 커밋한다.
+- workflow 두 파일을 기본 브랜치에 둔다. 자동 배포는 환경 브랜치 보호를, 비공개 수동 검증은 고정 SHA를 확인한다. 사이트가 서비스별 검증용 SHA를 노출하는지 확인하고 선택한 스킬 설치본을 커밋한다.
 - `Mode: pr`이면 Actions의 PR 생성 허용 여부를 확인한다. 허용되지 않으면 작업 요약 및 artifact의 케이스를 사람이 적용한다.
-- 운영 릴리즈에 `release-tester/release/<environment>`를 연결한다. 전용 App만 그 context를 게시한다면 branch protection에서 필수 status와 기대 App을 함께 선택할 수 있다. 동일한 Actions 발급 주체를 다른 workflow도 쓰는 경우에는 운영 배포 workflow에 아래 출처 확인을 넣는다. `TARGET_SHA`에는 실제 운영으로 올릴 40자리 SHA를 신뢰할 수 있는 앞 단계에서 넘긴다. 배포·full status는 릴리즈 차단에 쓰지 않는다.
+- 비공개 수동 검증의 완료 목록에는 수동 status 확인 방법을 적고 운영 게이트 연결과 예외 승인 안내는 생략한다.
+- 자동 배포 CI를 선택한 경우 운영 릴리즈에 `release-tester/release/<environment>`를 연결한다. 전용 App만 그 context를 게시한다면 branch protection에서 필수 status와 기대 App을 함께 선택할 수 있다. 동일한 Actions 발급 주체를 다른 workflow도 쓰는 경우에는 운영 배포 workflow에 아래 출처 확인을 넣는다. `TARGET_SHA`에는 실제 운영으로 올릴 40자리 SHA를 신뢰할 수 있는 앞 단계에서 넘긴다. 배포·full status는 릴리즈 차단에 쓰지 않는다.
 
 ~~~bash
 node <<'NODE'

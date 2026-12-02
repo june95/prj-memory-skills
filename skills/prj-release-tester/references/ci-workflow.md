@@ -65,6 +65,15 @@ jobs:
             const deployEvents = new Set(['push', 'workflow_dispatch', 'schedule', 'repository_dispatch',
               'workflow_run', 'deployment', 'deployment_status']);
             const branches = Object.entries(config.branches);
+            // An explicit dispatch input alone cannot authorize an unprotected checkout.
+            const pinned = Object.hasOwn(config, 'reviewedTargets');
+            if (pinned && (context.payload.repository?.private !== true || context.eventName !== 'workflow_dispatch' ||
+                context.ref !== 'refs/heads/' + context.payload.repository.default_branch ||
+                !config.reviewedTargets || typeof config.reviewedTargets !== 'object' ||
+                !Object.hasOwn(config.reviewedTargets, inputs.environment) || !sha.test(inputs.target_sha ?? '') ||
+                inputs.target_sha !== config.reviewedTargets[inputs.environment] || inputs.base_sha)) {
+              throw new Error('Private manual verification requires the configured exact SHA and default-branch dispatch');
+            }
             let branch, environment, kind, target, base = '';
             if (context.eventName === 'workflow_run') {
               if (upstream?.head_repository?.full_name !== repository || !deployEvents.has(upstream.event) ||
@@ -99,7 +108,9 @@ jobs:
               throw new Error('Invalid run limit');
             }
             const {data: trusted} = await github.rest.repos.getBranch({...context.repo, branch});
-            if (!trusted.protected) throw new Error('Deployment branch must be protected');
+            if (pinned ? target !== trusted.commit.sha : !trusted.protected) {
+              throw new Error(pinned ? 'Reviewed SHA must match the environment branch head' : 'Deployment branch must be protected');
+            }
             const head = trusted.commit.sha;
             target ??= head;
             if (!sha.test(target)) throw new Error('Invalid target commit');
@@ -110,7 +121,7 @@ jobs:
               if (comparison.status !== 'ahead') throw new Error('Target must belong to the protected environment branch');
             }
             const historicalManual = !upstream && target !== head;
-            if (historicalManual || (kind === 'deploy' && !base)) {
+            if (!pinned && (historicalManual || (kind === 'deploy' && !base))) {
               let deployed = [];
               let historicalVerified = false;
               try {

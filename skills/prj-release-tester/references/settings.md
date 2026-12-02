@@ -17,7 +17,7 @@
 | `## Project Rules` | 아니오 | 자유 서술 규칙 |
 | `## CI` | CI에 필요 | 실행 호스트·트리거·한도 |
 | `## Case Storage` | 아니오 | 케이스 PR 제안 또는 보고만 |
-| `## Release Gate` | CI에 필요 | 릴리즈에 요구할 status와 예외 승인 workflow |
+| `## Release Gate` | 자동 배포 CI에 필요 | 운영 릴리즈 status와 예외 승인 workflow. 비공개 수동 검증에서는 이 절을 생략 |
 
 다음 경우는 설정 오류로 Blocked다. 보고에는 고칠 항목을 적는다.
 
@@ -86,7 +86,7 @@ CI에서 로그인 준비를 쓰면 같은 표의 오른쪽에 `Login Bootstrap`
 
 - `Host`: `claude` 또는 `codex`.
 - `Deploy Workflow`: 배포 workflow의 `name`. 자동 실행은 보호된 배포 브랜치의 성공한 같은 저장소 배포만 받는다. PR에서 시작한 실행은 제외한다. 수동으로 과거 SHA를 지정하면 동일 배포 브랜치의 성공 이력을 확인한다.
-- `Branches`: `Branch | Environment` 표. 검증을 허용할 보호된 배포 브랜치와 환경을 일대일로 대응시킨다.
+- `Branches`: `Branch | Environment` 표. 환경별 검증 브랜치를 일대일로 대응시킨다. 자동 배포는 브랜치 보호를 요구한다. Claude·Codex 모두 [비공개 수동 검증](setup.md#비공개-수동-검증)에서는 workflow가 고정한 SHA를 확인한다.
 - `Schedule Full`: `off` 또는 `<cron> | <environment>`. cron은 GitHub Actions의 UTC 기준이다.
 - `Limits`: `Run Kind | Max Turns | Timeout Minutes` 표. `deploy`, `release`, `full`마다 양의 정수를 둔다. Claude는 `Max Turns`를 CLI 한도로 적용한다. Codex는 비대화 사용자 턴 하나를 제출하고 job 시간으로 제한한다. Codex 내부 도구 반복에는 Claude의 `--max-turns`에 해당하는 한도가 없다.
 
@@ -96,6 +96,8 @@ CI에서 로그인 준비를 쓰면 같은 표의 오른쪽에 `Login Bootstrap`
 - `Branch Prefix`: 기본 `release-tester/cases-`. 환경 이름을 붙인 브랜치는 케이스 제안 전용으로 관리한다.
 
 ## Release Gate
+
+자동 배포 CI에서만 작성한다. 비공개 수동 검증은 이 절을 생략한다.
 
 - `Status Context`: 환경별 `release-tester/release/<environment>` 형식.
 - `Override Workflow`: `release-tester-override.yml`.

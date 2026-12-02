@@ -75,10 +75,10 @@ $prj-release-tester release 실행, 환경은 test, 대상 커밋 c0a8cf0
 
 처음 설정은 `release-tests/settings.md`, `release-tests/cases/.gitkeep`, `.github/workflows/release-tester.yml`, `.github/workflows/release-tester-override.yml`을 생성합니다. 이미 있는 파일은 보존하고 충돌 경로와 생성하려던 내용을 알려줍니다.
 
-- 두 workflow를 기본 브랜치에 두고 배포 브랜치를 보호합니다. 검증할 브랜치에는 선택한 호스트의 스킬 설치본과 설정을 커밋하고 서비스가 배포 SHA를 노출하는지 확인합니다.
+- 자동 배포 검증에는 보호된 환경 브랜치를 씁니다. **Claude Code와 Codex 모두 비공개 저장소의 수동 검증에서는 보호된 `dev` 브랜치가 필수가 아닙니다.** 관리자가 검토한 40자리 커밋 SHA를 기본 브랜치 workflow에 고정하고 같은 SHA로 수동 실행합니다. 결과는 수동 검증 전용 status로 게시합니다. [비공개 수동 설정](.agents/skills/release-tester/references/setup.md#비공개-수동-검증)
 - 모델 인증에는 `ANTHROPIC_API_KEY` 또는 `CLAUDE_CODE_OAUTH_TOKEN`, Codex에는 `OPENAI_API_KEY`를 등록합니다. 역할별 테스트 계정은 환경변수 이름만 설정하고 로그인 준비 step에서만 값을 전달합니다.
 - `Mode: pr`이면 Actions의 PR 생성 권한을 확인합니다. 테스트 job은 결과를 artifact로 전달하고, 별도 게시 job이 결과와 케이스를 검사해 PR과 status를 게시합니다. PR 생성이 실패하면 작업 요약과 artifact에서 제안을 확인합니다.
-- 운영 배포에는 `release-tester/release/<환경>`을 연결합니다. 전용 App이 발급한다면 branch protection에서 필수 status와 기대 App을 지정합니다. 여러 workflow가 Actions 발급자를 공유한다면 운영 배포 step에서 발급 workflow, 대상 SHA와 해당 status ID의 증명을 확인합니다. 예외 승인에는 실행자와 사유가 남습니다. [설정 절차와 게이트 예시](.agents/skills/release-tester/references/setup.md)
+- 자동 배포 CI를 운영 배포에 연결할 때는 `release-tester/release/<환경>`을 연결합니다. 전용 App이 발급한다면 branch protection에서 필수 status와 기대 App을 지정합니다. 여러 workflow가 Actions 발급자를 공유한다면 운영 배포 step에서 발급 workflow, 대상 SHA와 해당 status ID의 증명을 확인합니다. 예외 승인에는 실행자와 사유가 남습니다. [설정 절차와 게이트 예시](.agents/skills/release-tester/references/setup.md)
 
 ### Claude Code GitHub Actions 검증
 

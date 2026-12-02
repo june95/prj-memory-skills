@@ -374,13 +374,13 @@
     "prj-tester/SKILL.md": "4c26920d5bdbec6bff137646db1228be2235c3da984421b583846647ffb6cb12",
     "prj-release-tester/SKILL.md": "038108258717640047631879ac74a2de926894241bd9133beee3b613fe5a2392",
     "prj-release-tester/references/run.md": "3919f82078aae2819a5ec02261e91f83199a2b33977dbc64e6d168357c0351fa",
-    "prj-release-tester/references/settings.md": "a2b6e1bcfd9e5275ba032085ca4c42278b307e4de1817abe7bd41b5e4dabebb8",
-    "prj-release-tester/references/setup.md": "9a23cdf28df98bf51ee362b2f6b1e69c43dced6f6b0a0d44352c88c176443207",
-    "prj-release-tester/references/ci-workflow.md": "5abd900bcc57dfb1edc350983cc85800965a1264c1aa15c12607bd2de80287e1",
-    "prj-release-tester/references/ci-publish.md": "80b1d1c8363517c951f6915619319a4e34eace25edc72f8377b78b60aaa54a59",
+    "prj-release-tester/references/settings.md": "8730277549699f4eb8a5dafc0ee5dae7046937ffb197558c5c6e9b3a1e18223a",
+    "prj-release-tester/references/setup.md": "df7eb67bbac74b796ec2c38852d5e2b0f87d1a6d40300d1d1989fbd7402fe3a1",
+    "prj-release-tester/references/ci-workflow.md": "ff8d17c27fe46d1bdcf8183e6b2cd6ae5f8737a31ac301f2c385c36d931cbfe3",
+    "prj-release-tester/references/ci-publish.md": "a4de86a90476047e26b64b432053fd21fcb544c6594cad6562df32748cc18b7f",
     "prj-release-tester/references/cases.md": "c96dbe73f758c3b3f5fa102f6eac169f8cf50b2a5d94d74d072c3d0f19bc9ec2",
     "prj-release-tester/references/ci-output.md": "d50a43617a2ed5270baf5d22519ec04119e2d84a6ffe45915fd5aa80337dec16",
     "prj-release-tester/references/report.md": "0c4c9e4c7de236d05bc7e346785164878db0b059fbe8a11adf63b6369d639b43",
-    "build.json": "1b965b6c47ccfed9dc0d7c290f56c8f0af21b9cfddd0a4c1259194922e8ec4d1"
+    "build.json": "2fbb76b69041346d558b2ec00b8a9b2c21c93232ddadd58df9676ad1f78a1ccb"
   }
 }

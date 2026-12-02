@@ -213,7 +213,12 @@ async function publishReleaseTest(github, context, core) {
   const inspection = process.env.RT_ARTIFACT === 'success' && process.env.RT_TEST_RESULT === 'success' &&
       safeText(regular(input, [], 'report.md', 256 * 1024)) !== null ?
     inspectOutput(input, expected) : fallback;
-  const statusContext = 'release-tester/' + expected.kind + '/' + expected.environment;
+  const manual = Object.hasOwn(config, 'reviewedTargets');
+  if (manual && (context.payload.repository?.private !== true || context.eventName !== 'workflow_dispatch' ||
+      context.ref !== 'refs/heads/' + context.payload.repository.default_branch ||
+      config.reviewedTargets?.[expected.environment] !== expected.target ||
+      context.payload.inputs?.target_sha !== expected.target)) throw new Error('Invalid private manual status target');
+  const statusContext = (manual ? 'release-tester/manual/' : 'release-tester/') + expected.kind + '/' + expected.environment;
   const targetUrl = process.env.GITHUB_SERVER_URL + '/' + process.env.GITHUB_REPOSITORY +
     '/actions/runs/' + process.env.GITHUB_RUN_ID;
   const {data: writtenStatus} = await github.rest.repos.createCommitStatus({...context.repo, sha: expected.target,
@@ -226,7 +231,7 @@ async function publishReleaseTest(github, context, core) {
     runId: process.env.GITHUB_RUN_ID, runAttempt: process.env.GITHUB_RUN_ATTEMPT, statusId: writtenStatus.id,
     targetSha: expected.target, context: statusContext, state: inspection.state,
     producer: 'test', verdict: inspection.result?.verdict ?? 'Blocked'}), {flag: 'wx'});
-  if (config.storageMode !== 'pr' || !inspection.files.size) return;
+  if (manual || config.storageMode !== 'pr' || !inspection.files.size) return;
 
   try {
     const prefix = config.branchPrefix;

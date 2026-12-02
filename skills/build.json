@@ -38,12 +38,12 @@
     ".agents/skills/release-tester/SKILL.md": "b38411e71da88629d3e2cdaac72e321980c05c61888c1a00be2ac6fc5a4c3e22",
     ".agents/skills/release-tester/references/cases.md": "c96dbe73f758c3b3f5fa102f6eac169f8cf50b2a5d94d74d072c3d0f19bc9ec2",
     ".agents/skills/release-tester/references/ci-output.md": "d50a43617a2ed5270baf5d22519ec04119e2d84a6ffe45915fd5aa80337dec16",
-    ".agents/skills/release-tester/references/ci-publish.md": "80b1d1c8363517c951f6915619319a4e34eace25edc72f8377b78b60aaa54a59",
-    ".agents/skills/release-tester/references/ci-workflow.md": "5abd900bcc57dfb1edc350983cc85800965a1264c1aa15c12607bd2de80287e1",
+    ".agents/skills/release-tester/references/ci-publish.md": "a4de86a90476047e26b64b432053fd21fcb544c6594cad6562df32748cc18b7f",
+    ".agents/skills/release-tester/references/ci-workflow.md": "ff8d17c27fe46d1bdcf8183e6b2cd6ae5f8737a31ac301f2c385c36d931cbfe3",
     ".agents/skills/release-tester/references/report.md": "0c4c9e4c7de236d05bc7e346785164878db0b059fbe8a11adf63b6369d639b43",
     ".agents/skills/release-tester/references/run.md": "3919f82078aae2819a5ec02261e91f83199a2b33977dbc64e6d168357c0351fa",
-    ".agents/skills/release-tester/references/settings.md": "a2b6e1bcfd9e5275ba032085ca4c42278b307e4de1817abe7bd41b5e4dabebb8",
-    ".agents/skills/release-tester/references/setup.md": "9a23cdf28df98bf51ee362b2f6b1e69c43dced6f6b0a0d44352c88c176443207",
+    ".agents/skills/release-tester/references/settings.md": "8730277549699f4eb8a5dafc0ee5dae7046937ffb197558c5c6e9b3a1e18223a",
+    ".agents/skills/release-tester/references/setup.md": "df7eb67bbac74b796ec2c38852d5e2b0f87d1a6d40300d1d1989fbd7402fe3a1",
     ".agents/skills/tester/SKILL.md": "ce3d54f3cb7878099ee5bc09a5f7e1fe2611fe5b534aa9d415a6028c28a374a3",
     ".agents/skills/visualize/SKILL.md": "792a16b3622faa60facec17e56b442e77200956399b92d61072f12102ef3679b",
     ".agents/skills/visualize/references/animations.md": "ff55dc58fbad105d8c06d742c354e8fca0cac3e13abf15e718d493365a7b7877",
@@ -1493,11 +1493,11 @@
     },
     {
       "path": "prj-release-tester/references/ci-publish.md",
-      "sha256": "80b1d1c8363517c951f6915619319a4e34eace25edc72f8377b78b60aaa54a59"
+      "sha256": "a4de86a90476047e26b64b432053fd21fcb544c6594cad6562df32748cc18b7f"
     },
     {
       "path": "prj-release-tester/references/ci-workflow.md",
-      "sha256": "5abd900bcc57dfb1edc350983cc85800965a1264c1aa15c12607bd2de80287e1"
+      "sha256": "ff8d17c27fe46d1bdcf8183e6b2cd6ae5f8737a31ac301f2c385c36d931cbfe3"
     },
     {
       "path": "prj-release-tester/references/report.md",
@@ -1509,11 +1509,11 @@
     },
     {
       "path": "prj-release-tester/references/settings.md",
-      "sha256": "a2b6e1bcfd9e5275ba032085ca4c42278b307e4de1817abe7bd41b5e4dabebb8"
+      "sha256": "8730277549699f4eb8a5dafc0ee5dae7046937ffb197558c5c6e9b3a1e18223a"
     },
     {
       "path": "prj-release-tester/references/setup.md",
-      "sha256": "9a23cdf28df98bf51ee362b2f6b1e69c43dced6f6b0a0d44352c88c176443207"
+      "sha256": "df7eb67bbac74b796ec2c38852d5e2b0f87d1a6d40300d1d1989fbd7402fe3a1"
     },
     {
       "path": "prj-release-tester/SKILL.md",
