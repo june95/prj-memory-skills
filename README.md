@@ -54,7 +54,22 @@ Codex에서는 `$prj-memory-explain`, Claude Code에서는 `/prj-memory-explain`
 
 ## 배포 환경 검증
 
-대상 프로젝트에 `prj-release-tester`를 설치합니다. [설정 템플릿](.agents/skills/release-tester/references/settings.md#템플릿)을 따라 `release-tests/settings.md`에 dev/test URL, 운영 호스트, 배포 커밋 확인 방법과 운영 릴리즈 기준을 적고 커밋합니다. 호스트에 Chrome DevTools MCP를 연결한 뒤 대상 환경과 커밋을 지정합니다.
+### 프로젝트별 로컬 설치
+
+검증할 프로젝트의 루트에서 PowerShell을 열고, 아래 경로를 로컬 `grill-us` 저장소 위치로 바꾼 뒤 사용할 호스트의 명령 한 줄을 실행합니다.
+
+~~~powershell
+# Claude Code
+npx.cmd skills@latest add "D:/HyeonJun/personal/grill-us" --skill prj-release-tester -a claude-code --copy -y
+# Codex
+npx.cmd skills@latest add "D:/HyeonJun/personal/grill-us" --skill prj-release-tester -a codex --copy -y
+~~~
+
+CI도 사용할 프로젝트는 같은 디렉터리에서 [GitHub Actions 처음 설정](#github-actions-처음-설정)을 실행하고, 생성 파일과 스킬 설치본을 함께 커밋합니다. 로컬에서만 검증할 때는 [설정 템플릿](.agents/skills/release-tester/references/settings.md#템플릿)을 따라 `release-tests/settings.md`에 dev/test URL, 운영 호스트, 배포 커밋 확인 방법과 운영 릴리즈 기준을 적고 커밋합니다.
+
+### 로컬 검증 실행
+
+호스트에 Chrome DevTools MCP를 연결한 뒤 대상 환경과 커밋을 지정합니다.
 
 ~~~text
 /prj-release-tester release 실행, 환경은 test, 대상 커밋 c0a8cf0
