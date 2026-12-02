@@ -80,7 +80,13 @@ $prj-release-tester release 실행, 환경은 test, 대상 커밋 c0a8cf0
 - `Mode: pr`이면 Actions의 PR 생성 권한을 확인합니다. 테스트 job은 결과를 artifact로 전달하고, 별도 게시 job이 결과와 케이스를 검사해 PR과 status를 게시합니다. PR 생성이 실패하면 작업 요약과 artifact에서 제안을 확인합니다.
 - 운영 배포에는 `release-tester/release/<환경>`을 연결합니다. 전용 App이 발급한다면 branch protection에서 필수 status와 기대 App을 지정합니다. 여러 workflow가 Actions 발급자를 공유한다면 운영 배포 step에서 발급 workflow, 대상 SHA와 해당 status ID의 증명을 확인합니다. 예외 승인에는 실행자와 사유가 남습니다. [설정 절차와 게이트 예시](.agents/skills/release-tester/references/setup.md)
 
-T02에서 확인한 범위는 로컬 fixture입니다. 실제 GitHub Actions 실행은 Claude Code의 T03과 Codex의 T04에서 확인할 예정입니다.
+### Claude Code GitHub Actions 검증
+
+2026-12-02에 공개 합성 샌드박스의 보호된 `dev` 브랜치와 Ubuntu 24.04 runner 안에서 검증했습니다. Claude Code Action v1.0.291을 OAuth로 호출하고 Chrome DevTools MCP 1.14.0으로 headless Chrome을 사용했습니다. 지연된 배포 SHA를 기다린 뒤 케이스를 실행했고, 불일치가 지속되면 `Blocked`와 `error` status를 남겼습니다.
+
+릴리즈의 쿠폰 결함이 모의 운영 배포를 차단했고, 사유를 기록한 예외 승인 후 같은 SHA가 게이트를 통과했습니다. 케이스 제안은 환경별 PR 하나를 갱신했고, PR 생성 권한이 없을 때는 artifact와 사유를 남겼습니다. [Claude 호스트별 검증 결과와 한계](docs/skills-compatibility.md#2026-12-02-claude-github-actions-샌드박스-검증)
+
+Codex의 실제 GitHub Actions 실행은 T04에서 확인할 예정입니다.
 
 ## 배포 저장소 관리
 

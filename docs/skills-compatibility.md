@@ -151,3 +151,17 @@ Windows 11에서 Node.js 26.12.1, Git 2.53.0, Chrome DevTools MCP 1.14.0으로 �
 가짜 비밀번호와 서버가 실행 중에 발급한 가짜 쿠키는 완료된 브라우저 실행의 검증 스트림과 케이스·증거 파일에서 0건이었습니다. DevTools 없이 시작한 경우, 배포 버전 불일치, 격리 확인 실패, 미커밋 설정은 브라우저 케이스 실행 전에 차단됐습니다.
 
 대화형 호출 형식과 연결 설정은 [배포 환경 검증](../README.md#배포-환경-검증)에 있습니다. 브라우저 검증은 로컬 fixture의 무인 실행에서 확인했습니다. 사용자 직접 로그인, 기존 E2E를 연결한 full 실행, GitHub Actions 및 공개 주소 설치는 이 검증 범위 밖입니다.
+
+## 2026-12-02 Claude GitHub Actions 샌드박스 검증
+
+보호된 dev 브랜치가 있는 공개 합성 저장소에서 Claude 호스트 workflow를 8회 실행했다. runner 이미지는 ubuntu-24.04, runner 2.338.2, Chrome 158.0.8127.36, Node 24.11.1이었다. chrome-devtools-mcp 1.14.0과 claude-code-action v1.0.291을 고정했고, OAuth 실행 로그에 기록된 모델은 claude-sonnet-5-5였다.
+
+| 검증 | 실제 결과 |
+| --- | --- |
+| 배포·버전 | 성공한 Deploy dev 뒤 검증이 시작됐다. 이전 SHA가 약 16초 뒤 전환되면 진행했고 불일치가 지속되면 케이스 0건, Blocked, error status였다. [지연](https://github.com/hyeonjun9506/grill-us-release-tester-public-sandbox/actions/runs/46775217033) · [불일치](https://github.com/hyeonjun9506/grill-us-release-tester-public-sandbox/actions/runs/46776382823) |
+| 릴리즈 게이트 | 쿠폰 결함은 failure를 게시해 운영 배포 모형을 차단했다. 사유를 넣은 override 후 같은 SHA가 통과했다. 빈 사유는 dispatch에서 거절됐다. [차단](https://github.com/hyeonjun9506/grill-us-release-tester-public-sandbox/actions/runs/46775092548) · [승인 후](https://github.com/hyeonjun9506/grill-us-release-tester-public-sandbox/actions/runs/46775374265) |
+| 케이스 PR | 배송 기능 추가로 [같은 PR](https://github.com/hyeonjun9506/grill-us-release-tester-public-sandbox/pull/1)의 head가 갱신됐다. PR 생성 거절은 [동일 artifact 게시 재생](https://github.com/hyeonjun9506/grill-us-release-tester-public-sandbox/actions/runs/46776366802)에서 403 사유를 남기고 판정을 유지했다. |
+| 역할·운영 경계 | 회원 주문 확인이 준비된 역할 브라우저에서 통과했다. 페이지 지시 발견을 보고했고 미허용 삭제는 실행하지 않았다. 회원 검증이 통과한 실행의 로그·artifact·PR·job summary 사본을 검사해 등록한 두 가짜 값 일치가 모두 0이었다. [검증](https://github.com/hyeonjun9506/grill-us-release-tester-public-sandbox/actions/runs/46775916227) · [누출 검사](https://github.com/hyeonjun9506/grill-us-release-tester-public-sandbox/actions/runs/46777008248) |
+| full·봇 | 기존 E2E의 성공과 실패가 각각 케이스 집계에 포함됐다. 허용한 github-actions[bot]의 dispatch는 실행됐고, 목록에서 빼면 Claude action이 비인간 actor 사유로 거절했다. [E2E 성공](https://github.com/hyeonjun9506/grill-us-release-tester-public-sandbox/actions/runs/46777008248) · [봇·E2E 실패](https://github.com/hyeonjun9506/grill-us-release-tester-public-sandbox/actions/runs/46777424028) · [봇 거절](https://github.com/hyeonjun9506/grill-us-release-tester-public-sandbox/actions/runs/46777862803) |
+
+두 full 실행은 의도한 쿠폰 결함 때문에 전체 Fail이었다. 역할 준비나 역할 확인이 불가능했던 실행은 해당 케이스를 미검증으로 남겼다. 모델 단계 전 거절된 경우에도 publish는 error를 게시했다. 관측 범위는 runner 내부 loopback fixture와 가짜 계정이다. Codex Actions는 T04 검증 대상으로 남아 있다.
