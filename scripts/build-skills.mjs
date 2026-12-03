@@ -87,7 +87,8 @@ function inputs(repository) {
   for (const entry of [...metadata.sourceFiles].sort()) {
     relativeFile(entry);
     const [name, ...parts] = entry.split('/');
-    if (!sourceNames.includes(name) || !(parts.length === 1 && parts[0] === 'SKILL.md' ||
+    const bundledChecker = entry === 'memory-execute/references/check-validation-map.mjs';
+    if (!sourceNames.includes(name) || !(bundledChecker || parts.length === 1 && parts[0] === 'SKILL.md' ||
         parts.length >= 2 && parts[0] === 'references' && parts.slice(1).every(part => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(part)) && entry.endsWith('.md'))) {
       throw new Error('비허용 sourceFiles 항목: ' + entry);
     }
@@ -95,7 +96,7 @@ function inputs(repository) {
     noLinks(source);
     if (!fs.statSync(source).isFile()) throw new Error('필수 source는 일반 파일이어야 함: ' + entry);
     const bytes = fs.readFileSync(source);
-    documents.set(entry, bytes.toString('utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n'));
+    documents.set(entry, bundledChecker ? bytes : bytes.toString('utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n'));
     sourceSnapshot['.agents/skills/' + entry] = digest(bytes);
   }
   const skills = sourceNames.map(name => {
@@ -184,6 +185,10 @@ function skillDocuments(documents, name) {
     origins.set(destination, entry);
     output.set(destination, '');
     let text = documents.get(entry);
+    if (Buffer.isBuffer(text)) {
+      output.set(destination, text);
+      return destination;
+    }
     if (entry.endsWith('/SKILL.md')) text = publicFrontmatter(text, entry.split('/')[0]);
     text = publicCalls(text, entry);
     text = rewriteMarkdownLinks(text, target => {

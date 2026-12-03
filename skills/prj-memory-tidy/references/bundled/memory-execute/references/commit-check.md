@@ -10,16 +10,25 @@
 2. commit-check **이전**의 적용 단계만 평가한다. 필수 단계는 passed와 현재 유효한 증거, 필요 시는 조건 평가 후 passed 또는 이유 있는 skipped, 해당 없음은 이유 있는 skipped여야 한다. 아직 수행 전인 commit과 running 상태의 이 점검 자체는 선행 완료 조건이 아니다.
    - 적용된 review가 passed여도 [passed 전 자체 점검](review.md#selection-and-authority)을 다시 적용해 통과하지 않으면 blocked다. 대상은 Workflow review 행의 [판정 줄](review.md#review-applicability)과 review.md의 [1단계 요청 줄](review.md#request-and-result)의 형식, 두 줄의 시각 순서와 늦은 판정의 표기, 늦은 판정의 전담 판정과 실제 리뷰어 구성의 일치다. review 단계로 돌아가 그 점검으로 보완하고, 구성이 다르면 필요한 리뷰어로 재리뷰한다. 이 규칙 전에 passed된 review도 같으며, 기존 기록은 고치지 않고 두 줄을 덧붙인다.
 3. [증거·환경](conventions.md#evidence-and-completion)의 현재 Revision/snapshot·변경 영향을 대조한다. 파일 존재만으로 유효하다고 보지 않고 실패·stale를 생략으로 덮지 않는다.
-   - Completion Check의 [Validation Map](templates.md#validation-map)을 Validation 표와 행마다 대조한다. 다음 중 하나면 blocked다.
-     - 형식이 맞는 `검증:` 줄이 없는 행이 있다. Criteria가 겹쳐 행과 줄을 하나씩 대조할 수 없을 때도 같다. Validation Map 규칙대로 Criteria를 먼저 구분한다.
-     - `결과: fail`인 행이 있다. 조사 Task는 계획 때 조사 목적에 맞게 정한 Expected Result로 판정하고, 관측한 실패는 [Investigation Outcomes](conventions.md#investigation-outcomes)로 보존한다.
-     - `결과: 미실행`인데 `예외: 없음`인 행이 있다. 대체 근거가 AC를 충족하지 못하거나([testing Failures](testing.md#failures)) 승인 위치에 실제 사용자·오너 승인이 없어도 blocked다.
+   - Completion Check에 [Validation Map](templates.md#validation-map)을 기록한 뒤, ready를 쓰기 직전에 [Validation 대조 명령](#validation-대조)을 실행한다. 판정에 사용한 대상과 exit를 남긴다. map을 수정했다면 같은 Task에 다시 실행한다.
 4. Task diff에 테스트·검사를 약하게 만든 변경이 있는지 [검사 약화 기준](review.md#compliance)으로 확인한다. task.md Scope/Constraints의 명시 승인이 없는 약화는 High이므로 blocked다.
 5. 현재 산출물의 미해결 Critical/High·미승인 변경·AC 미달성이면 blocked다. 대상 결함과 조사 작업은 [Investigation Outcomes](conventions.md#investigation-outcomes)로 구분하되 후속 등록만으로 완료 차단을 해소하지 않는다. 다른 severity도 AC를 막으면 차단한다.
 6. 필요한 정본은 승인된 계약 및 현재 구현·검증과 일치해야 한다. 정본 갱신이 해당 없음이면 그 근거를 읽고 빈 guide-update.md를 요구하지 않는다.
-7. Task Completion Check에 `Verdict: ready / blocked`, Revision·snapshot, 완료 조건별 근거와 Validation Map, 단계 적용·판정, blocking finding, 남은 검증 한계를 적는다.
+7. Task Completion Check에 `Verdict: ready / blocked`, Revision·snapshot, 완료 조건별 근거와 Validation Map, 단계 적용·판정, blocking finding, 남은 검증 한계를 적는다. 실패나 제한된 반영 승인이 있다면 실패한 Criteria와 결과 근거, 승인 권한자·출처·허용 범위, 남은 검증 조건을 완료 요약에 함께 남긴다. 제한된 작업의 승인과 전체 Task의 ready 판정은 각각의 근거를 따른다.
 
 공통 점검 자체가 코드 리팩토링을 수행하지 않는다. 수정이 필요하면 적절한 구현·review-action 단계로 반환한다. 수정 후 영향받은 증거를 갱신하고 다시 판정한다. 단계 단독 commit-check 요청이면 발견 사항만 기록하며 다른 단계·staging·commit·포인터 전진을 수행하지 않는다.
+
+### Validation 대조
+
+이 문서 옆에 배포된 [검사기](check-validation-map.mjs)를 선택한 `task.md` 한 개에 실행한다. 검사기와 Task 경로는 실제로 확인한 경로를 개별 인자로 넘긴다. 아래의 두 경로는 예시다.
+
+```text
+node "<이 문서가 있는 디렉터리>/check-validation-map.mjs" "<선택한 Task의 절대 경로>/task.md"
+```
+
+- exit 0이면 표와 map이 일대일로 대응하고 기록된 결과 형식이 통과했다. `미실행`의 대체·승인은 근거가 충분한지 실행 담당이 확인한 뒤 전체 Quality Gate를 계속한다.
+- exit 1이면 누락·중복·여분·형식 오류·실패·예외 없는 미실행을 식별한 결과다. exit 2는 파일을 읽지 못했거나 현재 기록 형식으로 표를 해석할 수 없는 경우다. 두 경우와 검사기를 실행할 수 없는 경우에는 ready를 보류하고 원인을 기록한다. 실행 중인 옛 Task는 실제 검증 계약을 보존하면서 표로 정리하고 다시 점검한다.
+- 조사 Task의 map은 사전에 정한 조사 목적을 충족했는지에 따라 판정한다. 조사 대상의 실패는 [Observed Result](conventions.md#investigation-outcomes)와 완료 요약에 실제 결과로 남긴다. 검사기는 Task 문서와 링크 내용을 명령으로 사용하거나 승인 여부를 판단하지 않는다.
 
 ## Staging
 

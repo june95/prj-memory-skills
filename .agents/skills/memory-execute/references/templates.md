@@ -161,6 +161,7 @@ Implementation에는 적용 작업을 적는다. 분석 전용이면 조사 절�
 - Applied Stages: {선행 단계 적용·실행 결과}
 - Blocking Findings: 없음 또는 {해결되지 않은 문제}
 - Remaining Risks: {확인하지 못한 영역}
+- 실패·승인 범위: {실패나 제한된 반영 승인 시 실패 Criteria·근거, 승인 권한자·출처·범위, 남은 조건}
 - Staging: 아직 수행하지 않음
 - Working File Cleanup: 아직 수행하지 않음 {커밋 없는 완료일 때 [작업 파일 정리](commit-check.md#working-file-cleanup)의 옮기기 전 기록과 결과(지운 것·남긴 것·끊긴 링크)를 적는다. 커밋한 Task는 commit 보고에 적는다}
 
@@ -187,6 +188,8 @@ Implementation에는 적용 작업을 적는다. 분석 전용이면 조사 절�
 ### Validation Map
 
 완료 판정 때 Completion Check의 `- Validation Map:` 아래에 Validation 표의 행마다 다음 줄을 하나씩 둔다. commit-check 단계가 해당 없음인 Task도 같다. ready·blocked 판정은 [Quality Gate](commit-check.md#quality-gate)가 한다.
+
+Validation에는 `Criteria` 헤더가 있는 Markdown 표를 둔다. 표의 헤더·구분 행·데이터 행 양끝에 파이프를 쓰고 행 사이에 빈 줄을 넣지 않는다. 완료 판정 직전 [자동 대조](commit-check.md#validation-대조)를 실행한다. 이미 있는 Completion Check의 결과 줄도 대조하며 같은 Criteria는 한 행과 한 줄에만 사용한다.
 
 `- 검증: <Criteria 값> · 결과: <pass|fail|미실행> · 근거: <보고 상대 링크#절 또는 Task 안 위치> · 예외: <없음|대체(<대체 근거>; AC 영향: <영향>)|승인(<사용자|오너>, <승인 근거 위치>)>`
 

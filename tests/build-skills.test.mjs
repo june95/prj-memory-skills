@@ -70,6 +70,72 @@ function sourceSnapshot(root) {
   return Object.fromEntries(metadata(root).sourceFiles.map(file => [file, hash(fs.readFileSync(sourceAt(root, file)))]));
 }
 
+test('installed completion checker compares task rows and reports gate failures', t => {
+  const root = fixture(t);
+  const { outputRoot } = buildSkills({ repoRoot: root });
+  const skill = path.join(root, 'installed skill');
+  fs.cpSync(path.join(outputRoot, 'prj-memory-execute'), skill, { recursive: true });
+  const guide = path.join(skill, 'references/commit-check.md');
+  const checkerLink = read(guide).match(/\[검사기\]\(([^)]+)\)/)?.[1];
+  assert.equal(checkerLink, 'check-validation-map.mjs');
+  const checker = path.join(path.dirname(guide), checkerLink);
+  assert.deepEqual(fs.readFileSync(checker), fs.readFileSync(sourceAt(root, 'memory-execute/references/check-validation-map.mjs')));
+  const task = path.join(root, 'selected task', 'task.md');
+  const table = '## Validation\n\n| Criteria | Method |\n| --- | --- |\n| AC1 | check |\n| AC2 | check |';
+  const first = '- 검증: AC1 · 결과: pass · 근거: [검증](test.md) · 예외: 없음';
+  const other = first.replace('AC1', 'AC2');
+  const map = '## Completion Check\n\n- Validation Map:\n';
+  const check = (validation, completion, exit, codes = []) => {
+    const input = validation + '\n\n' + completion + '\n';
+    write(task, input);
+    const run = spawnSync(process.execPath, [checker, task], { cwd: path.dirname(task), encoding: 'utf8', timeout: 5000 });
+    assert.equal(run.status, exit, run.error?.message ?? run.stdout);
+    const result = JSON.parse(run.stdout);
+    assert.equal(result.status, ['matched', 'blocked', 'input-error'][exit]);
+    assert.deepEqual(result.issues?.map(issue => issue.code) ?? [], codes);
+    assert.equal(read(task), input);
+    return result;
+  };
+  check(table, map + first + '\n' + other, 0);
+  check(table + '\n\n표의 파이프 ' + '|는 설명에도 쓸 수 있다.', map + first + '\n' + other, 0);
+  check(table + '\nAC3 | trailing |', map + first + '\n' + other, 2);
+  check(table + '\n\nAC3 | detached |', map + first + '\n' + other, 2);
+  check(table, map + '  ' + first + '\n  ' + other, 0);
+  check(table, '## Completion Check\n\n### Validation Map\n\n' + first + '\n' + other, 0);
+  check(table, '## Completion Check\n\n### Validation Map\n\n' + first + '\n' + other +
+    '\n\n설명\n\n' + first.replace('pass', 'fail'), 2);
+  check(table, map + first, 1, ['missing-result']);
+  check(table, map + first + '\n\n- 비교 기록:\n  ' + other, 1, ['missing-result']);
+  check(table, '## Completion Check\n\n' + first + '\n' + other, 1, ['missing-result', 'missing-result']);
+  check(table, map + first + '\n' + first + '\n' + other, 1, ['duplicate-result']);
+  check(table + '\n| AC1 | again |', map + first + '\n' + other, 1, ['duplicate-criteria']);
+  check(table, map + first + '\n' + other + '\n' + other.replace('AC2', 'AC3'), 1, ['extra-result']);
+  check(table, map + first + '\n' + other.replace('근거:', '설명:'), 1, ['invalid-result']);
+  check(table, map + first + '\n' + other + '\n' + other.replace('검증: AC2', '검증 AC3'), 1, ['invalid-result', 'extra-result']);
+  const failed = check(table, map + first.replace('pass', 'fail') + '\n' + other +
+    '\n\n- 승인: 오너가 로컬 반영만 승인\n- 남은 검증: 전체 테스트', 1, ['failed-validation']);
+  assert.equal(failed.issues[0].criteria, 'AC1');
+  check(table, map + first.replace('pass', '미실행') + '\n' + other, 1, ['unexecuted-without-exception']);
+  check(table, map + first.replace('pass', '미실행').replace('예외: 없음', '예외: 대체(읽기 확인; AC 영향: 없음)') + '\n' + other, 0);
+  check(table, map + first.replace('pass', '미실행').replace('예외: 없음', '예외: 승인(오너, 보고의 승인 위치)') + '\n' + other, 0);
+  check(table, map + first.replace('예외: 없음', '예외: 승인(오너, 보고의 승인 위치)') + '\n' + other, 1, ['invalid-exception']);
+  check(table, map + first + '\n~~~text\n' + other + '\n~~~', 1, ['missing-result']);
+  check(table, map + first + '\n<!--\n' + other + '\n-->', 1, ['missing-result']);
+  check(table, map + first + '\n\n    ' + other, 1, ['missing-result']);
+  check(table, map + first + '\n\n설명 <!--\n' + other + '\n-->', 2);
+  check(table, map + first + '\n\n<div>\n' + other + '\n</div>', 2);
+  check('## Validation\n\n- AC1 기존 목록', map + first, 2);
+  check(table, map + first.replace('[검증](test.md)', '조사 보고의 Objective Assessment') + '\n' + other +
+    '\n\n- 관측 결과: 조사 대상 실행이 실패했고 원인을 기록함', 0);
+  assert.match(read(guide), /실패한 Criteria와 결과 근거, 승인 권한자·출처·허용 범위, 남은 검증 조건/);
+  const linkedTaskFolder = path.join(root, 'linked task');
+  fs.symlinkSync(path.dirname(task), linkedTaskFolder, process.platform === 'win32' ? 'junction' : 'dir');
+  const linkedRun = spawnSync(process.execPath, [checker, path.join(linkedTaskFolder, 'task.md')], { encoding: 'utf8', timeout: 5000 });
+  assert.equal(linkedRun.status, 2, linkedRun.stdout);
+  assert.match(JSON.parse(linkedRun.stdout).message, /junction/);
+  fs.unlinkSync(linkedTaskFolder);
+});
+
 test('public skills resolve independently and preserve canonical inputs, descriptions and provenance', t => {
   const root = fixture(t), before = sourceSnapshot(root);
   const built = buildSkills({ repoRoot: root });

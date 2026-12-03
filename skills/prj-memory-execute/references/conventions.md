@@ -336,7 +336,7 @@ workflow 표는 `Stage | Applicability | Reason / Trigger | Status | Evidence` �
 - 추가 테스트 파일이나 구현 조정이 생기면 실제 변경 scope와 해당 증거를 갱신한다. 변경된 내용에 영향을 받는 단계만 stale로 표시하고 재수행한다.
 - 실행하지 못한 검사는 통과가 아니다. 명령 오류·timeout·환경 차단·미실행을 passed나 skipped로 기록하지 않고 그 결과와 원인을 그대로 남긴다.
 - 테스트·lint 규칙·validator·CI 게이트처럼 검사를 추가하거나 바꾸면, 일부러 만든 위반에서 그 검사가 실패하고 정상 대조군에서 통과하는지 확인한 근거를 남긴다. 위반에서 실패하지 않는 검사는 해당 AC의 근거가 되지 않는다.
-- Completion Check는 `pending / ready / blocked`를 사용한다. ready에는 현재 Revision·snapshot, 완료 조건별 근거, Validation 표 행마다의 [Validation Map](templates.md#validation-map) 줄, 적용 단계 판정, 남은 위험, Git 경계를 기록한다. 줄이 없거나 형식이 맞지 않는 행, `fail`, 대체 근거나 승인이 없는 `미실행`이 있으면 ready가 아니다([Quality Gate](commit-check.md#quality-gate)).
+- Completion Check는 `pending / ready / blocked`를 사용한다. ready에는 현재 Revision·snapshot, 완료 조건별 근거, Validation 표 행마다의 [Validation Map](templates.md#validation-map) 줄, 적용 단계 판정, 남은 위험, Git 경계를 기록한다. ready 판정에는 [Validation 자동 대조](commit-check.md#validation-대조)와 [Quality Gate](commit-check.md#quality-gate)를 적용한다.
 - ready는 현재 근거로 완료 정책 처리에 진입할 수 있다는 공통 준비 판정이며 done은 아니다. auto이고 Task 범위의 커밋 대상 변경이 있으면 커밋 가능 판정을 포함하며 성공 commit 후 done이다. auto여도 Task 범위 변경이 없으면 이유를 기록하고 commit을 skipped로 처리할 수 있다. 명시적 none도 사용자 지시·남은 미커밋 변경을 기록하고 완료 조건·품질 판정 후 done 가능하다. check_only 및 단계 단독 실행은 자동 finalize하지 않는다.
 - 전체 Task 실행은 사전 목표·완료 조건 → 적용 단계의 유효 근거·품질 확인 → Task 범위 Git 변경 및 커밋 정책 처리 → done/finalize 순서다. 별도 commit-check 단계가 해당 없음이어도 공통 품질·완료 정책 판정을 Task의 Completion Check에 남긴다. 새 단계나 enum은 만들지 않는다.
 - Git 변경 없음은 Task 범위 후보를 기준으로 판단하며 저장소 전체 clean을 요구하지 않는다. unrelated 사용자 working/index는 보존한다. 조사나 로컬 보고만 만든 Task는 기본 로컬 .memory를 후보로 삼거나 빈 커밋을 만들지 않는다. 테스트 코드·공유 가이드를 작성했다면 그 변경에는 일반 커밋 정책을 적용한다.
