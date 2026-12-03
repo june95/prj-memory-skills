@@ -358,11 +358,12 @@ current에는 위 절만 두고 150줄 이하로 유지한다.
 - Fallback Reason: {위임 불가 사유·사용자 알림 근거 또는 없음; 사용자 자체 리뷰 요청은 구분}
 - Reviewed Snapshot: {위 Source Snapshot 참조 또는 시도별 path/SHA256; 현재 대상과 일치 확인}
 - Limitations: {실제 도구/샌드박스 제한 수준·지침만의 제한, 부분 결과·미검토 범위}
-- Review Inputs: {첫 줄은 [1단계 요청 줄](review.md#request-and-result)이다. `1단계 요청: `으로 시작하며, 형식은 링크를 따른다. 이어서 1단계 입력(계약·diff·반증 증거)과 2단계 입력(구현 보고·검증 결과), 이어서 호출했는지 새 호출인지}
+- Review Inputs: {첫 줄은 [최초 1단계 요청·보류](review.md#request-and-result)다. 다음 줄에 [최초 대상](review.md#review-round-history)을 적고 1단계 계약·diff·반증 증거와 2단계 구현 보고·검증 결과를 연결한다.}
 - Stage 2 Classification: {1단계 finding별 유지 / 기록된 조정으로 해소 / 계약 오독}
-- Call Records: {호출별 시작·완료 시각, exit, 노출되면 토큰 수, 지시문·반환 원문 SHA256. 원문은 작업 파일(OS 임시·세션 scratch)에 두고 `.memory`에 두지 않음}
+- Call Records: {차수·역할·단계와 호출별 시작·완료 시각, exit, 노출되면 토큰 수, 지시문·반환 원문 SHA256. 원문은 작업 파일(OS 임시·세션 scratch)에 둔다.}
+- 후속 차수: {재리뷰가 있으면 [Review Round N](review.md#review-round-history)에 대상·요청 시각·보류·검토 범위·변경 이유·결과를 적는다.}
 
-{리뷰어가 둘이면(고위험 Task) 위 항목을 리뷰어별로 적고, 병합 결과(ID 접두·중복·severity·verdict)를 따로 남긴다.}
+{리뷰어가 둘이면 최초 요청·최초 대상은 Task당 한 번 적고 Review Round N도 차수당 하나로 둔다. 각 리뷰어의 식별자·시도·개별 호출·검토 범위·한계·finding·판정은 역할별로 기록하고 병합 결과(ID 접두·중복·severity·verdict)를 남긴다.}
 
 {commit 보고에만 아래 항목을 작성한다. 다른 단계에서는 제거한다.}
 

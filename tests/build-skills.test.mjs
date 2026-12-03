@@ -161,6 +161,34 @@ test('public skills resolve independently and preserve canonical inputs, descrip
   }
   assert(read(path.join(built.outputRoot, 'prj-memory-execute/SKILL.md')).includes('/prj-memory-execute --stage review'));
   const isolatedExecute = path.join(root, 'isolated', 'prj-memory-execute');
+  const references = path.join(isolatedExecute, 'references');
+  const review = read(path.join(references, 'review.md'));
+  const firstRequest = review.indexOf('1단계 요청: <ISO 8601');
+  const roundHistory = review.indexOf('### Review Round History');
+  assert(firstRequest >= 0 && firstRequest < roundHistory);
+  assert.match(review.slice(roundHistory), /최초 대상: Revision .+ · snapshot:/);
+  assert.match(review.slice(roundHistory), /### Review Round N.+요청 시각:.+보류:/);
+  assert.match(review.slice(roundHistory), /일반·보안 병렬 요청은 한 차수/);
+  assert.match(review.slice(roundHistory), /가장 이른 실제 전송 시각.+최초 실제 요청:.+보류:.+근거:/);
+  assert.match(review, /확인된 요청 중 하나라도 판정과 같거나 앞서면 늦음이 확정/);
+  for (const file of ['commit-check.md', 'resume.md', 'templates.md']) {
+    assert.match(read(path.join(references, file)), /review\.md#review-round-history/);
+  }
+  assert.match(read(path.join(references, 'templates.md')), /최초 요청·최초 대상은 Task당 한 번.+차수당 하나/);
+  const scenarios = read(sourceAt(root, 'memory-execute/references/scenarios.md'));
+  const precisionCase = scenarios.split('\n').find(line => line.startsWith('| R27 |'));
+  const timestamps = precisionCase.match(/20\d{2}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+[+-]\d\d:\d\d/g);
+  assert.equal(timestamps.length, 3);
+  const asNanoseconds = value => {
+    const [, whole, fraction, offset] = value.match(/^(.*)\.(\d+)([+-]\d\d:\d\d)$/);
+    return BigInt(Date.parse(whole + offset)) * 1_000_000n + BigInt(fraction.padEnd(9, '0'));
+  };
+  const [decision, request, equalRequest] = timestamps.map(asNanoseconds);
+  assert(decision < request);
+  assert.equal(decision, equalRequest);
+  for (const id of ['R25', 'R26', 'R28', 'R29', 'R30', 'R31', 'C66']) {
+    assert(scenarios.includes('| ' + id + ' |'));
+  }
   const testingGuide = path.join(isolatedExecute, 'references/testing.md');
   const bundledTester = path.join(isolatedExecute, 'references/bundled/tester/guide.md');
   const publicTester = read(path.join(built.outputRoot, 'prj-tester/SKILL.md'));

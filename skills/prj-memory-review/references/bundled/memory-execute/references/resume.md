@@ -13,6 +13,8 @@
 
 진행 중인 옛 Plan에 옛 state가 남아 있으면 [옛 Plan state](#legacy-plan-state)를 먼저 확인한다.
 
+review에서 재개하면 [차수 기록](review.md#review-round-history)과 Call Records로 기존 대상·전송·반환 상태를 먼저 확인한다. 같은 진행 중 차수의 요청과 후속 시도를 그 차수에 이어서 기록한다.
+
 ## Commit Intent File
 
 커밋 의도 파일의 필드와 기록 순서는 [Commit Intent](commit-check.md#commit-intent)가 정한다.

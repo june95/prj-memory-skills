@@ -8,7 +8,7 @@
 
 1. 사전에 정한 Task Goal·Scope·Acceptance Criteria·Alignment와 실제 산출물(변경 또는 조사/검증 근거)을 대조한다. 범위 밖 변경, 누락된 완료 조건, 명백한 결함·회귀 위험을 확인한다.
 2. commit-check **이전**의 적용 단계만 평가한다. 필수 단계는 passed와 현재 유효한 증거, 필요 시는 조건 평가 후 passed 또는 이유 있는 skipped, 해당 없음은 이유 있는 skipped여야 한다. 아직 수행 전인 commit과 running 상태의 이 점검 자체는 선행 완료 조건이 아니다.
-   - 적용된 review가 passed여도 [passed 전 자체 점검](review.md#selection-and-authority)을 다시 적용해 통과하지 않으면 blocked다. 대상은 Workflow review 행의 [판정 줄](review.md#review-applicability)과 review.md의 [1단계 요청 줄](review.md#request-and-result)의 형식, 두 줄의 시각 순서와 늦은 판정의 표기, 늦은 판정의 전담 판정과 실제 리뷰어 구성의 일치다. review 단계로 돌아가 그 점검으로 보완하고, 구성이 다르면 필요한 리뷰어로 재리뷰한다. 이 규칙 전에 passed된 review도 같으며, 기존 기록은 고치지 않고 두 줄을 덧붙인다.
+   - 적용된 review가 passed여도 [passed 전 자체 점검](review.md#selection-and-authority)을 다시 적용한다. [차수 기록](review.md#review-round-history)에 따라 최초 판정·요청의 대상·형식, 최초 차수의 실제 시각 순서와 미확인·늦은 기록 처리, 필요한 리뷰어와 실제 구성, 현재 Revision·snapshot을 검토한 차수의 근거을 확인한다. 점검에 실패하면 blocked로 판정하고 review 단계에서 보완한다.
 3. [증거·환경](conventions.md#evidence-and-completion)의 현재 Revision/snapshot·변경 영향을 대조한다. 파일 존재만으로 유효하다고 보지 않고 실패·stale를 생략으로 덮지 않는다.
    - Completion Check에 [Validation Map](templates.md#validation-map)을 기록한 뒤, ready를 쓰기 직전에 [Validation 대조 명령](#validation-대조)을 실행한다. 판정에 사용한 대상과 exit를 남긴다. map을 수정했다면 같은 Task에 다시 실행한다.
 4. Task diff에 테스트·검사를 약하게 만든 변경이 있는지 [검사 약화 기준](review.md#compliance)으로 확인한다. task.md Scope/Constraints의 명시 승인이 없는 약화는 High이므로 blocked다.
