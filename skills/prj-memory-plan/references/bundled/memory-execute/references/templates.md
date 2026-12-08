@@ -187,9 +187,9 @@ Implementation에는 적용 작업을 적는다. 분석 전용이면 조사 절�
 
 ### Validation Map
 
-완료 판정 때 Completion Check의 `- Validation Map:` 아래에 Validation 표의 행마다 다음 줄을 하나씩 둔다. commit-check 단계가 해당 없음인 Task도 같다. ready·blocked 판정은 [Quality Gate](commit-check.md#quality-gate)가 한다.
+완료 판정 때 Completion Check의 `- Validation Map:` 아래에 Validation 표의 행마다 다음 줄을 하나씩 둔다. 이 라벨은 다른 필드와 합치지 않고 그대로 단독 줄로 둔다. 결과 줄은 들여쓰지 않거나 3칸까지만 들여쓰고 아래 형식을 그대로 쓴다. 결과 줄 모양은 앞쪽의 공백·문장 부호·기호·숫자와 체크 상자(`[x]`)를 벗긴 텍스트가 `검증`으로 시작하고 바로 뒤가 한글 음절이 아닌 줄이다. `검`과 `증` 사이의 공백과 빈칸으로 그려지는 기호(U+2800·U+1D159)는 무시한다. 글머리·번호·인용·강조·코드 표기를 겹쳐 쓴 줄뿐 아니라 `(검증 …)`, `→ 검증 …`, 날짜로 시작하는 줄, `- 검증/승인: …`도 결과 줄 모양이다(`검증하지 않은`·`검증은`은 아니다). 판별 전에 폭 없는 문자, 탭·줄바꿈(U+0009~U+000D)이 아닌 제어 문자, 결합 부호를 지우고, 전각 문자·유니코드 공백 같은 호환 문자는 기본 문자로 바꾼다. 4칸 이상이나 탭으로 들여쓴 결과 줄 모양과, `- Validation Map:` 아래 맨 앞 글머리 줄 중 아래 형식이 아닌 결과 줄 모양은 숨은 결과로 보고 검사기가 형식 오류(`invalid-result`)로 알린다. 글자 목록 표기(`가.`·`ⓐ`)로 시작하거나 `검증결과`처럼 붙여 쓰거나 `검-증`처럼 단어 안에 보이는 기호를 넣은 줄은 결과 줄 모양이 아니어서 검사되지 않으므로, 결과 줄을 이렇게 쓰지 않는다. `- Validation Map:` 아래의 다른 맨 앞 글머리 줄(예: `- 남은 검증:`)은 map을 끝낸다. map 안에 설명을 둘 때는 4칸 이상 들여쓰고 앞쪽을 벗겨도 `검증`으로 시작하지 않게 쓴다. 1~3칸 들여쓰거나 글머리 없이 이어 쓴 설명은 검사기가 해석할 수 없는 기록(exit 2)으로 멈춘다. commit-check 단계가 해당 없음인 Task도 같다. ready·blocked 판정은 [Quality Gate](commit-check.md#quality-gate)가 한다.
 
-Validation에는 `Criteria` 헤더가 있는 Markdown 표를 둔다. 표의 헤더·구분 행·데이터 행 양끝에 파이프를 쓰고 행 사이에 빈 줄을 넣지 않는다. 완료 판정 직전 [자동 대조](commit-check.md#validation-대조)를 실행한다. 이미 있는 Completion Check의 결과 줄도 대조하며 같은 Criteria는 한 행과 한 줄에만 사용한다.
+Validation에는 `Criteria` 헤더가 있는 Markdown 표를 둔다. 섹션 제목은 템플릿의 `## Validation`과 `## Completion Check`를 그대로 쓴다. 표의 헤더·구분 행·데이터 행 양끝에 파이프를 쓰고 행 사이에 빈 줄을 넣지 않는다. 완료 판정 직전 [자동 대조](commit-check.md#validation-대조)를 실행한다. 이미 있는 Completion Check의 결과 줄도 대조하며 같은 Criteria는 한 행과 한 줄에만 사용한다.
 
 `- 검증: <Criteria 값> · 결과: <pass|fail|미실행> · 근거: <보고 상대 링크#절 또는 Task 안 위치> · 예외: <없음|대체(<대체 근거>; AC 영향: <영향>)|승인(<사용자|오너>, <승인 근거 위치>)>`
 

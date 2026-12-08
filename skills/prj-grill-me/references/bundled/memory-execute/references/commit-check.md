@@ -28,6 +28,7 @@ node "<이 문서가 있는 디렉터리>/check-validation-map.mjs" "<선택한 
 
 - exit 0이면 표와 map이 일대일로 대응하고 기록된 결과 형식이 통과했다. `미실행`의 대체·승인은 근거가 충분한지 실행 담당이 확인한 뒤 전체 Quality Gate를 계속한다.
 - exit 1이면 누락·중복·여분·형식 오류·실패·예외 없는 미실행을 식별한 결과다. exit 2는 파일을 읽지 못했거나 현재 기록 형식으로 표를 해석할 수 없는 경우다. 두 경우와 검사기를 실행할 수 없는 경우에는 ready를 보류하고 원인을 기록한다. 실행 중인 옛 Task는 실제 검증 계약을 보존하면서 표로 정리하고 다시 점검한다.
+- 라벨·제목 변형은 원인과 줄 번호로 알린다. exit 1의 `invalid-map-label`은 `- Validation Map:` 라벨이 다른 필드와 합쳐졌거나 바뀐 경우다. exit 2 메시지는 `## Validation`·`## Completion Check` 제목 변형이나 Criteria 헤더가 없는 표를 가리킨다. 결과 줄과 검증 계약은 그대로 두고 라벨·제목·헤더만 템플릿대로 고친 뒤 다시 실행한다.
 - 조사 Task의 map은 사전에 정한 조사 목적을 충족했는지에 따라 판정한다. 조사 대상의 실패는 [Observed Result](conventions.md#investigation-outcomes)와 완료 요약에 실제 결과로 남긴다. 검사기는 Task 문서와 링크 내용을 명령으로 사용하거나 승인 여부를 판단하지 않는다.
 
 ## Staging

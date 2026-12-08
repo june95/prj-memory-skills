@@ -7,6 +7,17 @@ const divider = /^:?-{3,}:?$/;
 const outerPipes = /^ {0,3}\|.*\|[ \t]*$/;
 const limit = 2 * 1024 * 1024;
 
+// 이름 앞뒤에 영문자·숫자·밑줄이 붙지 않은 경우만 그 이름의 언급으로 본다(예: invalidation은 제외).
+function mentions(text, name) {
+  const value = text.toLowerCase();
+  const word = name.toLowerCase();
+  const joined = char => char !== undefined && /[a-z0-9_]/.test(char);
+  for (let at = value.indexOf(word); at >= 0; at = value.indexOf(word, at + 1)) {
+    if (!joined(value[at - 1]) && !joined(value[at + word.length])) return true;
+  }
+  return false;
+}
+
 function readTask(file) {
   const selected = path.resolve(file);
   const identity = value => process.platform === 'win32' ? value.toLowerCase() : value;
@@ -47,12 +58,16 @@ function readTask(file) {
 
 function sections(text) {
   const sections = new Map();
+  const variants = new Map();
   let current;
   let fence;
   let comment = false;
   for (const [index, line] of text.split(/\r?\n/).entries()) {
     const number = index + 1;
-    const marker = line.match(/^ {0,3}(\x60{3,}|~{3,})(.*)$/);
+    // 줄 구분 문자(CR·U+2028·U+2029)가 든 줄은 아래 정규식이 원래 받아들이지 못했다.
+    // 미리 제외해 같은 해석을 유지하고 긴 줄의 역추적을 막는다.
+    const plain = !/[\r\u2028\u2029]/.test(line);
+    const marker = plain && line.match(/^ {0,3}(\x60{3,}|~{3,})(.*)$/);
     if (fence) {
       if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) fence = undefined;
       continue;
@@ -76,21 +91,27 @@ function sections(text) {
         line.includes('<!--')) {
       throw new Error('Task의 HTML 블록 또는 인라인 주석을 해석할 수 없습니다.');
     }
-    const heading = line.match(/^ {0,3}(#{1,6})(?:[ \t]+|$)(.*)$/);
+    const heading = plain && line.match(/^ {0,3}(#{1,6})(?:[ \t]+|$)(.*)$/);
     if (heading && heading[1].length <= 2) {
-      const title = heading[2].replace(/[ \t]+#+[ \t]*$/, '').trim();
+      // 닫는 # 앞 공백은 한 칸만 맞추고 나머지는 trim이 지운다.
+      const title = heading[2].replace(/[ \t]#+[ \t]*$/, '').trim();
       current = undefined;
       if (heading[1].length === 2 && headings.has(title)) {
         if (sections.has(title)) throw new Error('중복 섹션: ' + title);
         current = [];
         sections.set(title, current);
+      } else if (heading[1].length === 2) {
+        // 템플릿과 다른 제목은 섹션으로 받지 않고, 같은 이름이 든 첫 제목 줄만 진단에 쓴다.
+        for (const name of headings) {
+          if (!variants.has(name) && mentions(title, name)) variants.set(name, number);
+        }
       }
       continue;
     }
     current?.push({ number, line });
   }
   if (fence || comment) throw new Error('닫히지 않은 코드 펜스 또는 HTML 주석이 있습니다.');
-  return sections;
+  return { sections, variants };
 }
 
 function cells(line) {
@@ -119,7 +140,9 @@ function validationRows(lines = []) {
     throw new Error('Validation 표의 양끝에 파이프가 필요합니다.');
   }
   const column = header.indexOf('Criteria');
-  if (column < 0 || column !== header.lastIndexOf('Criteria')) throw new Error('표에 Criteria 열이 한 개 필요합니다.');
+  if (column < 0 || column !== header.lastIndexOf('Criteria')) {
+    throw new Error('표에 Criteria 열이 한 개 필요합니다 (줄 ' + lines[start].number + ').');
+  }
 
   const rows = [];
   for (let index = start + 2; candidates[index]?.length; index++) {
@@ -136,20 +159,71 @@ function validationRows(lines = []) {
   return rows;
 }
 
+// 정규식이 받아들이는 값은 모두 `)`로 끝나고 줄 구분 문자가 없다. 이 둘을 먼저 확인해 긴 값의 역추적을 막는다.
+const exceptionFormat = /^대체\(\S.*; AC 영향: \S.*\)$|^승인\((?:사용자|오너), \S.*\)$/;
+const validException = value => value.endsWith(')') && !/[\r\u2028\u2029]/.test(value) && exceptionFormat.test(value);
+
+// 라벨 이름은 강조 기호를 빼고 공백 연속을 한 칸으로 본다. 붙여 쓴 `ValidationMap`도 같은 이름이다.
+function namesMap(text) {
+  const value = text.replace(/[*_]/g, '').replace(/[ \t]+/g, ' ');
+  return mentions(value, 'Validation Map') || mentions(value, 'ValidationMap');
+}
+
+// 목록 항목은 콜론이 있으면 첫 콜론 앞이 라벨이고 뒤에 값이 없어야 한다. 콜론이 없으면 강조 기호와 공백을 뺀
+// 항목 전체가 라벨이어야 한다. 제목은 줄 전체가 라벨이다. 설명 문장 속 언급은 라벨로 보지 않는다.
+function labelVariant({ line }) {
+  const start = line.match(/^ {0,3}(?:([-*+])|#{3,6})[ \t]/);
+  if (!start) return false;
+  const text = line.slice(start[0].length);
+  if (!start[1]) return namesMap(text);
+  const colon = text.search(/[:：]/);
+  if (colon < 0) return text.replace(/[*_ \t]/g, '').toLowerCase() === 'validationmap';
+  return namesMap(text.slice(0, colon)) && !text.slice(colon + 1).replace(/[*_ \t]/g, '');
+}
+
+// 폭 없는 서식 문자, 탭·줄바꿈 문자(U+0009~U+000D)를 뺀 제어 문자, 결합 부호를 지우고 호환 문자(전각 숫자·기호, 유니코드 공백)를 정규화한 텍스트로 결과 줄을 본다.
+// 결합 부호를 정규화 전에 지워, 긴 부호 열의 재배열로 정규화가 입력 길이의 제곱만큼 느려지지 않게 한다.
+const hidden = /[\p{Cf}\p{Default_Ignorable_Code_Point}\p{M}\x00-\x08\x0E-\x1F\x7F-\x9F]/gu;
+const plainText = line => line.replace(hidden, '').normalize('NFKC').replace(/\p{M}/gu, '');
+// 형식이 맞지 않는 결과 줄에서도 Criteria 값을 뽑아 누락·중복 판정에 쓴다.
+const criteriaOf = line => plainText(line).match(/검[\s\u2800\u{1D159}]*증[*_\x60]*[ \t]*:?[ \t]*([^·]+)/u)?.[1]?.trim() || null;
+// 체크 상자를 지우고 앞쪽의 공백·문장 부호·기호·숫자를 벗긴 텍스트가 `검증`으로 시작하고 뒤에 한글 음절이 오지
+// 않으면 결과 줄 모양이다. 글머리·번호·인용·강조·코드 표기가 겹쳐도 같다. `검증하지`·`검증은`은 아니다.
+// `검`과 `증` 사이의 공백류(탭·줄 구분 문자 포함)와 빈칸으로 그려지는 기호(U+2800 점자 빈칸, U+1D159 악보 빈 음표머리)는
+// 무시한다. 단어 안의 다른 문자(`검-증`)는 무시하지 않는다.
+// 벗기기는 정규화한 텍스트의 글자에서 멈춘다(`가.`, 정규화하면 글자가 되는 `ⓐ`·`Ⅰ`).
+const resultShaped = line => /^[\s\p{P}\p{S}\p{N}]*검[\s\u2800\u{1D159}]*증(?![가-힣])/u.test(plainText(line).replace(/\[[xX]\]/g, ''));
+
 function validationResults(lines) {
-  const mapLabel = /^ {0,3}(?:- Validation Map:[ \t]*|#{3,6} Validation Map[ \t]*#*[ \t]*)$/;
+  // 닫는 #와 뒤 공백을 한 묶음으로 둬 같은 라벨을 받으면서 역추적을 줄 길이에 비례하게 둔다.
+  const mapLabel = /^ {0,3}(?:- Validation Map:[ \t]*|#{3,6} Validation Map[ \t]*(?:#+[ \t]*)?)$/;
   const maps = lines.filter(({ line }) => mapLabel.test(line));
   if (maps.length > 1) throw new Error('중복 Validation Map이 있습니다.');
-  if (!maps.length) return [];
+  if (!maps.length) {
+    // 바뀐 라벨 아래 줄은 결과로 추측해 대응시키지 않고 라벨 줄만 알린다.
+    return lines.filter(labelVariant).map(({ number }) => ({ criteria: null, number, code: 'invalid-map-label' }));
+  }
 
   const results = [];
   const markerDepth = maps[0].line.match(/^ {0,3}(#{3,6})/)?.[1].length;
   for (const { line, number } of lines.slice(lines.indexOf(maps[0]) + 1)) {
-    if (!line.trim() || /^(?: {4}|\t)/.test(line)) continue;
+    if (!line.trim()) continue;
+    const malformed = () => results.push({ criteria: criteriaOf(line), number, code: 'invalid-result' });
+    if (/^(?: {4}|\t)/.test(line)) {
+      // 더 들여쓴 결과 줄을 건너뛰면 그 안의 fail이 숨는다. 결과 줄 모양은 형식 오류로 알리고, 다른 들여쓴 줄은 건너뛴다.
+      if (resultShaped(line)) malformed();
+      continue;
+    }
     const headingDepth = line.match(/^ {0,3}(#{3,6})(?:[ \t]+|$)/)?.[1].length;
     if (headingDepth && (!markerDepth || headingDepth <= markerDepth)) break;
     if (!/^ {0,3}[-*+][ \t]+(?:\*\*)?검증(?=[ \t:：*]|$)/.test(line)) {
-      if (!markerDepth && /^[-*+][ \t]+/.test(line)) break;
+      // 목록형 map은 다른 글머리에서 끝난다. 형식이 다른 결과 줄 모양에서 끝내면 그 줄과 뒤의 fail이 숨으므로
+      // 형식 오류로 알리고 다음 줄을 계속 본다.
+      if (!markerDepth && /^[-*+][ \t]+/.test(line)) {
+        if (!resultShaped(line)) break;
+        malformed();
+        continue;
+      }
       throw new Error('Validation Map 안에 해석할 수 없는 기록이 있습니다 (줄 ' + number + ').');
     }
     const parts = line.trim().split(boundary);
@@ -159,26 +233,31 @@ function validationResults(lines) {
       parts[index].slice(key.length) === parts[index].slice(key.length).trim());
     const [criteria, result, , exception] = valid
       ? parts.map((part, index) => part.slice(keys[index].length))
-      : [line.match(/검증(?:\*\*)?[ \t]*[:：]?[ \t]*([^·]+)/)?.[1]?.trim() || null];
+      : [criteriaOf(line)];
     let code;
     if (!valid || !['pass', 'fail', '미실행'].includes(result)) code = 'invalid-result';
     else if (result !== '미실행' && exception !== '없음') code = 'invalid-exception';
     else if (result === 'fail') code = 'failed-validation';
     else if (result === '미실행' && exception === '없음') code = 'unexecuted-without-exception';
-    else if (result === '미실행' && !/^대체\(\S.*; AC 영향: \S.*\)$|^승인\((?:사용자|오너), \S.*\)$/.test(exception)) {
-      code = 'invalid-exception';
-    }
+    else if (result === '미실행' && !validException(exception)) code = 'invalid-exception';
     results.push({ criteria, number, code });
   }
   return results;
 }
 
 function compare(text) {
-  const sectionsByName = sections(text);
-  const rows = validationRows(sectionsByName.get('Validation'));
-  const completion = sectionsByName.get('Completion Check');
+  const { sections: sectionsByName, variants } = sections(text);
+  const section = name => {
+    if (!sectionsByName.has(name) && variants.has(name)) {
+      throw new Error(name + ' 섹션 제목이 템플릿(## ' + name + ')과 다릅니다 (줄 ' + variants.get(name) + ').');
+    }
+    return sectionsByName.get(name);
+  };
+  const rows = validationRows(section('Validation'));
+  const completion = section('Completion Check');
   if (!completion) throw new Error('Completion Check 섹션이 필요합니다.');
   const results = validationResults(completion);
+  const relabel = results.some(row => row.code === 'invalid-map-label');
   const issues = [];
   const add = (code, { criteria, number }) => issues.push({ code, criteria, line: number });
   const criteria = new Set();
@@ -194,7 +273,7 @@ function compare(text) {
     if (seen.has(row.criteria)) add('duplicate-result', row);
     seen.add(row.criteria);
   }
-  for (const row of rows) {
+  for (const row of relabel ? [] : rows) {
     if (!seen.has(row.criteria)) add('missing-result', row);
   }
   return { status: issues.length ? 'blocked' : 'matched', criteriaCount: rows.length, issues };

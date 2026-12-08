@@ -107,6 +107,42 @@ test('installed completion checker compares task rows and reports gate failures'
   check(table, map + first, 1, ['missing-result']);
   check(table, map + first + '\n\n- 비교 기록:\n  ' + other, 1, ['missing-result']);
   check(table, '## Completion Check\n\n' + first + '\n' + other, 1, ['missing-result', 'missing-result']);
+  const merged = check(table, '## Completion Check\n\n- Acceptance Evidence / Validation Map:\n' + first + '\n' + other, 1, ['invalid-map-label']);
+  assert.deepEqual([merged.issues[0].criteria, merged.issues[0].line], [null, 10]);
+  check(table, '## Completion Check\n\n- **Validation Map**:\n' + first + '\n' + other, 1, ['invalid-map-label']);
+  check(table, '## Completion Check\n\n### Validation Map 결과\n\n' + first + '\n' + other, 1, ['invalid-map-label']);
+  check(table, '## Completion Check\n\n- Applied Stages: 자체 Validation Map 확인\n' + first + '\n' + other, 1, ['missing-result', 'missing-result']);
+  check(table, '## Completion Check\n\n- Validation Map: 아직 대조하지 않음', 1, ['missing-result', 'missing-result']);
+  // 콜론 없는 설명 항목과 하위 항목, 이름이 단어로 들어가지 않은 라벨은 라벨 변형으로 보지 않는다.
+  check(table, '## Completion Check\n\n- Validation Map 대조는 보고를 따른다\n' + first + '\n' + other, 1, ['missing-result', 'missing-result']);
+  check(table, '## Completion Check\n\n- Remaining Risks:\n  - Validation Map 일부 대체\n' + first + '\n' + other, 1, ['missing-result', 'missing-result']);
+  check(table, '## Completion Check\n\n- Revalidation Mapping:\n' + first + '\n' + other, 1, ['missing-result', 'missing-result']);
+  check(table, '## Completion Check\n\n- **Validation Map**\n' + first + '\n' + other, 1, ['invalid-map-label']);
+  // 공백이 다르거나 붙여 쓴 라벨 이름과 밑줄 강조도 같은 이름의 변형이다.
+  for (const label of ['- ValidationMap:', '- Validation  Map:', '- _Validation Map_:', '### ValidationMap']) {
+    const relabeled = check(table, '## Completion Check\n\n' + label + '\n' + first + '\n' + other, 1, ['invalid-map-label']);
+    assert.deepEqual([relabeled.issues[0].criteria, relabeled.issues[0].line], [null, 10]);
+  }
+  const variant = (validation, completion, pattern) => {
+    const { message } = check(validation, completion, 2);
+    assert.match(message, pattern);
+    assert.doesNotMatch(message, /Acceptance|Progress|기준|selected task/);
+  };
+  variant(table.replace('## Validation', '## Acceptance Criteria / Validation'), map + first + '\n' + other, /Validation 섹션 제목.*\(줄 1\)/);
+  variant(table, map.replace('## Completion Check', '## Completion Check / Progress') + first + '\n' + other, /Completion Check 섹션 제목.*\(줄 8\)/);
+  variant(table.replace('| Criteria |', '| 기준 |'), map + first + '\n' + other, /Criteria 열.*\(줄 3\)/);
+  variant(table.replace('## Validation', '## Cache invalidation'), map + first + '\n' + other, /^Validation에 Criteria 헤더가 있는 단일 표가 필요합니다.$/);
+  variant(table, map.replace('## Completion Check', '## Completion Checklist') + first + '\n' + other, /^Completion Check 섹션이 필요합니다.$/);
+  // 긴 한 줄도 5초 제한 안에 기존과 같은 판정을 낸다.
+  const long = 200000;
+  check('#' + ' '.repeat(long) + '\rx\n' + table, map + first + '\n' + other, 0);
+  check('\x60'.repeat(long) + '\rx\n' + table, map + first + '\n' + other, 0);
+  check('## a' + ' '.repeat(long) + 'x\n' + table, map + first + '\n' + other, 0);
+  check(table, '## Completion Check\n\n### Validation Map' + ' '.repeat(long) + 'x\n' + first + '\n' + other, 1, ['invalid-map-label']);
+  check(table, map + first.replace('pass', '미실행').replace('예외: 없음', '예외: 대체(x' + '; AC 영향: x'.repeat(72000)) + '\n' + other,
+    1, ['invalid-exception']);
+  check(table.replace('## Validation', '## Validation ##'), map + first + '\n' + other, 0);
+  check(table, '## Completion Check\n\n### Validation Map ###\n\n' + first + '\n' + other, 0);
   check(table, map + first + '\n' + first + '\n' + other, 1, ['duplicate-result']);
   check(table + '\n| AC1 | again |', map + first + '\n' + other, 1, ['duplicate-criteria']);
   check(table, map + first + '\n' + other + '\n' + other.replace('AC2', 'AC3'), 1, ['extra-result']);
@@ -121,7 +157,58 @@ test('installed completion checker compares task rows and reports gate failures'
   check(table, map + first.replace('예외: 없음', '예외: 승인(오너, 보고의 승인 위치)') + '\n' + other, 1, ['invalid-exception']);
   check(table, map + first + '\n~~~text\n' + other + '\n~~~', 1, ['missing-result']);
   check(table, map + first + '\n<!--\n' + other + '\n-->', 1, ['missing-result']);
-  check(table, map + first + '\n\n    ' + other, 1, ['missing-result']);
+  // 더 들여쓴 결과 줄은 건너뛰지 않고 형식 오류로 알린다. 다른 들여쓴 줄은 건너뛴다.
+  check(table, map + first + '\n\n    ' + other, 1, ['invalid-result']);
+  const nested = check(table, map + '  ' + first + '\n    ' + first.replace('pass', 'fail') + '\n  ' + other, 1, ['invalid-result', 'duplicate-result']);
+  assert.deepEqual([nested.issues[0].criteria, nested.issues[0].line], ['AC1', 12]);
+  check(table, '## Completion Check\n\n### Validation Map\n\n' + first + '\n\t' + first.replace('pass', 'fail') + '\n' + other, 1, ['invalid-result', 'duplicate-result']);
+  // 글머리·번호·인용·체크 상자·강조·코드 표기가 겹치거나 유니코드 공백·폭 없는 문자·제어 문자·호환 문자가 섞여도 결과 줄 모양이다.
+  // `검`과 `증` 사이에 공백류(탭·줄 구분 문자 포함)나 빈칸으로 그려지는 기호(U+2800·U+1D159)가 들어가도 같다.
+  const char = code => String.fromCharCode(code);
+  const failedBody = first.slice(2).replace('pass', 'fail');
+  const wrapped = mark => mark + '검증' + mark + failedBody.slice(2);
+  const hiddenLines = [
+    '    1. ' + failedBody, '    > ' + first.replace('pass', 'fail'), '    ' + failedBody,
+    '    - - ' + failedBody, '    - > ' + failedBody, '    1. - ' + failedBody, '    > 1. ' + failedBody,
+    '    - [ ] ' + failedBody, '    - [x] ' + failedBody,
+    '    - ' + wrapped('*'), '    - ' + wrapped('__'), '    - ' + wrapped('***'), '    - ' + wrapped('\x60'),
+    '    -' + char(0xa0) + failedBody, '    -' + char(0x3000) + failedBody, '    - 검' + char(0x200b) + failedBody.slice(1),
+    '    - ' + failedBody.replace(':', char(0xfe55)), '    ' + char(0x30fb) + ' ' + failedBody, '    ' + char(0xff11) + '. ' + failedBody,
+    '    ' + char(0x85) + '- ' + failedBody, '    - ' + char(0x1) + failedBody, '    - 검' + char(0x7f) + failedBody.slice(1),
+    '    - 검' + char(0xb) + failedBody.slice(1), '    - 검' + char(0x2028) + failedBody.slice(1), '    - 검 ' + failedBody.slice(1),
+    '    - 검' + char(0x2800) + failedBody.slice(1), '    - 검' + String.fromCodePoint(0x1d159) + failedBody.slice(1),
+  ];
+  for (const hidden of hiddenLines) {
+    const reported = check(table, map + first + '\n' + hidden + '\n' + other, 1, ['invalid-result', 'duplicate-result']);
+    assert.deepEqual([reported.issues[0].criteria, reported.issues[0].line], ['AC1', 12]);
+  }
+  const unlabeled = check(table, map + first + '\n    - 검증(AC1) · 결과: fail · 근거: [검증](test.md) · 예외: 없음\n' + other, 1, ['invalid-result', 'extra-result']);
+  assert.deepEqual([unlabeled.issues[0].criteria, unlabeled.issues[0].line], ['(AC1)', 12]);
+  check(table, map + first + '\n    근거 보충 설명\n' + other, 0);
+  check(table, map + first + '\n    - 검증하지 않은 보충 설명\n' + other, 0);
+  check(table, map + first + '\n    - 검증은 근거 보고에 남겼다\n' + other, 0);
+  check(table, map + first + '\n    - 검 증하지 않은 보충 설명\n' + other, 0);
+  // `검증` 뒤의 줄 구분 문자는 단어 안이 아니므로 공백으로 두어, 떨어져 보이는 결과 줄 모양을 그대로 알린다.
+  check(table, map + first + '\n    - 검증' + char(0x2028) + '결과는 아래\n' + other, 1, ['invalid-result', 'extra-result']);
+  check(table, map + first + '\n\t' + ' '.repeat(long) + 'x\n' + other, 0);
+  // 결합 부호가 긴 결과 줄도 정규화 전에 부호를 지워 5초 제한 안에 판정한다.
+  check(table, map + first + '\n    - ' + (char(0x301) + char(0x316)).repeat(long) + '검증\n' + other, 1, ['invalid-result']);
+  // 목록형 map에서 형식이 다른 결과 줄 모양은 map을 끝내지 않고 형식 오류로 알린다. 다른 글머리에서는 전처럼 map이 끝난다.
+  for (const shaped of ['- ' + wrapped('*'), '- ' + char(0x85) + failedBody, '- 검' + char(0xc) + failedBody.slice(1), '- 검' + char(0x2800) + failedBody.slice(1)]) {
+    const continued = check(table, map + first + '\n' + shaped + '\n' + other, 1, ['invalid-result', 'duplicate-result']);
+    assert.deepEqual([continued.issues[0].criteria, continued.issues[0].line], ['AC1', 12]);
+  }
+  for (const box of ['- [ ] ', '- [x] ']) {
+    const trailing = check(table, map + first + '\n' + other + '\n' + box + failedBody, 1, ['invalid-result', 'duplicate-result']);
+    assert.deepEqual([trailing.issues[0].criteria, trailing.issues[0].line], ['AC1', 13]);
+  }
+  // 안내의 예: 설명처럼 보여도 앞쪽을 벗기면 `검증`으로 시작하는 줄은 결과 줄 모양이다. 1~3칸 들여 이어 쓴 설명은 해석할 수 없는 기록(exit 2)이다.
+  for (const shaped of ['    (검증 결과는 아래)', '    → 검증 메모', '    2026-12-08 검증 메모', '- 검증/승인: 오너 확인']) {
+    check(table, map + first + '\n' + shaped + '\n' + other, 1, ['invalid-result', 'extra-result']);
+  }
+  check(table, map + first + '\n  이어지는 설명\n' + other, 2);
+  check(table, map + first + '\n' + other + '\n- 검증하지 않은 항목: 없음', 0);
+  check(table, '## Completion Check\n\n### Validation Map\n\n' + first + '\n' + other + '\n- ' + wrapped('*'), 2);
   check(table, map + first + '\n\n설명 <!--\n' + other + '\n-->', 2);
   check(table, map + first + '\n\n<div>\n' + other + '\n</div>', 2);
   check('## Validation\n\n- AC1 기존 목록', map + first, 2);
