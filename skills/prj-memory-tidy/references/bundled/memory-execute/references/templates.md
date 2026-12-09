@@ -162,6 +162,7 @@ Implementation에는 적용 작업을 적는다. 분석 전용이면 조사 절�
 - Blocking Findings: 없음 또는 {해결되지 않은 문제}
 - Remaining Risks: {확인하지 못한 영역}
 - 실패·승인 범위: {실패나 제한된 반영 승인 시 실패 Criteria·근거, 승인 권한자·출처·범위, 남은 조건}
+- Review Snapshot Match: 아직 대조하지 않음 {review가 적용되고 커밋할 변경이 있으면 [리뷰 snapshot 대조](commit-check.md#리뷰-snapshot-대조)의 고정 키 줄(`대조 <N>개 · 불일치 … · 리뷰 밖 … · 예외 …`)을 적는다. 검사기가 exit 2이거나 실행하지 못했으면 `아직 대조하지 않음(<원인>)`으로 둔다. review가 적용되지 않거나 커밋할 변경이 없으면 `해당 없음(<이유>)`}
 - Staging: 아직 수행하지 않음
 - Working File Cleanup: 아직 수행하지 않음 {커밋 없는 완료일 때 [작업 파일 정리](commit-check.md#working-file-cleanup)의 옮기기 전 기록과 결과(지운 것·남긴 것·끊긴 링크)를 적는다. 커밋한 Task는 commit 보고에 적는다}
 
@@ -358,11 +359,11 @@ current에는 위 절만 두고 150줄 이하로 유지한다.
 - Fallback Reason: {위임 불가 사유·사용자 알림 근거 또는 없음; 사용자 자체 리뷰 요청은 구분}
 - Reviewed Snapshot: {위 Source Snapshot 참조 또는 시도별 path/SHA256; 현재 대상과 일치 확인}
 - Limitations: {실제 도구/샌드박스 제한 수준·지침만의 제한, 부분 결과·미검토 범위}
-- Review Inputs: {첫 줄은 [최초 1단계 요청·보류](review.md#request-and-result)다. 다음 줄에 [최초 대상](review.md#review-round-history)을 적고 1단계 계약·diff·반증 증거와 2단계 구현 보고·검증 결과를 연결한다.}
+- Review Inputs: {첫 줄은 [최초 1단계 요청·보류](review.md#request-and-result)다. 다음 줄에 [최초 대상](review.md#review-round-history)과 snapshot 파일 링크·SHA256을, 그다음 줄에 [계약 추출본](review.md#request-and-result)의 Revision·SHA256을, 이어서 최초 차수의 [mode 목록](review.md#review-round-history)을 적는다. 1단계 diff·반증 증거와 2단계 구현 보고·검증 결과를 연결한다.}
 - Findings: {`| ID | Severity | 기원 | 계약 | 차단 | 근거·위치 | 권고 |` 표. 기원·계약·차단 값은 [Finding Columns](review.md#finding-columns)만 쓰고, 단계 verdict는 차단 `예` finding이 있을 때만 Needs Changes다. 없으면 없음}
 - Stage 2 Classification: {1단계 finding별 유지 / 기록된 조정으로 해소 / 계약 오독}
 - Call Records: {차수·역할·단계와 호출별 시작·완료 시각, exit, 노출되면 토큰 수, 지시문·반환 원문 SHA256. 원문은 작업 파일(OS 임시·세션 scratch)에 둔다.}
-- 후속 차수: {재리뷰가 있으면 [Review Round N](review.md#review-round-history)에 대상·요청 시각·보류·검토 범위·변경 이유와, 결과로 병합 verdict·Findings 표·해소된 이전 finding ID를 적는다. 다음 요청 전에는 그 절에 `수렴 점검: 신호 … · 차수 <N>/4 · 다음 …` 줄을 두고, 멈추면 사용자 선택·계속의 승인 차수·응답 출처를 적는다([Re-review](review.md#re-review)).}
+- 후속 차수: {재리뷰가 있으면 [Review Round N](review.md#review-round-history)에 대상(snapshot 파일 링크·SHA256)·요청 시각·보류·검토 범위·변경 이유, 직전 snapshot 대비 바뀐 경로와 차수 diff(경로와 양쪽 해시)의 대조 결과, mode 목록과, 결과로 병합 verdict·Findings 표·해소된 이전 finding ID를 적는다. 다음 요청 전에는 그 절에 `수렴 점검: 신호 … · 차수 <N>/4 · 다음 …` 줄을 두고, 멈추면 사용자 선택·계속의 승인 차수·응답 출처를 적는다([Re-review](review.md#re-review)).}
 
 {리뷰어가 둘이면 최초 요청·최초 대상은 Task당 한 번 적고 Review Round N도 차수당 하나로 둔다. 각 리뷰어의 식별자·시도·개별 호출·검토 범위·한계·finding·판정은 역할별로 기록하고 병합 결과(ID 접두·중복·severity·세 칸·verdict)를 남긴다.}
 

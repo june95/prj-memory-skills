@@ -1,0 +1,337 @@
+// 커밋할 index의 내용(staged blob)을 마지막 리뷰 차수의 snapshot 파일과 경로별로 대조하는 읽기 전용 검사기다.
+// 사용법: node check-review-snapshot.mjs <snapshot 파일> [--generated <파일 또는 /로 끝나는 폴더>...]  (저장소 root에서 실행)
+// exit 0 일치, 1 식별한 불일치, 2 입력 오류. 출력은 코드·경로·줄 번호만 담은 JSON이고 파일 내용은 쓰지 않는다.
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+
+const usage = '사용법: node check-review-snapshot.mjs <snapshot 파일> [--generated <파일 또는 /로 끝나는 폴더>...]';
+const limit = 2 * 1024 * 1024;
+const blocking = new Set(['content-mismatch', 'unreviewed-path', 'deleted-after-review']);
+const gitlink = '160000';
+const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+const identity = value => process.platform === 'win32' ? value.toLowerCase() : value;
+const isMemory = file => file === '.memory' || file.startsWith('.memory/');
+
+class InputError extends Error {
+  constructor(message, issues = []) {
+    super(message);
+    this.issues = issues;
+  }
+}
+
+/** 저장소 상대 경로를 분류한다. 저장소 밖으로 나가면 outside, `/`로 구분한 정규형이 아니면 invalid다. */
+function classify(value) {
+  if (!value || /[\u0000-\u001f\u007f]/.test(value)) return 'invalid';
+  if (value.startsWith('/') || value.startsWith('\\\\') || /^[A-Za-z]:/.test(value)) return 'outside';
+  if (value.includes('\\')) return 'invalid';
+  let depth = 0;
+  let canonical = true;
+  for (const part of value.split('/')) {
+    if (part === '..') {
+      canonical = false;
+      if (--depth < 0) return 'outside';
+    } else if (part === '' || part === '.') {
+      canonical = false;
+    } else {
+      depth++;
+    }
+  }
+  return canonical ? 'ok' : 'invalid';
+}
+
+/** 인자를 읽는다. `--generated` 뒤의 경로는 파일이거나 `/`로 끝나는 폴더다. 저장소 root 전체는 넘길 수 없다. */
+function parseArguments(argv) {
+  const [file, ...rest] = argv;
+  if (!file || file.startsWith('--')) throw new InputError(usage);
+  const generated = [];
+  let flag = false;
+  let pending = false;
+  for (const arg of rest) {
+    if (arg === '--generated') {
+      if (pending) throw new InputError(usage);
+      flag = pending = true;
+      continue;
+    }
+    if (!flag || arg.startsWith('--')) throw new InputError(usage);
+    pending = false;
+    const directory = arg.endsWith('/');
+    const value = directory ? arg.slice(0, -1) : arg;
+    const kind = classify(value);
+    if (kind === 'outside') throw new InputError('저장소 밖 생성물 경로입니다.', [{ code: 'outside-repo', path: arg }]);
+    if (kind !== 'ok') throw new InputError('생성물 경로를 해석할 수 없습니다.');
+    generated.push(directory ? { prefix: value + '/' } : { exact: value });
+  }
+  if (pending) throw new InputError(usage);
+  return { file, generated };
+}
+
+/** 링크를 따라가지 않고 제한된 크기의 일반 파일 하나를 읽는다. FIFO는 읽기 전에 거절한다. */
+function readSnapshot(file) {
+  const selected = path.resolve(file);
+  const checkPath = () => {
+    if (identity(fs.realpathSync.native(selected)) !== identity(selected)) {
+      throw new InputError('snapshot 경로에 심볼릭 링크 또는 junction을 사용할 수 없습니다.');
+    }
+    const entry = fs.lstatSync(selected, { bigint: true });
+    if (!entry.isFile()) throw new InputError('snapshot은 일반 파일이어야 합니다.');
+    return entry;
+  };
+  const expected = checkPath();
+  const fd = fs.openSync(selected, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+  try {
+    const opened = fs.fstatSync(fd, { bigint: true });
+    if (!opened.isFile() || expected.dev !== opened.dev || expected.ino !== opened.ino) {
+      throw new InputError('선택한 snapshot 파일이 변경되었습니다.');
+    }
+    const bytes = Buffer.alloc(limit + 1);
+    let size = 0;
+    while (size < bytes.length) {
+      const count = fs.readSync(fd, bytes, size, bytes.length - size, null);
+      if (!count) break;
+      size += count;
+    }
+    if (size > limit) throw new InputError('snapshot 파일 크기가 2 MiB를 초과합니다.');
+    const after = checkPath();
+    if (opened.dev !== after.dev || opened.ino !== after.ino || opened.size !== after.size || opened.mtimeNs !== after.mtimeNs) {
+      throw new InputError('검사 중에 snapshot 파일이 변경되었습니다.');
+    }
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, size));
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/**
+ * sha256sum 형식 줄을 경로별 기대값으로 바꾼다. `<64자 hex>  <경로>`(바이너리 표시 ` *` 허용)는 그 내용,
+ * `deleted  <경로>`는 검토한 삭제(hash null)다. 빈 줄은 건너뛰고, 문제 줄은 모두 모아 입력 오류로 알린다.
+ */
+function parseSnapshot(text) {
+  const entries = new Map();
+  const issues = [];
+  const lines = text.replace(/^﻿/, '').split('\n');
+  if (lines.at(-1) === '') lines.pop();
+  lines.forEach((raw, index) => {
+    const line = index + 1;
+    const value = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+    if (!value) return;
+    const match = value.match(/^(?:([0-9A-Fa-f]{64})(?: {2}| \*)|deleted {2})(.*)$/);
+    if (!match || !match[2]) {
+      issues.push({ code: 'invalid-snapshot-line', line });
+      return;
+    }
+    const file = match[2];
+    const kind = classify(file);
+    if (kind === 'outside') issues.push({ code: 'outside-repo', path: file, line });
+    else if (kind !== 'ok' || entries.has(file)) issues.push({ code: 'invalid-snapshot-line', path: file, line });
+    else entries.set(file, match[1] ? match[1].toLowerCase() : null);
+  });
+  if (issues.length) throw new InputError('snapshot 줄을 해석할 수 없습니다.', issues);
+  if (!entries.size) throw new InputError('snapshot에 경로가 없습니다.');
+  return entries;
+}
+
+/**
+ * PATH의 절대 경로 항목에서만 git 실행 파일을 찾는다. 이름만 넘기면 Windows는 현재 폴더(저장소 root)를,
+ * POSIX는 빈 PATH 항목으로 현재 폴더를 먼저 찾을 수 있어 저장소 안의 파일을 실행하게 된다.
+ */
+function findGit() {
+  const windows = process.platform === 'win32';
+  const names = windows ? ['git.com', 'git.exe'] : ['git'];
+  for (const entry of (process.env.PATH ?? '').split(path.delimiter)) {
+    const directory = entry.replace(/^"(.*)"$/, '$1');
+    if (!(windows ? /^(?:[A-Za-z]:[\\/]|\\\\)/.test(directory) : directory.startsWith('/'))) continue;
+    for (const name of names) {
+      const file = path.join(directory, name);
+      try {
+        if (!fs.statSync(file).isFile()) continue;
+        if (!windows) fs.accessSync(file, fs.constants.X_OK);
+        return file;
+      } catch {
+        // 없거나 실행할 수 없는 후보는 건너뛴다.
+      }
+    }
+  }
+  throw new InputError('PATH의 절대 경로에서 git을 찾지 못했습니다.');
+}
+
+let gitPath;
+
+/**
+ * index를 쓰지 않는 읽기 조회만 한다. 저장소 설정의 fsmonitor를 끄고, replace ref를 따르지 않으며,
+ * partial clone의 원격 객체 내려받기를 막는다. 외부 diff·textconv·filter는 각 명령의 인자로 막는다.
+ */
+function git(args, input) {
+  gitPath ??= findGit();
+  const result = spawnSync(gitPath, ['--no-optional-locks', '--no-replace-objects', '-c', 'core.fsmonitor=false', ...args],
+    { input, env: { ...process.env, GIT_NO_LAZY_FETCH: '1' }, maxBuffer: 1024 * 1024 * 1024, windowsHide: true });
+  if (result.error || result.status !== 0) throw new InputError('Git 조회에 실패했습니다: ' + args[0]);
+  return result.stdout;
+}
+
+const strictUtf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+const lossyUtf8 = new TextDecoder('utf-8', { ignoreBOM: true });
+
+/** Git의 NUL 구분 출력을 레코드 바이트로 나눈다. */
+function nulChunks(bytes) {
+  const records = [];
+  let start = 0;
+  for (let end = bytes.indexOf(0, start); end >= 0; end = bytes.indexOf(0, start)) {
+    records.push(bytes.subarray(start, end));
+    start = end + 1;
+  }
+  if (start < bytes.length) records.push(bytes.subarray(start));
+  return records;
+}
+
+/** 레코드를 엄격한 UTF-8로 읽는다. 바꿔 읽으면 서로 다른 경로가 같은 문자열이 될 수 있어, UTF-8이 아니면 null이다. */
+function strictRecord(record) {
+  try {
+    return strictUtf8.decode(record);
+  } catch {
+    return null;
+  }
+}
+
+/** 경로 출력의 레코드가 하나라도 UTF-8이 아니면 입력 오류다. */
+function nulFields(bytes) {
+  const fields = nulChunks(bytes).map(strictRecord);
+  if (fields.includes(null)) throw new InputError('Git 경로가 UTF-8이 아닙니다.');
+  return fields;
+}
+
+function checkRepositoryRoot() {
+  const top = git(['rev-parse', '--show-toplevel']).toString('utf8').trim();
+  if (identity(fs.realpathSync.native(top)) !== identity(fs.realpathSync.native(process.cwd()))) {
+    throw new InputError('저장소 root에서 실행해야 합니다.');
+  }
+}
+
+/** HEAD 대비 staged 변경 경로다. 이름 변경은 삭제와 추가로 나누고, submodule ignore 설정이 gitlink 변경을 숨기지 못하게 한다. */
+function stagedPaths() {
+  const fields = nulFields(git(['diff', '--cached', '--name-status', '-z', '--no-renames', '--no-ext-diff', '--no-textconv', '--ignore-submodules=none']));
+  if (fields.length % 2) throw new InputError('Git 출력 형식을 해석할 수 없습니다.');
+  const paths = new Set();
+  for (let index = 0; index < fields.length; index += 2) {
+    if (fields[index] === 'U') throw new InputError('병합하지 않은 index 항목이 있습니다.');
+    paths.add(fields[index + 1]);
+  }
+  return paths;
+}
+
+/**
+ * 커밋할 index의 경로별 mode와 object ID다. UTF-8이 아닌 경로는 snapshot 경로나 staged 변경 경로로 쓸 수 없어
+ * 건너뛰고, 바꿔 읽은 이름(U+FFFD)만 lossy에 모은다. 그런 경로가 staged 변경이면 stagedPaths가 입력 오류로 멈춘다.
+ * snapshot이 바꿔 읽은 이름을 쓰면 compare가 입력 오류로 멈춘다(그 경로의 `deleted` 줄이 공허하게 일치하지 않게).
+ * lossy가 있으면 다른 인코딩으로 적은 이름도 가려낼 수 없어, index에 없고 staged 삭제도 아닌 `deleted` 줄도 입력 오류다.
+ */
+function indexEntries() {
+  const entries = new Map();
+  const lossy = new Set();
+  for (const chunk of nulChunks(git(['ls-files', '--stage', '-z']))) {
+    const record = strictRecord(chunk);
+    if (record === null) {
+      const text = lossyUtf8.decode(chunk);
+      lossy.add(text.slice(text.indexOf('\t') + 1));
+      continue;
+    }
+    const match = record.match(/^(\d{6}) ([0-9a-f]+) (\d)\t([\s\S]+)$/);
+    if (!match) throw new InputError('Git 출력 형식을 해석할 수 없습니다.');
+    if (match[3] !== '0') throw new InputError('병합하지 않은 index 항목이 있습니다.');
+    if (entries.has(match[4])) throw new InputError('index에 같은 경로가 두 번 있습니다.');
+    entries.set(match[4], { mode: match[1], oid: match[2] });
+  }
+  return { entries, lossy };
+}
+
+/** blob 원본 바이트를 한 번에 읽는다. filter·textconv를 적용하지 않는다. */
+function readBlobs(oids) {
+  const unique = [...new Set(oids)];
+  const blobs = new Map();
+  if (!unique.length) return blobs;
+  const output = git(['cat-file', '--batch'], unique.join('\n') + '\n');
+  let at = 0;
+  for (const oid of unique) {
+    const end = output.indexOf(0x0a, at);
+    const header = end < 0 ? '' : output.subarray(at, end).toString('utf8');
+    const match = header.match(/^([0-9a-f]+) blob (\d+)$/);
+    if (!match || match[1] !== oid) throw new InputError('Git 객체를 읽지 못했습니다.');
+    const start = end + 1;
+    blobs.set(oid, output.subarray(start, start + Number(match[2])));
+    at = start + Number(match[2]) + 1;
+  }
+  return blobs;
+}
+
+/** 앞에 CR이 없는 LF만 CRLF로 바꾼다. 바꿀 LF가 없으면 같은 Buffer를 돌려준다. */
+function withCrlf(bytes) {
+  let count = 0;
+  for (let index = 0; index < bytes.length; index++) {
+    if (bytes[index] === 0x0a && bytes[index - 1] !== 0x0d) count++;
+  }
+  if (!count) return bytes;
+  const result = Buffer.alloc(bytes.length + count);
+  let cursor = 0;
+  for (let index = 0; index < bytes.length; index++) {
+    if (bytes[index] === 0x0a && bytes[index - 1] !== 0x0d) result[cursor++] = 0x0d;
+    result[cursor++] = bytes[index];
+  }
+  return result;
+}
+
+/**
+ * snapshot 경로와 staged 변경 경로를 합쳐 커밋할 index와 대조한다(`.memory` 제외).
+ * 생성물로 넘긴 경로의 차이는 generated-path, 줄바꿈만 다른 경로는 line-ending-only 정보 항목이다.
+ */
+function compare(snapshot, generated) {
+  const staged = stagedPaths();
+  const { entries: index, lossy } = indexEntries();
+  if ([...snapshot.keys()].some(file => lossy.has(file))) throw new InputError('snapshot 경로가 UTF-8이 아닌 index 경로를 바꿔 읽은 이름과 같습니다.');
+  const paths = [...new Set([...snapshot.keys(), ...staged])].filter(file => !isMemory(file)).sort();
+  if (lossy.size && paths.some(file => snapshot.get(file) === null && !staged.has(file) && !index.has(file))) {
+    throw new InputError('UTF-8이 아닌 index 경로가 있어, index에 없고 staged 삭제도 아닌 `deleted` 줄을 대조할 수 없습니다.');
+  }
+  const blobs = readBlobs(paths.map(file => index.get(file)).filter(entry => entry && entry.mode !== gitlink).map(entry => entry.oid));
+  const declared = file => generated.some(item => item.exact === file || item.prefix && file.startsWith(item.prefix));
+  const issues = [];
+  for (const file of paths) {
+    const entry = index.get(file);
+    let code = null;
+    if (!snapshot.has(file)) {
+      code = 'unreviewed-path';
+    } else if (snapshot.get(file) === null) {
+      if (entry) code = 'content-mismatch';
+    } else if (!entry) {
+      code = 'deleted-after-review';
+    } else if (entry.mode === gitlink) {
+      code = 'content-mismatch';
+    } else {
+      const bytes = blobs.get(entry.oid);
+      const expected = snapshot.get(file);
+      if (digest(bytes) !== expected) {
+        const converted = withCrlf(bytes);
+        if (converted !== bytes && digest(converted) === expected) {
+          issues.push({ code: 'line-ending-only', path: file });
+          continue;
+        }
+        code = 'content-mismatch';
+      }
+    }
+    if (code) issues.push({ code: declared(file) ? 'generated-path' : code, path: file });
+  }
+  return { status: issues.some(issue => blocking.has(issue.code)) ? 'mismatched' : 'matched', checked: paths.length, issues };
+}
+
+try {
+  const { file, generated } = parseArguments(process.argv.slice(2));
+  const snapshot = parseSnapshot(readSnapshot(file));
+  checkRepositoryRoot();
+  const result = compare(snapshot, generated);
+  console.log(JSON.stringify(result, null, 2));
+  process.exitCode = result.status === 'matched' ? 0 : 1;
+} catch (error) {
+  // 파일 원문과 Git 오류 출력은 반복하지 않는다.
+  console.log(JSON.stringify({ status: 'error', checked: 0, issues: error.issues ?? [], message: error.code ?? error.message }, null, 2));
+  process.exitCode = 2;
+}

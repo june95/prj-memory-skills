@@ -38,6 +38,7 @@
     "grill-me/SKILL.md",
     "memory-execute/SKILL.md",
     "memory-execute/references/analysis.md",
+    "memory-execute/references/check-review-snapshot.mjs",
     "memory-execute/references/check-validation-map.mjs",
     "memory-execute/references/commit-check.md",
     "memory-execute/references/conventions.md",

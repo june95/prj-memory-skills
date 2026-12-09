@@ -65,6 +65,9 @@ function roots(repoRoot, outDir) {
   return { repository, output, parent: path.dirname(output) };
 }
 
+/** 문서가 아니지만 그대로 배포하는 검사기다. 링크한 문서 옆에 bytes 그대로 둔다. */
+const bundledCheckers = new Set(['memory-execute/references/check-validation-map.mjs', 'memory-execute/references/check-review-snapshot.mjs']);
+
 /** 기존 metadata의 명시 allowlist만 읽는다. source를 재귀 복사하지 않는다. */
 function inputs(repository) {
   const metadataFile = path.join(repository, 'packaging/grill-us.json');
@@ -87,7 +90,7 @@ function inputs(repository) {
   for (const entry of [...metadata.sourceFiles].sort()) {
     relativeFile(entry);
     const [name, ...parts] = entry.split('/');
-    const bundledChecker = entry === 'memory-execute/references/check-validation-map.mjs';
+    const bundledChecker = bundledCheckers.has(entry);
     if (!sourceNames.includes(name) || !(bundledChecker || parts.length === 1 && parts[0] === 'SKILL.md' ||
         parts.length >= 2 && parts[0] === 'references' && parts.slice(1).every(part => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(part)) && entry.endsWith('.md'))) {
       throw new Error('비허용 sourceFiles 항목: ' + entry);

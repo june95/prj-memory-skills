@@ -114,7 +114,9 @@ finding마다 아래 세 칸을 정해진 값으로만 적는다. 위임·자체
   - 시각은 요청 직전 시계 명령의 출력이며, 판정 줄과 같은 규칙을 따른다. 위임하지 않는 자체 리뷰는 1단계 검토를 시작하기 직전 시각을 쓰고, 보류 목록은 review.md에 둔다. 항목은 `AC<n>`이나 계약 항목(`D<nn>`, Constraint 이름)이고, 이유는 짧은 구다(예: `e2e 미실행`, `D07 승인 대기`).
   - 보류할 항목이 없으면 `보류: 없음`이다. 요청 시각을 확인할 수 없으면 `1단계 요청: 미확인(<이유>) · 보류: …`로 쓴다.
 
-1. 1단계 입력: 대상 Task의 승인 scope·Goal·AC·Constraints·Revision, 명시 대상 경로와 현재 SHA256 snapshot, 관련 diff, 결론에 반하는 증거(변경 코드에 닿는 호출부·가드·테스트), 필요한 정본 링크. 구현 보고(implementation.md)와 구현자의 결론("완료", "안전")은 넣지 않으며, 지시문은 문제를 찾는 방향으로 쓴다.
+1. 1단계 입력: 대상 Task의 계약 추출본(아래), 명시 대상 경로와 현재 [snapshot 파일](#review-round-history), 관련 diff, 결론에 반하는 증거(변경 코드에 닿는 호출부·가드·테스트), 필요한 정본 링크. 구현 보고(implementation.md)와 구현자의 결론("완료", "안전")은 넣지 않으며, 지시문은 문제를 찾는 방향으로 쓴다.
+   - 계약 추출본은 task.md의 `## Goal`·`## Scope`·`## Constraints`·`## Acceptance Criteria` 절을 이 순서로 이은 UTF-8 텍스트 파일이다. task.md를 LF 줄바꿈으로 읽고(CRLF는 LF로 바꾼다) 맨 앞에 `Blueprint Revision: <번호>` 줄을 둔다. 각 절은 제목 줄부터 다음 `## ` 제목 줄 직전까지의 원문에서 끝의 빈 줄(공백만 있는 줄 포함)을 뺀 것이다. 첫 절은 Revision 줄 바로 다음 줄에서 시작하고, 절 사이는 빈 줄 하나로 이으며, 파일은 줄바꿈 하나로 끝낸다. 그래서 같은 문구면 누가 만들어도 SHA256이 같다. 작업 파일로 두고 리뷰어에게 넘긴다.
+   - Review Inputs의 최초 대상 줄 다음에 `계약 추출본: Revision <번호> · sha256: <64자 hex>`를 남긴다. 재리뷰는 그 차수 절에 같은 줄을 둔다. Revision이 같은데 SHA256이 다르면 요청 뒤 계약 문구가 바뀐 것이다.
 2. 2단계 입력: 1단계 finding을 받은 뒤 같은 리뷰어에게 구현 보고의 조정·승인 기록과 이미 실행한 검증 결과를 넘긴다. 이어서 호출할 수 없으면 1단계 결과를 함께 넘기는 새 호출로 한다. 리뷰어는 1단계 finding마다 유지, 기록된 조정으로 해소, 계약 오독 중 하나로 분류하며 지우지 않는다.
 
 2단계 또는 영향 재리뷰는 승인된 계약과 [검증 증거](testing.md#evidence)를 현재 Revision·snapshot에 대조한다. 아직 필요한 실행이 없으면 해당 AC 또는 finding의 실행 판정을 미확인으로 남긴다. 검토한 코드·테스트 설계의 판정 범위와 근거를 기록하고, Task 수용은 필요한 실행 근거가 갖춰진 뒤 [Quality Gate](commit-check.md#quality-gate)에서 판정한다.
@@ -133,8 +135,9 @@ finding마다 아래 세 칸을 정해진 값으로만 적는다. 위임·자체
 
 ### Review Round History
 
-- Review Inputs의 최초 요청 줄 바로 뒤에 `최초 대상: Revision <번호> · snapshot: <SHA256 또는 파일별 지문 표 위치>`를 둔다. 이 대상에 해당하는 Workflow 최초 판정과 Review Inputs 최초 요청·보류 목록을 함께 보존한다.
-- 재리뷰는 같은 review.md에 `### Review Round N`을 추가한다. N은 2부터 시작하는 Task 내부 차수 번호다. 각 절에 `대상: Revision <번호> · snapshot: <SHA256 또는 파일별 지문 표 위치>`, `요청 시각: <초·offset 또는 미확인(이유)> · 보류: <목록 또는 없음>`, 검토 범위와 결과를 적는다. 결과에는 병합한 단계 verdict, 세 칸을 포함한 finding 표, 이번 차수에 해소된 이전 finding ID를 적는다. 최초 차수의 같은 항목은 review.md 본문에 둔다. 전담 판정이나 범위를 바꾼 경우 해당 절에 변경 내용과 이유를 적는다.
+- Review Inputs의 최초 요청 줄 바로 뒤에 `최초 대상: Revision <번호> · snapshot: <snapshot 파일 링크> · sha256: <snapshot 파일의 64자 hex>`를 둔다. 이 대상에 해당하는 Workflow 최초 판정과 Review Inputs 최초 요청·보류 목록을 함께 보존한다.
+- snapshot 파일: 차수마다 리뷰어에게 넘긴 대상 경로(Task 후보)의 SHA256을 Task `evidence/`에 sha256sum 형식으로 남긴다. 재리뷰 차수의 파일도 그 차수에 바뀐 경로만이 아니라 그 시점 Task 후보 전체를 담는다. 재리뷰를 요청하기 전에 직전 차수 snapshot 파일과 새 snapshot 파일을 비교해 바뀐·새·삭제 경로를 구하고, 그 경로가 모두 그 차수 diff에 들어 있는지 확인한다. diff 양쪽의 파일 내용도 직전·새 snapshot의 같은 경로 해시와 같아야 한다(예: diff를 만든 두 트리에서 그 경로의 `sha256sum -c`). 결과를 그 차수 절에 남긴다. 선언한 생성물 경로는 diff 대신 그 내용에 대한 생성 검사 근거(예: `--check-published` exit 0)를 남긴다. diff에 없는 경로가 있거나 해시가 다르면 diff를 다시 만든 뒤 요청한다. 차수마다 요청의 대상 설명에 mode 목록을 적고 그 차수 기록(최초 차수는 Review Inputs, 재리뷰는 그 차수 절)에도 남긴다. 목록은 기준 커밋(보통 HEAD. 커밋 뒤 차이를 해소하는 차수는 그 커밋의 부모) 대비 mode가 바뀌는 Task 후보 경로(`mode change`. 100644로 바뀌는 경로 포함)와 100644가 아닌 새 경로(`create mode`)를 새 mode와 함께 담고, 없으면 `없음`이다. diff가 mode를 담아도 적는다. 마지막 차수의 이 목록이 [리뷰 snapshot 대조](commit-check.md#리뷰-snapshot-대조)의 mode 확인 기준이다. 줄은 `<64자 hex>  <저장소 상대 경로>`(공백 두 칸. hex는 대소문자를 가리지 않고, sha256sum 바이너리 표시 ` *`도 된다)이고, 검토한 삭제는 `deleted  <저장소 상대 경로>`다. 경로는 `/`로 구분하며 `.memory` 경로와 리뷰 대상이 아닌 파일은 적지 않는다. 해시는 리뷰어에게 넘긴 작업 트리 파일 바이트로 계산한다. 마지막 차수의 이 파일이 commit-check [리뷰 snapshot 대조](commit-check.md#리뷰-snapshot-대조)의 기준이다. 요청한 뒤에는 이 파일을 고치거나 다시 만들지 않으며, 그 파일의 SHA256을 차수의 대상 줄에 적는다. 이 규칙 전에 시작한 리뷰의 기록은 SHA256이나 파일별 지문 표 위치를 그대로 읽고, 그 커밋 전 대조는 [리뷰 snapshot 대조](commit-check.md#리뷰-snapshot-대조)의 전환 규칙을 따른다.
+- 재리뷰는 같은 review.md에 `### Review Round N`을 추가한다. N은 2부터 시작하는 Task 내부 차수 번호다. 각 절에 `대상: Revision <번호> · snapshot: <snapshot 파일 링크> · sha256: <snapshot 파일의 64자 hex>`, `요청 시각: <초·offset 또는 미확인(이유)> · 보류: <목록 또는 없음>`, 검토 범위와 결과를 적는다. 결과에는 병합한 단계 verdict, 세 칸을 포함한 finding 표, 이번 차수에 해소된 이전 finding ID를 적는다. 최초 차수의 같은 항목은 review.md 본문에 둔다. 전담 판정이나 범위를 바꾼 경우 해당 절에 변경 내용과 이유를 적는다.
 - 2차부터 각 차수의 결과를 병합한 직후, 다음 재리뷰 요청을 보내기 전에 그 차수 절에 아래 수렴 점검 줄을 둔다. 키는 고정이고 값 안에는 ` · `를 쓰지 않는다. 그 차수로 리뷰가 끝나 다음 요청이 없으면 이 줄을 두지 않는다. 그 뒤 대상이 바뀌어 재리뷰가 필요해지면 요청 전에 마지막 차수 절에 둔다.
 
   `수렴 점검: 신호 <없음|번호 목록(예: 1,4)> · 차수 <N>/4 · 다음 <재리뷰 요청|멈춤(사용자 질문)|멈춤(blocker)>`
@@ -214,7 +217,7 @@ Fix now로 고칠 범위는 차수마다 아래처럼 정한다.
 | :--- | :--- |
 | 계속 | 그 차수 finding을 [Triage](#triage)대로 처리하고, 승인한 차수 수만큼 재리뷰를 더 보낸다. 수를 말하지 않았으면 1차다. 승인한 마지막 차수를 병합한 뒤 다시 점검하고, 신호나 상한에 걸리면 다시 묻는다. 상한 뒤의 계속도 같다 |
 | 후속 Task로 분리 | 차단 `아니오` finding만 분리한다. 사용자가 고른 finding을 후속 Task로 등록하고 review-action 처리 칸에 그 링크를 적는다 |
-| 남는 위험을 받아들이고 완료 | 차단 `아니오` finding만 받아들인다. review-action 처리 칸과 Completion Check `Remaining Risks`에 finding ID와 승인 출처를 적는다 |
+| 남는 위험을 받아들이고 완료 | 차단 `아니오` finding만 받아들인다. review-action 처리 칸과 Completion Check `Remaining Risks`에 finding ID와 승인 출처를 적는다. stale 리뷰 근거(마지막 차수 뒤 재리뷰 없이 바뀐 대상)는 이 선택으로 받아들이지 않는다. 그 근거는 이 선택지 가운데 계속이나 Revision 재설계로만 해소한다([Quality Gate](commit-check.md#quality-gate) 2) |
 | Revision 재설계 | [Change Boundaries](conventions.md#change-boundaries)에 따른 승인으로 계약을 고치고 Revision을 올린다. 영향받은 증거를 stale로 두고 새 Revision의 재리뷰 1차를 보낸 뒤, 그 차수를 병합하고 다시 점검한다 |
 
 - AC나 Constraints를 막는 finding을 포함한 차단 `예` finding은 분리나 위험 수용으로 통과시키지 않는다. 그런 finding이 남은 채 둘 중 하나를 고르면 이 제약을 한 번 짚고, 남은 차단 finding은 계속이나 Revision 재설계로만 해소된다고 알린다. 해소되지 않으면 [Quality Gate](commit-check.md#quality-gate)에서 blocked다.

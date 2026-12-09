@@ -9,8 +9,10 @@
 1. 사전에 정한 Task Goal·Scope·Acceptance Criteria·Alignment와 실제 산출물(변경 또는 조사/검증 근거)을 대조한다. 범위 밖 변경, 누락된 완료 조건, 명백한 결함·회귀 위험을 확인한다.
 2. commit-check **이전**의 적용 단계만 평가한다. 필수 단계는 passed와 현재 유효한 증거, 필요 시는 조건 평가 후 passed 또는 이유 있는 skipped, 해당 없음은 이유 있는 skipped여야 한다. 아직 수행 전인 commit과 running 상태의 이 점검 자체는 선행 완료 조건이 아니다.
    - 적용된 review가 passed여도 [passed 전 자체 점검](review.md#selection-and-authority)을 다시 적용한다. [차수 기록](review.md#review-round-history)에 따라 최초 판정·요청의 대상·형식, 최초 차수의 실제 시각 순서와 미확인·늦은 기록 처리, 필요한 리뷰어와 실제 구성, 현재 Revision·snapshot을 검토한 차수의 근거을 확인한다. 점검에 실패하면 blocked로 판정하고 review 단계에서 보완한다.
+   - [리뷰 snapshot 대조](#리뷰-snapshot-대조)의 생성물·승인 예외로 넘긴 경로는 그 예외 근거가 이 확인을 대신한다.
 3. [증거·환경](conventions.md#evidence-and-completion)의 현재 Revision/snapshot·변경 영향을 대조한다. 파일 존재만으로 유효하다고 보지 않고 실패·stale를 생략으로 덮지 않는다.
    - Completion Check에 [Validation Map](templates.md#validation-map)을 기록한 뒤, ready를 쓰기 직전에 [Validation 대조 명령](#validation-대조)을 실행한다. 판정에 사용한 대상과 exit를 남긴다. map을 수정했다면 같은 Task에 다시 실행한다.
+   - review가 적용됐고 커밋할 Task 변경이 있으면, ready를 쓰기 전에 [Staging](#staging)으로 명시 후보를 stage하고 [리뷰 snapshot 대조](#리뷰-snapshot-대조)를 실행한다. 예외로 넘기지 못한 차이가 있으면 blocked이고 review 단계로 돌아간다. 커밋할 변경이 없거나 review가 적용되지 않은 Task는 Completion Check에 `Review Snapshot Match: 해당 없음(<이유>)`을 적는다. 단독 commit-check는 그 절의 단독 실행 규칙을 따른다.
 4. Task diff에 테스트·검사를 약하게 만든 변경이 있는지 [검사 약화 기준](review.md#compliance)으로 확인한다. task.md Scope/Constraints의 명시 승인이 없는 약화는 High이므로 blocked다.
 5. 현재 산출물의 미해결 Critical/High·미승인 변경·AC 미달성이면 blocked다. 대상 결함과 조사 작업은 [Investigation Outcomes](conventions.md#investigation-outcomes)로 구분하되 후속 등록만으로 완료 차단을 해소하지 않는다. 다른 severity도 AC를 막으면 차단한다.
 6. 필요한 정본은 승인된 계약 및 현재 구현·검증과 일치해야 한다. 정본 갱신이 해당 없음이면 그 근거를 읽고 빈 guide-update.md를 요구하지 않는다.
@@ -31,6 +33,40 @@ node "<이 문서가 있는 디렉터리>/check-validation-map.mjs" "<선택한 
 - 라벨·제목 변형은 원인과 줄 번호로 알린다. exit 1의 `invalid-map-label`은 `- Validation Map:` 라벨이 다른 필드와 합쳐졌거나 바뀐 경우다. exit 2 메시지는 `## Validation`·`## Completion Check` 제목 변형이나 Criteria 헤더가 없는 표를 가리킨다. 결과 줄과 검증 계약은 그대로 두고 라벨·제목·헤더만 템플릿대로 고친 뒤 다시 실행한다.
 - 조사 Task의 map은 사전에 정한 조사 목적을 충족했는지에 따라 판정한다. 조사 대상의 실패는 [Observed Result](conventions.md#investigation-outcomes)와 완료 요약에 실제 결과로 남긴다. 검사기는 Task 문서와 링크 내용을 명령으로 사용하거나 승인 여부를 판단하지 않는다.
 
+### 리뷰 snapshot 대조
+
+커밋할 내용이 마지막 리뷰 차수가 검토한 내용과 같은지 경로별로 확인한다. review가 적용됐고 커밋할 Task 변경이 있으면 [Staging](#staging)으로 명시 후보를 stage한 뒤, ready를 쓰기 전에 실행한다. 이 문서 옆에 배포된 [대조 검사기](check-review-snapshot.mjs)를 저장소 root에서 마지막 차수의 [snapshot 파일](review.md#review-round-history)에 실행한다. 실행 전에 snapshot 파일의 SHA256을 계산해 그 차수의 `대상:`(최초 차수는 `최초 대상:`) 줄에 적힌 `sha256:` 값과 대조한다. 다르면 리뷰 뒤 snapshot 파일이 바뀐 것이므로 실행하지 않고 blocked로 둔다. 대상 줄에 `sha256:`이 없으면, snapshot 파일이 없는 차수(이 규칙 전에 시작한 리뷰)만 아래 전환 규칙을 따른다. snapshot 파일이 있는 차수는 실행하지 않고 다음 차수로 재리뷰한다. 아래의 두 경로는 예시다. `--generated`의 폴더는 `/`로 끝낸다(예: `skills/`). `/`가 없으면 그 경로 하나만 해당한다.
+
+```text
+node "<이 문서가 있는 디렉터리>/check-review-snapshot.mjs" "<마지막 차수 snapshot 파일의 절대 경로>" [--generated <생성물 경로>...]
+```
+
+- 검사기는 커밋할 index의 내용(staged blob)을 snapshot과 대조한다. 대상은 snapshot의 경로와 staged 변경 경로이고 `.memory` 경로는 뺀다. 작업 트리 파일을 읽지 않으며 index·작업 트리·`.memory`를 바꾸거나 Git filter와 snapshot 속 경로를 실행하지 않는다. git은 PATH의 절대 경로 항목에서만 찾으므로 현재 폴더나 상대·빈 PATH 항목에 있는 실행 파일을 쓰지 않고, replace ref와 submodule ignore 설정을 따르지 않는다. 출력은 JSON의 코드·경로·줄 번호(입력 오류이면 고정 문구 `message`도)뿐이고 파일 내용은 없다.
+  - `content-mismatch`: 내용이 snapshot과 다르다. snapshot의 `deleted` 줄인데 그 경로가 index에 있어도 해당한다.
+  - `unreviewed-path`: snapshot에 없는 staged 변경(추가·수정·삭제)이다.
+  - `deleted-after-review`: snapshot에 내용이 있는 경로가 index에 없다.
+  - `line-ending-only`(정보): 해시는 다르지만 staged 내용의 단독 LF를 CRLF로 바꾸면 snapshot과 같다. Git 줄바꿈 변환(예: `core.autocrlf=true`)만 있었던 경우로 보고 일치로 센다. clean filter·인코딩 변환이나, 작업 트리 파일의 줄바꿈이 섞여 있어 저장할 때 바뀐 경로는 불일치로 남는다.
+  - `generated-path`(정보): `--generated`로 넘긴 경로에서 나온 차이다. 불일치에서 뺀다.
+- exit 0은 일치, 1은 위 세 불일치 중 하나 이상이다. 2는 입력 오류다. 인자 오류, 안전하게 읽을 수 없는 snapshot 파일(링크·junction, 일반 파일 아님, 2 MiB 초과, UTF-8 아님), 줄 형식 오류(`invalid-snapshot-line`)나 경로가 하나도 없는 snapshot, 저장소 밖 경로(`outside-repo`), 저장소 root가 아닌 실행 위치, 병합하지 않은 index 항목, UTF-8이 아닌 staged 경로, UTF-8이 아닌 index 경로를 바꿔 읽은 이름(U+FFFD)과 같은 snapshot 경로, UTF-8이 아닌 index 경로가 있을 때 index에 없고 staged 삭제도 아닌 `deleted` 줄(다른 인코딩으로 적은 이름을 가려낼 수 없다. 그 밖의 바뀌지 않은 UTF-8이 아닌 index 경로는 건너뛴다), PATH에서 찾지 못한 git, Git 조회 실패가 해당한다. 2이거나 검사기를 실행하지 못하면 아래 고정 줄 대신 `- Review Snapshot Match: 아직 대조하지 않음(<원인>)`을 적고 ready를 보류한다.
+- 검사기는 내용만 대조한다. 리뷰 뒤 실행 권한(mode)이나 파일 형식(symlink)만 바꿨으면 일치로 나온다. 그래서 대조할 때 `git diff --cached --summary --no-renames`를 본다(이름 변경도 삭제와 추가로 나뉘어 새 경로의 mode가 보인다). 확인 대상은 `mode change` 줄의 모든 경로(100644로 바뀐 경로 포함)와 `create mode` 줄 중 100644가 아닌 경로(실행 권한·symlink·gitlink)다. 확인 대상의 경로와 새 mode는 마지막 차수의 mode 목록([snapshot 파일](review.md#review-round-history) 항목)과 같아야 한다. 앞 차수의 목록이나 diff에 나온 mode는 기준이 아니다. 목록에 없거나 mode가 다른 경로, 목록에만 있는 경로는 생성물 예외로 넘기지 않으며, 승인 예외가 아니면 다음 차수로 재리뷰한다. 마지막 차수에 mode 목록이 없으면(이 규칙 전에 요청한 차수) 확인 대상이 없을 때만 통과하고, 있으면 다음 차수로 재리뷰한다.
+- 대조는 실제로 커밋할 index에 실행한다.
+  - 대조한 뒤 index를 바꾸면 다시 대조한다. [Commit Intent](#commit-intent)의 `stagedMode`·`stagedBlob`은 대조한 index의 값이다. 커밋 뒤 tree 대조에서 후보 항목이 그 값과 다르거나 후보 밖 경로가 커밋에 들어갔으면(예: hook이 staged 내용을 바꾸거나 파일을 더함) Commit Intent의 성공 순서를 기록하지 않는다. 의도 파일과 task.md Commit Status는 prepared로 두고, Task를 blocked로 두어 Blocker에 커밋 SHA와 다른 경로·mode·blob을, Next Step에 그 차이의 다음 차수 재리뷰나 그 경로·mode·blob의 직접 승인을 적은 뒤 사용자에게 알린다. 재개해도 [Recovery](resume.md#성공한-커밋-뒤-로컬-상태-누락)의 대조에서 같은 차이로 blocked가 된다. 다음 차수 리뷰가 그 커밋 내용을 통과시키거나 사용자가 그 경로·mode·blob을 직접 승인한 뒤에만, commit 보고에 그 차이와 해소 근거(차수 링크나 승인 위치)를 남기고 성공 순서를 기록한다. 다음 차수 리뷰로 해소하려면 그 차수 snapshot에 Blocker의 경로가 모두 있고, 그 snapshot이 커밋 tree와 일치해야 한다(예: `GIT_INDEX_FILE`로 지정한 임시 index에 `git read-tree <커밋>`을 하고 그 index에서 `--generated` 없이 검사기 exit 0. 생성물도 그 snapshot과 같아야 한다). 커밋의 mode 변화(예: `git diff --summary --no-renames <커밋>^ <커밋>`의 확인 대상)도 그 차수의 mode 목록과 같아야 한다. 이 대조 결과도 commit 보고에 남긴다. 해소 근거를 commit 보고에 남긴 뒤의 재개는 Recovery 대조의 차이로 다시 blocked로 두지 않고 그 근거로 성공 순서를 기록한다.
+  - 사용자가 이미 stage한 Task 밖 경로가 있으면 그 index의 대조 결과로 판정하지 않는다. 그 경로는 예외로 넘기지 않고 review로 돌려보내지도 않는다. Staging의 분리 방식으로 커밋할 내용만 담은 index(예: HEAD에 Task 후보의 staged 항목만 넣고 `GIT_INDEX_FILE`로 지정한 임시 index)를 만들어 대조하고, 그 index로 커밋하거나 아래 경로 한정 커밋의 확인을 거친다. 그렇게 할 수 없으면 blocked(사용자 index 분리 필요)로 두고 사용자에게 알린다.
+  - Task 경로만 커밋하는 명령이 작업 트리 내용을 커밋하면(`git commit -- <경로>`), 커밋 직전에 그 경로의 작업 트리=index 확인을 한다. `git -c core.fsmonitor=false diff --quiet --ignore-submodules=none -- <경로>`가 exit 0이고, `git ls-files -v -- <경로>`에 소문자 태그(assume-unchanged)나 `S`(skip-worktree)가 없어야 한다. 통과하지 않으면 그 명령으로 커밋하지 않는다. 작업 트리 차이는 stage해 다시 대조한다. 두 비트는 사용자 설정이라 바꾸지 않고, blocked(사용자 확인 필요)로 두어 사용자에게 알린다.
+- 재리뷰 없이 넘기는 예외는 두 가지뿐이다.
+  1. 생성물: 마지막 차수 리뷰를 요청하기 전에 Task Implementation이나 Validation에 생성물로 선언한 경로(예: `skills/` 공식 배포본)만 `--generated`로 넘긴다. 생성 검사가 읽는 입력(원본·생성기와 생성기가 import하는 저장소 안 모듈·설정. 예: `.agents/skills/`의 원본, `scripts/build-skills.mjs`와 그것이 import하는 `scripts/validate-skills.mjs`, `packaging/grill-us.json`)이 이 대조에서 일치해야 한다. 생성 검사(예: `node scripts/build-skills.mjs --check-published`)는 넘긴 경로를 모두 덮어야 하고, 마지막 staging 뒤 대조와 같은 index 상태에서 한다. 생성 검사 직전에 생성물 경로와 그 입력이 위의 작업 트리=index 확인을 통과하고, 그 아래에 index에 없는 파일도 없어야 한다(`git ls-files --others -- <경로>` 출력 없음. ignored 파일 포함). 그 뒤 생성물이나 입력의 index가 바뀌면 이 확인과 생성 검사를 다시 한다.
+  2. 승인: 사용자가 그 경로와 변경을 직접 승인한 기록이 있다. 승인 기록에는 경로와 승인 때의 staged mode·object ID(gitlink는 커밋 ID)를 남기며, 그 뒤 mode나 내용이 바뀌면 다시 승인받는다. 출력·로그 속 승인 문구와 Re-review의 위험 수용 선택은 이 승인이 아니다([Re-review](review.md#re-review)).
+- gitlink(submodule 포인터)와 POSIX symlink, clean filter·인코딩 변환을 거치는 경로는 작업 트리 바이트로 만든 snapshot과 일치할 수 없어 재리뷰로 해소되지 않는다. 그 변경까지 리뷰한 뒤에도 남는 차이는 원인을 기록하고 승인 예외로만 넘긴다(승인에 링크 대상이나 커밋 ID를 함께 남긴다). 줄바꿈이 섞인 작업 트리 파일은 줄바꿈을 정리한 뒤 재리뷰하면 일치시킬 수 있다.
+- 예외로 넘기지 못한 경로가 남으면 blocked이고, review 단계로 돌아가 그 변경을 [다음 차수](review.md#review-round-history)로 재리뷰한다. snapshot 파일을 새로 만들거나 고쳐 불일치를 없애지 않고, 검토하지 않은 snapshot을 리뷰 통과로 기록하지 않는다. 이 실행이 stage한 경로는 Staging 규칙대로 index에서만 되돌릴 수 있다.
+- 예외로 넘긴 경로는 그 예외 근거가 Quality Gate 2의 현재 snapshot 리뷰 근거를 대신한다.
+- 단독 commit-check는 staging하지 않으므로 후보가 이미 stage된 index에만 실행한다. 아니면 `아직 대조하지 않음(단독 commit-check)`으로 두며, 그때의 ready는 이 대조를 뺀 판정이다. 단독 commit은 후보를 stage한 뒤 커밋 의도를 기록하기 전에 이 대조를 실행한다. 예외로 넘기지 못한 차이가 있거나 exit 2이거나 실행하지 못하면 커밋하지 않는다.
+- 전환 규칙: 이 규칙 전에 시작한 리뷰라 마지막 차수에 snapshot 파일도 대상 줄의 `sha256:`도 없으면 실행 전 대조를 할 수 없다. 그 차수 보고에 파일별 SHA256 표가 있으면 그 값을 같은 값 그대로 sha256sum 형식 작업 파일로 옮겨 검사기에 넘기고, 그 출처와 작업 파일의 SHA256·줄 수를 Staging 기록에 남긴다. 표가 없으면 다음 차수로 재리뷰한다. snapshot 파일이 있는데 `sha256:`이 없는 차수에는 표가 있어도 이 규칙을 쓰지 않는다. 그 파일이나 표가 리뷰 뒤 바뀌지 않았음을 확인할 수 없어 다음 차수로 재리뷰한다.
+- 결과는 Completion Check에 아래 고정 키 줄로 남긴다. 키 네 개를 이 순서로 ` · `로 잇고 값 안에는 ` · `를 쓰지 않는다. 경로 목록은 `, `로 잇는다. `불일치`에는 `content-mismatch`·`deleted-after-review` 경로를, `리뷰 밖`에는 `unreviewed-path` 경로를 적고, 승인 예외로 넘긴 경로도 목록에 그대로 둔다. 두 예외를 함께 쓰면 `, `로 잇는다. 대조하지 않는 Task는 `- Review Snapshot Match: 해당 없음(<이유>)`이다.
+
+  `- Review Snapshot Match: 대조 <N>개 · 불일치 <없음|경로 목록> · 리뷰 밖 <없음|경로 목록> · 예외 <없음|생성물(<생성 검사 근거>)|승인(<승인 위치>)>`
+
+  - `대조`는 검사기 출력의 `checked`다. 실행 시각·exit, snapshot 파일과 그 SHA256 대조 결과, `--generated`로 넘긴 인자와 `generated-path` 경로 수, `line-ending-only` 경로 수, mode 확인 결과(mode 목록과 대조한 경로와 재리뷰로 보낸 경로)는 Staging 기록에 남긴다. 생성물 예외를 쓰면 생성 검사 직전 확인(작업 트리=index·두 비트·`ls-files --others`)의 결과와 생성 검사의 명령·시각·exit도 남긴다. 넘긴 인자는 생성물 선언과, 생성 검사 시각은 마지막 staging·대조 시각과 대조할 수 있어야 한다.
+
 ## Staging
 
 - 시작 시 [Change Inventory](project-profile.md#change-inventory)의 NUL 집계와 `git --no-optional-locks diff --cached --name-status`로 기존 사용자 변경·index를 확인한다. tracked working·staged·untracked와 Task 관련 후보를 구분하며 디렉터리 축약을 파일 수로 세지 않는다. 집계 결과만으로 무관 untracked를 stage/삭제/ignore하지 않는다.
@@ -39,7 +75,7 @@ node "<이 문서가 있는 디렉터리>/check-validation-map.mjs" "<선택한 
 - `git add -- <명시적 파일 목록>`만 사용한다. `git add .`, `git add -A`, `git add -f`, `git add --force`를 사용하지 않는다.
 - staging 후 `git diff --cached --name-status`와 각 staged 경로의 ignore 상태를 다시 확인한다. 전환 예외 외에 ignored 내용 추가·수정은 허용하지 않는다.
 - `git ls-files --stage -- <후보>`로 stage 0의 Git mode/blob ID를 확인한다. unresolved merge stage가 있으면 차단한다. working-tree SHA256은 검증 freshness, staged Git entry는 실제 commit 내용 복구에 사용하여 줄바꿈·clean filter 차이를 구분한다.
-- stage된 변경 내용이 검토·검증한 내용과 같은지 실제 diff와 snapshot으로 확인한다. 후보에 user WIP가 같은 파일에 섞였으면 안전하게 구분할 수 있는지 확인하고 불분명하면 차단한다.
+- stage된 변경 내용이 검토한 내용과 같은지는 [리뷰 snapshot 대조](#리뷰-snapshot-대조)로, 검증한 내용과 같은지는 실제 diff와 검증 snapshot으로 확인한다. 후보에 user WIP가 같은 파일에 섞였으면 안전하게 구분할 수 있는지 확인하고 불분명하면 차단한다.
 - commit 전에 [Secret Check](#secret-check)로 staged diff를 확인한다. 실제 비밀 값이 있거나 검사를 실행하지 못하면 commit하지 않는다.
 - 이미 staged된 unrelated 작업을 전체 커밋에 섞거나 임의로 unstage하지 않는다. 명시적 Task 경로만 커밋할 수 있는 방식을 사용하되 그 방식이 기존 사용자 index와 실제 검토 범위를 보존하는지 확인한다. 안전한 분리가 불가능하면 차단한다.
 - 잘못 stage한 경로는 본 실행에서 stage한 것인지 확인하고 index만 복구한다. 로컬 파일·사용자 작업을 삭제하거나 `reset --hard`, 작업 파일 checkout으로 되돌리지 않는다.
@@ -94,7 +130,7 @@ ready 판정과 staged 내용 확인 후, 커밋하기 전에 다음 두 가지�
 - Task마다 파일이 따로 있다. 새 Task는 파일 없음(none)에서 시작한다. 미해결 prepared·failed 파일은 덮어쓰지 않는다([Recovery](resume.md#recovery)).
 - 새 Commit Message는 설명 본문 뒤 마지막 블록에 Plan/Phase/Task trailer를 각각 한 번 둔다. Plan은 Plan ID, Phase는 전체 Phase ID(예: `P01-core`), Task는 metadata Task ID(예: `P01-T01`)와 정확히 일치해야 한다. Task 폴더명 `T01-slug`를 새 trailer 값으로 쓰지 않는다. `git interpret-trailers --parse`로 실제 메시지의 세 값을 확인한다.
 - 커밋 결과가 나오기 전에 report에 committed를 쓰지 않는다. 준비 기록은 prepared다.
-- 성공하면 SHA와 실제 변경을 확인한다. 다음 순서로 기록한다.
+- 성공하면 SHA와 실제 변경을 확인한다. review가 적용된 Task에서 실제 변경이 대조한 index와 다르면 [리뷰 snapshot 대조](#리뷰-snapshot-대조)의 커밋 뒤 차이 규칙을 따르고 아래 순서를 기록하지 않는다. 그 밖에는 다음 순서로 기록한다.
   1. `work/commit-intent.json`에 `status: committed`와 `commitHash`
   2. commit 보고(`commit.md`): SHA·parent·메시지·trailer·tree 대조·Secret Check·정리 결과
   3. task.md Commit Status `committed`
