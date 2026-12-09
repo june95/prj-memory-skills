@@ -359,11 +359,16 @@ current에는 위 절만 두고 150줄 이하로 유지한다.
 - Reviewed Snapshot: {위 Source Snapshot 참조 또는 시도별 path/SHA256; 현재 대상과 일치 확인}
 - Limitations: {실제 도구/샌드박스 제한 수준·지침만의 제한, 부분 결과·미검토 범위}
 - Review Inputs: {첫 줄은 [최초 1단계 요청·보류](review.md#request-and-result)다. 다음 줄에 [최초 대상](review.md#review-round-history)을 적고 1단계 계약·diff·반증 증거와 2단계 구현 보고·검증 결과를 연결한다.}
+- Findings: {`| ID | Severity | 기원 | 계약 | 차단 | 근거·위치 | 권고 |` 표. 기원·계약·차단 값은 [Finding Columns](review.md#finding-columns)만 쓰고, 단계 verdict는 차단 `예` finding이 있을 때만 Needs Changes다. 없으면 없음}
 - Stage 2 Classification: {1단계 finding별 유지 / 기록된 조정으로 해소 / 계약 오독}
 - Call Records: {차수·역할·단계와 호출별 시작·완료 시각, exit, 노출되면 토큰 수, 지시문·반환 원문 SHA256. 원문은 작업 파일(OS 임시·세션 scratch)에 둔다.}
-- 후속 차수: {재리뷰가 있으면 [Review Round N](review.md#review-round-history)에 대상·요청 시각·보류·검토 범위·변경 이유·결과를 적는다.}
+- 후속 차수: {재리뷰가 있으면 [Review Round N](review.md#review-round-history)에 대상·요청 시각·보류·검토 범위·변경 이유와, 결과로 병합 verdict·Findings 표·해소된 이전 finding ID를 적는다. 다음 요청 전에는 그 절에 `수렴 점검: 신호 … · 차수 <N>/4 · 다음 …` 줄을 두고, 멈추면 사용자 선택·계속의 승인 차수·응답 출처를 적는다([Re-review](review.md#re-review)).}
 
-{리뷰어가 둘이면 최초 요청·최초 대상은 Task당 한 번 적고 Review Round N도 차수당 하나로 둔다. 각 리뷰어의 식별자·시도·개별 호출·검토 범위·한계·finding·판정은 역할별로 기록하고 병합 결과(ID 접두·중복·severity·verdict)를 남긴다.}
+{리뷰어가 둘이면 최초 요청·최초 대상은 Task당 한 번 적고 Review Round N도 차수당 하나로 둔다. 각 리뷰어의 식별자·시도·개별 호출·검토 범위·한계·finding·판정은 역할별로 기록하고 병합 결과(ID 접두·중복·severity·세 칸·verdict)를 남긴다.}
+
+{review-action 보고에만 아래 항목을 작성한다. 다른 단계에서는 제거한다.}
+
+- Actions: {`| ID | 기원 | 계약 | 차단 | Action | 처리 |` 표. Action은 [Triage](review.md#triage) 값이다. 처리에는 실제 결과(변경 위치·command/result)를 적고, 후속 Task로 분리했으면 등록한 Task 링크를, 남는 위험으로 받아들였으면 승인 출처(사용자 응답 위치·시각)를 적는다. 차단 `예` finding은 분리·위험 수용으로 처리하지 않는다}
 
 {commit 보고에만 아래 항목을 작성한다. 다른 단계에서는 제거한다.}
 

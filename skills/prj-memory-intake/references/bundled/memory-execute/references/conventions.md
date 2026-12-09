@@ -437,6 +437,10 @@ workflow 표는 `Stage | Applicability | Reason / Trigger | Status | Evidence` �
 | 원인이 뻔하니 테스트 없이 바로 고친다 | 재현할 수 있으면 수정 전 실패 테스트를 먼저 남기고, 불가하면 사유를 기록한다 | [Bug Investigation](#bug-investigation) |
 | 새 검사를 넣었으니 동작할 것이다 | 위반에서 실패하고 정상에서 통과하는지 확인해야 근거가 된다 | [Evidence and Completion](#evidence-and-completion) |
 | secret 검사에 걸린 파일은 대개 단어라서 넘어간다 | 걸린 줄을 직접 읽어 실제 값과 단어 언급을 구분하고, 근거를 값 없이 남긴다 | [Secret Check](commit-check.md#secret-check) |
+| Low만 남았으니 고치고 한 번 더 본다 | Pass with Issues 차수의 차단 아닌 finding은 고치지 않고 기록한 뒤 그 차수로 리뷰를 끝낸다 | [Triage](review.md#triage) |
+| 한 차수만 더 보면 끝난다 | 2차부터 다음 요청 전에 신호와 4차 상한을 점검하고, 걸리면 멈춰 사용자에게 묻는다. 계속은 승인한 차수만큼이다 | [Review Round History](review.md#review-round-history) |
+| 고치는 김에 원래 있던 결함도 같이 고친다 | Fix now는 이번 Task 변경·직전 수정의 작은 범위 안 수정이다. 원래 결함·범위 밖은 Ask나 Create task로 보낸다 | [Triage](review.md#triage) |
+| 차단 지적이지만 후속 Task로 넘기면 완료할 수 있다 | AC나 Constraints를 막는 차단 finding은 분리나 위험 수용으로 통과시키지 않는다 | [Re-review](review.md#re-review) |
 | 원본을 다 남겨야 근거가 된다 | 근거는 보고서의 요약·SHA256·대표 표본(원본당 5줄 이하)이다. 조건에 맞는 항목은 나열하지 않고 건수로 적는다. 원본은 작업 파일이고, 계속 보관할 때만 사용자가 정한 위치에 둔다 | [Working Files](#working-files) |
 
 ## Untrusted Input
