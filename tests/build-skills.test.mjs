@@ -105,7 +105,7 @@ test('installed completion checker compares task rows and reports gate failures'
   check(table, '## Completion Check\n\n### Validation Map\n\n' + first + '\n' + other +
     '\n\n설명\n\n' + first.replace('pass', 'fail'), 2);
   check(table, map + first, 1, ['missing-result']);
-  check(table, map + first + '\n\n- 비교 기록:\n  ' + other, 1, ['missing-result']);
+  check(table, map + first + '\n\n- 비교 기록:\n  ' + other, 1, ['result-outside-map', 'missing-result']);
   check(table, '## Completion Check\n\n' + first + '\n' + other, 1, ['missing-result', 'missing-result']);
   const merged = check(table, '## Completion Check\n\n- Acceptance Evidence / Validation Map:\n' + first + '\n' + other, 1, ['invalid-map-label']);
   assert.deepEqual([merged.issues[0].criteria, merged.issues[0].line], [null, 10]);
@@ -155,7 +155,7 @@ test('installed completion checker compares task rows and reports gate failures'
   check(table, map + first.replace('pass', '미실행').replace('예외: 없음', '예외: 대체(읽기 확인; AC 영향: 없음)') + '\n' + other, 0);
   check(table, map + first.replace('pass', '미실행').replace('예외: 없음', '예외: 승인(오너, 보고의 승인 위치)') + '\n' + other, 0);
   check(table, map + first.replace('예외: 없음', '예외: 승인(오너, 보고의 승인 위치)') + '\n' + other, 1, ['invalid-exception']);
-  check(table, map + first + '\n~~~text\n' + other + '\n~~~', 1, ['missing-result']);
+  check(table, map + first + '\n~~~text\n' + other + '\n~~~', 1, ['fence-in-map', 'missing-result']);
   check(table, map + first + '\n<!--\n' + other + '\n-->', 1, ['missing-result']);
   // 더 들여쓴 결과 줄은 건너뛰지 않고 형식 오류로 알린다. 다른 들여쓴 줄은 건너뛴다.
   check(table, map + first + '\n\n    ' + other, 1, ['invalid-result']);
@@ -214,6 +214,40 @@ test('installed completion checker compares task rows and reports gate failures'
   check('## Validation\n\n- AC1 기존 목록', map + first, 2);
   check(table, map + first.replace('[검증](test.md)', '조사 보고의 Objective Assessment') + '\n' + other +
     '\n\n- 관측 결과: 조사 대상 실행이 실패했고 원인을 기록함', 0);
+  // map 앞이나 map이 끝난 뒤의 결과 줄은 펜스 속이어도 결과로 대조하지 않고 줄 번호로 알린다.
+  const failedFirst = first.replace('pass', 'fail');
+  const outside = (completion, line) => {
+    const reported = check(table, completion, 1, ['result-outside-map']);
+    assert.deepEqual([reported.issues[0].criteria, reported.issues[0].line], [null, line]);
+  };
+  outside(map + first + '\n' + other + '\n- 비교 기록: 없음\n' + failedFirst, 14);
+  outside(map + first + '\n' + other + '\n- 비교 기록: 없음\n~~~\n' + failedFirst + '\n~~~', 15);
+  outside('## Completion Check\n\n' + failedFirst + '\n- Validation Map:\n' + first + '\n' + other, 10);
+  outside('## Completion Check\n\n~~~\n' + failedFirst + '\n~~~\n- Validation Map:\n' + first + '\n' + other, 11);
+  outside('## Completion Check\n\n### Validation Map\n\n' + first + '\n' + other + '\n\n### 비교 기록\n\n' + failedFirst, 17);
+  // 결과 키는 정규화한 뒤 바로 앞에 공백류가 있는 `·` 뒤의 `결과:`로 보며, 사이의 공백·강조 표기와
+  // `·` 앞·`결`·`과` 사이의 공백류는 무시한다.
+  for (const keyed of ['- 검증: AC1 ·결과:fail', '- 검증: AC1 · **결과**: fail', '    - 검증: AC1 · 결 과 : fail',
+    '- 검증: AC1 · 결과' + char(0xff1a) + ' fail', '- 검증: AC1' + char(0xa0) + '·' + char(0xa0) + '결과: fail',
+    '- 검증: AC1 · 결' + char(0x2800) + '과: fail', '- 검증: AC1' + char(0x2800) + '· 결과: fail']) {
+    outside(map + first + '\n' + other + '\n- 비교 기록: 없음\n' + keyed, 14);
+  }
+  // 결과 키가 없는 map 밖 설명(결과 줄 모양 포함)은 지금 판정 그대로다. `·` 앞에 공백이 없는 이음 표기 라벨도 결과 키가 아니다.
+  for (const described of ['- 검증 환경: Node v26 · Windows 11', '- 검증·결과: test.md 참조', '- 검증 명령·결과: 아래']) {
+    check(table, map + first + '\n' + other + '\n- 비교 기록: 없음\n' + described, 0);
+    check(table, '## Completion Check\n\n' + described + '\n- Validation Map:\n' + first + '\n' + other, 0);
+  }
+  check(table, map + first + '\n' + other + '\n- 비교 기록: 없음\n~~~\n- 검증 환경: Node v26 · Windows 11\n~~~', 0);
+  // map 안 0~3칸 들여 연 코드 펜스는 여는 줄로 알리고 펜스 속 줄은 결과로 대조하지 않는다. 펜스를 빼면 기존 판정이다.
+  for (const [open, close] of [['~~~', '~~~'], ['\x60\x60\x60', '\x60\x60\x60'], ['   ~~~text', '   ~~~']]) {
+    const fenced = check(table, map + first + '\n' + open + '\n' + failedFirst + '\n' + close + '\n' + other, 1, ['fence-in-map']);
+    assert.deepEqual([fenced.issues[0].criteria, fenced.issues[0].line], [null, 12]);
+  }
+  check(table, map + first + '\n' + failedFirst + '\n' + other, 1, ['failed-validation', 'duplicate-result']);
+  check(table, map + first + '\n    ~~~\n    근거 보충 설명\n    ~~~\n' + other, 0);
+  // map 밖 긴 줄도 5초 제한 안에 판정한다.
+  check(table, map + first + '\n' + other + '\n- 비교 기록: 없음\n- 검증' + ' ·'.repeat(long) + ' 결과: fail', 1, ['result-outside-map']);
+  check(table, map + first + '\n' + other + '\n- 비교 기록: 없음\n~~~\n- 검증 ' + '·'.repeat(long) + '\n~~~', 0);
   assert.match(read(guide), /실패한 Criteria와 결과 근거, 승인 권한자·출처·허용 범위, 남은 검증 조건/);
   const linkedTaskFolder = path.join(root, 'linked task');
   fs.symlinkSync(path.dirname(task), linkedTaskFolder, process.platform === 'win32' ? 'junction' : 'dir');

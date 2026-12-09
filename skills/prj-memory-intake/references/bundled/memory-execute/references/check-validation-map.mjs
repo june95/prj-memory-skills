@@ -68,8 +68,10 @@ function sections(text) {
     // 미리 제외해 같은 해석을 유지하고 긴 줄의 역추적을 막는다.
     const plain = !/[\r\u2028\u2029]/.test(line);
     const marker = plain && line.match(/^ {0,3}(\x60{3,}|~{3,})(.*)$/);
+    // 펜스 줄은 빈 줄처럼 두어 표·map으로 해석하지 않는다. 원문은 fenced에 남겨 map 밖 결과 줄 검사에만 쓴다.
     if (fence) {
       if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) fence = undefined;
+      current?.push({ number, line: '', fenced: line });
       continue;
     }
     if (comment || /^ {0,3}<!--/.test(line)) {
@@ -83,7 +85,7 @@ function sections(text) {
       continue;
     }
     if (marker) {
-      current?.push({ number, line: '' });
+      current?.push({ number, line: '', fenced: line, opens: true });
       fence = marker[1];
       continue;
     }
@@ -192,7 +194,13 @@ const criteriaOf = line => plainText(line).match(/검[\s\u2800\u{1D159}]*증[*_\
 // `검`과 `증` 사이의 공백류(탭·줄 구분 문자 포함)와 빈칸으로 그려지는 기호(U+2800 점자 빈칸, U+1D159 악보 빈 음표머리)는
 // 무시한다. 단어 안의 다른 문자(`검-증`)는 무시하지 않는다.
 // 벗기기는 정규화한 텍스트의 글자에서 멈춘다(`가.`, 정규화하면 글자가 되는 `ⓐ`·`Ⅰ`).
-const resultShaped = line => /^[\s\p{P}\p{S}\p{N}]*검[\s\u2800\u{1D159}]*증(?![가-힣])/u.test(plainText(line).replace(/\[[xX]\]/g, ''));
+const shapedText = text => /^[\s\p{P}\p{S}\p{N}]*검[\s\u2800\u{1D159}]*증(?![가-힣])/u.test(text.replace(/\[[xX]\]/g, ''));
+const resultShaped = line => shapedText(plainText(line));
+// map 밖에서는 결과 줄 모양이면서 결과 키가 있는 줄만 결과 줄로 본다. 결과 키는 바로 앞에 공백류가 있는 `·` 뒤의 `결과:`다.
+// `·`·`결과`·`:` 사이의 공백·강조·코드 표기는 무시하고, `·` 앞의 공백류와 `결`·`과` 사이는 `검`·`증` 사이처럼 다룬다.
+// `- 검증 환경: …`처럼 결과 키가 없는 설명과, `·` 앞에 공백이 없는 `- 검증·결과: …` 같은 이음 표기 라벨은 제외한다.
+const resultKey = /[\s\u2800\u{1D159}]·[\s*_\x60]*결[\s\u2800\u{1D159}]*과[\s*_\x60]*:/u;
+const outsideResult = line => { const text = plainText(line); return shapedText(text) && resultKey.test(text); };
 
 function validationResults(lines) {
   // 닫는 #와 뒤 공백을 한 묶음으로 둬 같은 라벨을 받으면서 역추적을 줄 길이에 비례하게 둔다.
@@ -205,9 +213,18 @@ function validationResults(lines) {
   }
 
   const results = [];
+  const start = lines.indexOf(maps[0]);
+  // map을 끝낸 줄의 위치다. 끝내는 줄이 없으면 Completion Check 끝까지가 map이다.
+  let end = lines.length;
   const markerDepth = maps[0].line.match(/^ {0,3}(#{3,6})/)?.[1].length;
-  for (const { line, number } of lines.slice(lines.indexOf(maps[0]) + 1)) {
-    if (!line.trim()) continue;
+  for (let index = start + 1; index < lines.length; index++) {
+    const { line, number, fenced, opens } = lines[index];
+    // map 안 펜스는 여는 줄을 알리고 펜스 속 줄은 결과로 대조하지 않는다. 펜스는 map을 끝내지 않는다.
+    if (opens) {
+      results.push({ criteria: null, number, code: 'fence-in-map' });
+      continue;
+    }
+    if (fenced !== undefined || !line.trim()) continue;
     const malformed = () => results.push({ criteria: criteriaOf(line), number, code: 'invalid-result' });
     if (/^(?: {4}|\t)/.test(line)) {
       // 더 들여쓴 결과 줄을 건너뛰면 그 안의 fail이 숨는다. 결과 줄 모양은 형식 오류로 알리고, 다른 들여쓴 줄은 건너뛴다.
@@ -215,12 +232,18 @@ function validationResults(lines) {
       continue;
     }
     const headingDepth = line.match(/^ {0,3}(#{3,6})(?:[ \t]+|$)/)?.[1].length;
-    if (headingDepth && (!markerDepth || headingDepth <= markerDepth)) break;
+    if (headingDepth && (!markerDepth || headingDepth <= markerDepth)) {
+      end = index;
+      break;
+    }
     if (!/^ {0,3}[-*+][ \t]+(?:\*\*)?검증(?=[ \t:：*]|$)/.test(line)) {
       // 목록형 map은 다른 글머리에서 끝난다. 형식이 다른 결과 줄 모양에서 끝내면 그 줄과 뒤의 fail이 숨으므로
       // 형식 오류로 알리고 다음 줄을 계속 본다.
       if (!markerDepth && /^[-*+][ \t]+/.test(line)) {
-        if (!resultShaped(line)) break;
+        if (!resultShaped(line)) {
+          end = index;
+          break;
+        }
         malformed();
         continue;
       }
@@ -242,7 +265,10 @@ function validationResults(lines) {
     else if (result === '미실행' && !validException(exception)) code = 'invalid-exception';
     results.push({ criteria, number, code });
   }
-  return results;
+  // map 앞과 map을 끝낸 줄부터의 결과 줄(펜스 속 포함)은 결과로 대조하지 않고 줄 번호만 알린다.
+  const outside = entries => entries.filter(({ line, fenced }) => outsideResult(fenced ?? line))
+    .map(({ number }) => ({ criteria: null, number, code: 'result-outside-map' }));
+  return [...outside(lines.slice(0, start)), ...results, ...outside(lines.slice(end))];
 }
 
 function compare(text) {
