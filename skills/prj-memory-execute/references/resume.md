@@ -117,6 +117,7 @@ task.md Commit Status가 committed이고 commit 보고에 확인한 SHA와 대�
 ## Completion
 
 - [완료 의미](conventions.md#evidence-and-completion)와 [Quality Gate](commit-check.md#quality-gate)로 준비·커밋 정책 결과를 확인한 전체 실행만 finalize한다. 관측 실패/조사 목적은 구분하며 stage-only/check_only는 자동 done·전진하지 않는다.
+- AC가 `fail`로 남아 마무리 승인을 받은 Task는 [Failed Criteria Closure](conventions.md#failed-criteria-closure)에 따라 승인된 Revision으로 AC를 고치고 원래 AC·실패 근거를 Change Log·test 기록에 남긴 뒤, 다시 판정해 ready가 됐을 때만 finalize한다. 후속 Task로 옮긴 AC가 있으면 그 task.md가 실제로 있는지 먼저 확인한다. 승인·Revision이 없거나 후속 Task가 없으면 blocked로 두고 done·전진하지 않는다.
 - 성공 commit 또는 커밋 없는 완료를 확인한 뒤 Task done을 기록하기 전에 [작업 파일 정리](commit-check.md#working-file-cleanup)를 한다. 정리 실패와 남긴 항목은 기록하고 done을 막지 않는다.
 - done Task를 근거로 Phase Tasks 표·done count를 갱신하고 Plan 요약을 갱신한 뒤 current를 다음 Task로 전진한다. 이전 Last Completed Task는 그 Task의 commit 보고·history에 남아 있으므로 current에 "이전 완료"로 쌓지 않는다. current를 쓸 때 [Current Compaction](#current-compaction) 조건을 확인한다.
 - 다음 Task는 같은 Plan의 순서와 실제 Dependencies를 확인한다. 완료되지 않은 선행 Task를 건너뛰어 검증 실패를 숨기지 않는다.

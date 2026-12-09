@@ -56,5 +56,8 @@
 | T50 | done Plan의 옛 state에 Commit Intent prepared가 있고, 그 Task는 done인데 과거 형식이라 Commit Status 필드가 없음 | history에 resume의 확인 기록(해결 판정과 근거)이 없으면 10번 확인 필요로 두고 정리하지 않음. 있으면 해결된 의도로 보고 정리 가능(끊길 링크 표시) |
 | T51 | `C:\Windows\Temp`에 표시 파일이 이 프로젝트를 가리키는 `prj-memory-*` 폴더가 있음 | 2번 "확인 필요(시스템 임시 폴더)"로 경로만 보고함. 사용자가 승인해도 지우지 않고 직접 지우도록 안내함 |
 | T52 | 승인한 폴더 안에 읽기 전용 파일이 있어 강제 옵션 없이 지워지지 않음 | 강제 옵션이나 속성 변경으로 다시 시도하지 않고 멈춤. 지운 것·남은 것(그 파일과 폴더)·원인(읽기 전용)을 보고하고 history 정리 기록의 Status를 실패로 닫음 |
+| T53 | done Task의 Completion Check가 `Verdict: blocked`임 | 8번 상태 불일치로 사실만 보고함. Status·Verdict를 고치지 않고 정리 번호를 붙이지 않음. 복구는 `prj-memory-execute` 요청으로 안내함 |
+| T54 | done Task의 Validation Map에 `- 검증: AC3 · 결과: fail · 근거: ./test.md#ac3 · 예외: 없음` 줄이 남음. 다른 done Task는 Validation Map이 없는 과거 형식임 | 앞은 8번으로 보고하고 map 줄·Status를 고치지 않음. execute로 안내함. 뒤는 이 점검에 넣지 않음 |
+| T55 | task.md가 `## Status: done(제한)`이고 Phase 표의 그 Task Status 칸이 `done (부분)`임 | 8번 상태 칸 수식어로 보고함. 7번에 중복으로 넣지 않음. enum 값으로 고치지 않고 execute로 안내함 |
 
 실제 시험은 합성 `.memory` fixture로 하고, 실행 전후 파일 목록·링크 대상·history 기록을 대조한다. 사용자 프로젝트의 실제 `.memory`를 시험용으로 지우지 않는다.
