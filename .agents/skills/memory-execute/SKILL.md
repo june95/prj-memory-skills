@@ -27,7 +27,7 @@ T01부터 T03까지 순서대로 진행해줘
 
 1. 명시 Task 경로가 우선, 없으면 current의 실제 Active Task를 읽는다. 누락/가짜 링크/활성 Task 없음이면 임의로 Task를 만들지 않고 등록·계획 요청을 안내한다.
 2. Task·Revision·Dependencies·승인·기존 working/index와 task.md Commit Status(prepared·failed면 `work/commit-intent.json`)를 확인한다. 프로젝트가 불명확할 때만 [Discovery](references/project-profile.md#discovery)를 추가로 읽는다.
-3. 이미 done이면 실제 성공 근거를 확인하고 반복 구현/커밋하지 않는다. 명시 사후 단계는 검토할 버전을 확인하며 새 scope는 별도 등록으로 연결한다.
+3. 이미 done이면 실제 성공 근거를 확인하고 반복 구현/커밋하지 않는다. 완료 기록이나 Phase·Plan·current 갱신이 끊겼으면 [done 뒤 완료 처리 중단](references/resume.md#done-뒤-완료-처리-중단)의 남은 단계만 한다. 명시 사후 단계는 검토할 버전을 확인하며 새 scope는 별도 등록으로 연결한다.
 4. 우선 처리 전환은 [Switch](references/resume.md#switch), 비활성 Task의 단독 단계는 [Stage Isolation](references/conventions.md#stage-isolation)을 따른다. 과거 완료와 활성 위치를 보존한다.
 
 ## Stage Selection
@@ -53,9 +53,9 @@ T01부터 T03까지 순서대로 진행해줘
    적용 review와 재리뷰는 기본 위임하며 사용자 자체 리뷰 지시가 우선이다. 실행 담당만 결과·상태를 기록하고 위임 불가 시 사유 알림 후 자체 리뷰로 계속한다. 실제 finding/Needs Changes는 대체 사유가 아니다([Review Delegation](references/review.md#review-delegation)).
    첫 리뷰 전에 [Review Applicability](references/review.md#review-applicability)를 직접 읽고 실제 diff와 관련 호출부에 대조한다. 그 뒤 판정 시각(초)·규약 출처·버전·보안 전담 판정을 담은 고정 키 판정 줄을 기존 Workflow review 행에 남긴다. 최초 1단계 요청 직전에는 review.md에 요청·보류와 최초 대상의 [차수 기록](references/review.md#review-round-history)을 남긴다. 재리뷰는 그 파일에 별도 차수를 추가하고, 2차부터 다음 요청 전에 [수렴 점검](references/review.md#review-round-history)으로 계속할지 멈춰 물을지 정한다. 최초 쌍과 현재 대상의 근거를 확인하기 전에는 review를 passed로 두지 않는다([Selection and Authority](references/review.md#selection-and-authority)). 필요한 경우 해당 통제와 경로를 전담 리뷰어에게 병렬로 위임하고 [Review Result](references/review.md#review-result)대로 합친다. 리뷰어에게 memory-review와 공통 기준을 주고, 1단계에는 명시 대상/Revision·diff/snapshot·반증 증거를, 2단계에는 구현 보고·검증 결과를 넘긴다. 반환한 범위·버전을 대조해 기존 review 단계에 반영하며 리뷰를 중복 추가하지 않는다. 직접 memory-review 호출의 무쓰기 결과 반환과 이 단계의 기록 책임을 구분한다.
 3. 승인 범위 결함은 수정 단계로 돌아가 해결하고 영향받은 증거를 갱신한다. 조사 전용의 대상 실패는 [Investigation Outcomes](references/conventions.md#investigation-outcomes)로 보존하며 자동 수정/후속 등록하지 않는다.
-4. 범위 안 조정은 기록하고, 중요한 새 동작/계약 선택은 [Change Boundaries](references/conventions.md#change-boundaries)를 따른다. 환경·설계 blocker는 원인·재개 행동을 남기고 멈춘다. 사용자가 없는 실행에서 확인이 필요하면 [Unattended Runs](references/conventions.md#unattended-runs)를 따른다.
+4. 범위 안 조정은 기록하고, 중요한 새 동작/계약 선택은 [Change Boundaries](references/conventions.md#change-boundaries)를 따른다. 환경·설계 blocker는 원인·재개 행동을 남기고 멈춘다. Task를 blocked로 쓰거나 다시 진행하게 되면 [History](references/conventions.md#history)의 차단·차단 해제 기록을 남긴다. 사용자가 없는 실행에서 확인이 필요하면 [Unattended Runs](references/conventions.md#unattended-runs)를 따른다.
 5. [Quality Gate](references/commit-check.md#quality-gate)로 AC·근거·최종 품질을 판정한다. ready는 done이 아니다. AC가 `fail`로 남은 채 사용자가 마무리를 승인하면 [Failed Criteria Closure](references/conventions.md#failed-criteria-closure)에 따라 승인된 Revision으로 AC를 고치고, 원래 AC와 실패 근거를 Change Log·test 기록에 남긴 뒤 다시 판정해서만 마무리한다. 승인이 없거나 응답할 사용자가 없으면 blocked로 둔다. Task 범위 변경과 사용자 정책에 따라 [Staging](references/commit-check.md#staging), [Commit Intent](references/commit-check.md#commit-intent) 또는 [No Commit](references/commit-check.md#no-commit)을 처리한다.
-6. 성공 commit/명시 none/Task 변경 없음 정책을 실제로 확인한 뒤 [작업 파일 정리](references/commit-check.md#working-file-cleanup) → Task done → Phase/Plan 집계 → current를 갱신한다. 정리는 묻지 않고 하며, 정리 실패·남긴 항목·끊긴 링크는 기록하고 done을 막지 않는다. 커밋이 실패하면 현재 Task에 머무른다.
+6. 성공 commit/명시 none/Task 변경 없음 정책을 실제로 확인한 뒤 [작업 파일 정리](references/commit-check.md#working-file-cleanup) → Task done → history [완료 기록](references/conventions.md#history)(`task-done`. 커밋한 Task는 확인한 커밋 SHA, 커밋 없는 완료는 그 사유) → Phase/Plan 집계 → current를 갱신한다. 완료 기록을 남기지 못하면 원인을 보고하고 Phase·Plan·current를 진행하지 않는다. 정리는 묻지 않고 하며, 정리 실패·남긴 항목·끊긴 링크는 기록하고 done을 막지 않는다. 커밋이 실패하면 현재 Task에 머무른다.
 7. 한 Task에서 끝내며 연속 요청만 그 범위로 진행한다. 다음 Task는 실제 시작 전 pending, 마지막 Task 후 Active Task/Stage는 없음이다. 다른 pending Plan을 임의로 시작하지 않는다.
 
 ## Stage Mode
@@ -66,7 +66,7 @@ T01부터 T03까지 순서대로 진행해줘
 
 ## Commit and Resume
 
-사용자 지시의 지속·우선순위와 커밋 없는 완료 의미는 [Evidence and Completion](references/conventions.md#evidence-and-completion)을 따른다. Task 후보와 사용자 index를 분리하고 기본 로컬 .memory는 stage하지 않는다. 실제 ignore/staged entry/메시지 확인은 commit-check, 중단·성공 뒤 복구와 원자적 기록은 resume의 절차를 사용한다. prepared/failed를 덮어쓰거나 성공을 현재 diff 없음으로 지우지 않는다.
+사용자 지시의 지속·우선순위와 커밋 없는 완료 의미는 [Evidence and Completion](references/conventions.md#evidence-and-completion)을 따른다. Task 후보와 사용자 index를 분리하고 기본 로컬 .memory는 stage하지 않는다. 실제 ignore/staged entry/메시지 확인은 commit-check, 중단·성공 뒤 복구와 원자적 기록은 resume의 절차를 사용한다. 커밋 뒤나 done 뒤 끊긴 완료 처리를 복구할 때 빠진 history 완료 기록도 함께 남기며, 기록하지 못하면 Phase·Plan·current를 진행하지 않는다. prepared/failed를 덮어쓰거나 성공을 현재 diff 없음으로 지우지 않는다.
 
 ## Report
 

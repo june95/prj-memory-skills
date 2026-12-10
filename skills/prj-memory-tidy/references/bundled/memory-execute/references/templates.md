@@ -348,7 +348,26 @@ current에는 위 절만 두고 150줄 이하로 유지한다.
 
 이 파일 형식은 workflow 실행 담당의 기록용이다. 독립 memory-review/worker는 [공통 반환 계약](review.md#review-result)에 따라 채팅/도구로 결과만 반환하며 이 보고 파일을 만들지 않는다. 실행 담당은 반환 대상·Revision/commit/diff·snapshot을 확인해 기존 review 보고에 반영한다.
 
-실제 수행한 단계의 [Reporting](conventions.md#reporting) 형식이다. 고유 verdict/목적 판정과 workflow 상태의 대응을 설명하고 필요한 finding·검증·commit audit만 추가한다.
+실제 수행한 단계의 [Reporting](conventions.md#reporting) 형식이다. 고유 verdict/목적 판정과 workflow 상태의 대응을 설명한다. 보고는 필수 항목과 조건부 블록으로 이뤄진다.
+
+- 필수: Evidence(Task·Stage·Blueprint Revision·Checked At·Result), Details(무엇을 왜 했는지와 실제 command·cwd·결과), Next Action. 모든 단계 보고에 쓴다.
+- 조건부 블록: 아래 조건에 해당하면 반드시 쓰고, 해당하지 않으면 블록째 뺀다. 빈 절이나 `해당 없음` 나열을 남기지 않는다. 블록으로 나눠도 각 항목의 뜻은 그대로이고, 실제 command·cwd·결과와 검토 snapshot의 위치는 어느 경우에도 빠지지 않는다.
+
+| 블록 | 쓰는 때 | 위치 |
+| :--- | :--- | :--- |
+| Source Snapshot | 이 보고가 검증·판정·변경한 파일 내용이 있을 때. review·test 보고는 항상 해당한다 | Evidence 다음 |
+| Review | review 보고. 검토 snapshot의 위치(Reviewed Snapshot·Review Inputs)가 이 블록에 있다 | Details 안 |
+| Actions | review-action 보고 | Details 안 |
+| Working File Cleanup | commit 보고 | Details 안 |
+| 조사 판정(Observed Result·Objective Assessment) | 조사 목적 Task에서 검사 결과와 목표 달성이 다를 수 있을 때 | Details 안 |
+| Environment Evidence | 결과가 도구·runtime·설정에 따라 달라질 수 있을 때 | Details 다음 |
+| Blockers and Risks | 차단이나 남는 위험이 있을 때. 단계가 blocked면 반드시 | Next Action 앞 |
+
+같은 내용은 한 곳에만 둔다.
+
+- 파일 지문(경로별 SHA256) 목록은 처음 기록한 보고나 Task `evidence/`의 snapshot 파일 하나에 둔다. 다른 보고는 같은 목록이면 표를 다시 쓰지 않고 그곳을 링크한다. 링크할 때는 지금 파일이 그 목록과 같다는 확인(예: `sha256sum -c` 결과)을 Details에 남긴다. 하나라도 다르면 링크하지 않고 이 보고에 새로 적는다.
+- finding 원문(ID·severity·세 칸·근거·위치·권고)은 review.md의 차수 표에만 둔다([Review Round History](review.md#review-round-history)). review-action·test 보고와 Completion Check는 finding ID로 가리킨다.
+- 리뷰 위임의 Call Records는 호출마다 한 줄이다. 지시문·반환 원문은 작업 파일에 두고 보고에는 SHA256만 남긴다.
 
 ```markdown
 # {Stage 결과}
@@ -358,11 +377,13 @@ current에는 위 절만 두고 150줄 이하로 유지한다.
 - Task: [청사진](./task.md)
 - Stage: {실행 단계}
 - Blueprint Revision: {검토한 Revision}
-- Checked At: {ISO 8601}
+- Checked At: {초·offset 시각}
 - Result: {실제 결과·해당 단계 verdict}
 - Evidence Files: {보고서가 인용하는 증거 파일이 있으면 `evidence/…`(UI 캡처는 `captures/…`) 상대 링크. 없으면 이 항목을 제거한다. [Working Files](conventions.md#working-files)}
 
 ## Source Snapshot
+
+{조건부. 같은 지문 목록이 다른 보고나 `evidence/` snapshot 파일에 있으면 아래 표 대신 그 링크 한 줄을 두고, 지금 파일이 같다는 확인은 Details에 적는다.}
 
 | Covered File | Snapshot |
 | :--- | :--- |
@@ -370,9 +391,9 @@ current에는 위 절만 두고 150줄 이하로 유지한다.
 
 ## Details
 
-{무엇을 왜 변경/판단했는지, source와 실제 확인 수준, 조건·예외·실패를 포함한 command/cwd/result. 예정·미실행은 구분하고 필요한 경우에만 표를 사용한다.}
+{필수. 무엇을 왜 변경/판단했는지, source와 실제 확인 수준, 조건·예외·실패를 포함한 command/cwd/result. 예정·미실행은 구분하고 필요한 경우에만 표를 사용한다.}
 
-{review 보고에만 아래 항목을 실제 시도 근거로 작성한다. 다른 단계에서는 제거한다. 재리뷰도 해당 시도와 검토 snapshot을 구분해 추가한다.}
+{조건부 Review 블록: review 보고에만 아래 항목을 실제 시도 근거로 작성한다. 재리뷰도 해당 시도와 검토 snapshot을 구분해 추가한다.}
 
 - Review Mode: {Delegated / Self}
 - Reviewer: {식별 가능한 내부 도구·리뷰어 ID 또는 실행 담당 역할}
@@ -381,22 +402,22 @@ current에는 위 절만 두고 150줄 이하로 유지한다.
 - Reviewed Snapshot: {위 Source Snapshot 참조 또는 시도별 path/SHA256; 현재 대상과 일치 확인}
 - Limitations: {실제 도구/샌드박스 제한 수준·지침만의 제한, 부분 결과·미검토 범위}
 - Review Inputs: {첫 줄은 [최초 1단계 요청·보류](review.md#request-and-result)다. 다음 줄에 [최초 대상](review.md#review-round-history)과 snapshot 파일 링크·SHA256을, 그다음 줄에 [계약 추출본](review.md#request-and-result)의 Revision·SHA256을, 이어서 최초 차수의 [mode 목록](review.md#review-round-history)을 적는다. 1단계 diff·반증 증거와 2단계 구현 보고·검증 결과를 연결한다.}
-- Findings: {`| ID | Severity | 기원 | 계약 | 차단 | 근거·위치 | 권고 |` 표. 기원·계약·차단 값은 [Finding Columns](review.md#finding-columns)만 쓰고, 단계 verdict는 차단 `예` finding이 있을 때만 Needs Changes다. 없으면 없음}
-- Stage 2 Classification: {1단계 finding별 유지 / 기록된 조정으로 해소 / 계약 오독}
-- Call Records: {차수·역할·단계와 호출별 시작·완료 시각, exit, 노출되면 토큰 수, 지시문·반환 원문 SHA256. 원문은 작업 파일(OS 임시·세션 scratch)에 둔다.}
-- 후속 차수: {재리뷰가 있으면 [Review Round N](review.md#review-round-history)에 대상(snapshot 파일 링크·SHA256)·요청 시각·보류·검토 범위·변경 이유, 직전 snapshot 대비 바뀐 경로와 차수 diff(경로와 양쪽 해시)의 대조 결과, mode 목록과, 결과로 병합 verdict·Findings 표·해소된 이전 finding ID를 적는다. 다음 요청 전에는 그 절에 `수렴 점검: 신호 … · 차수 <N>/4 · 다음 …` 줄을 두고, 멈추면 사용자 선택·계속의 승인 차수·응답 출처를 적는다([Re-review](review.md#re-review)).}
+- Findings: {`| ID | Severity | 기원 | 계약 | 차단 | 근거·위치 | 권고 |` 표. 최초 차수에 나온 finding의 원문을 적는 원장이다. 기원·계약·차단 값은 [Finding Columns](review.md#finding-columns)만 쓰고, 단계 verdict는 차단 `예` finding이 있을 때만 Needs Changes다. 없으면 없음}
+- Stage 2 Classification: {1단계 finding ID별 유지 / 기록된 조정으로 해소 / 계약 오독}
+- Call Records: {호출마다 한 줄: `차수 <N> · <역할> · <단계> · 시작 <시각> · 완료 <시각> · exit <값> · 토큰 <수|미노출> · 지시문 <SHA256> · 반환 <SHA256>`. exit는 CLI의 종료 코드나 호스트 하위 에이전트의 `완료`·`실패`·`중단`이고, 보내지 못한 요청은 `미전송`이다. 확인할 수 없는 값은 `미확인(<이유>)`이다. 원문은 작업 파일(OS 임시·세션 scratch)에 둔다.}
+- 후속 차수: {재리뷰가 있으면 [Review Round N](review.md#review-round-history)에 대상(snapshot 파일 링크·SHA256)·요청 시각·보류·검토 범위·변경 이유, 직전 snapshot 대비 바뀐 경로와 차수 diff(경로와 양쪽 해시)의 대조 결과, mode 목록과, 결과로 병합 verdict, 그 차수에 새로 나온 finding의 표, 남은 이전 차수 finding의 ID별 현재 severity·차단 값과 남은 조건, 해소된 이전 finding ID를 적는다. 이전 차수 finding의 원문은 다시 적지 않는다. 다음 요청 전에는 그 절에 `수렴 점검: 신호 … · 차수 <N>/4 · 다음 …` 줄을 두고, 멈추면 사용자 선택·계속의 승인 차수·응답 출처를 적는다([Re-review](review.md#re-review)).}
 
 {리뷰어가 둘이면 최초 요청·최초 대상은 Task당 한 번 적고 Review Round N도 차수당 하나로 둔다. 각 리뷰어의 식별자·시도·개별 호출·검토 범위·한계·finding·판정은 역할별로 기록하고 병합 결과(ID 접두·중복·severity·세 칸·verdict)를 남긴다.}
 
-{review-action 보고에만 아래 항목을 작성한다. 다른 단계에서는 제거한다.}
+{조건부 Actions 블록: review-action 보고에만 아래 항목을 작성한다.}
 
-- Actions: {`| ID | 기원 | 계약 | 차단 | Action | 처리 |` 표. Action은 [Triage](review.md#triage) 값이다. 처리에는 실제 결과(변경 위치·command/result)를 적고, 후속 Task로 분리했으면 등록한 Task 링크를, 남는 위험으로 받아들였으면 승인 출처(사용자 응답 위치·시각)를 적는다. 차단 `예` finding은 분리·위험 수용으로 처리하지 않는다}
+- Actions: {`| ID | Action | 이유 | 처리 |` 표. finding 원문과 기원·계약·차단 세 칸은 review.md 차수 표에만 두고 여기서는 ID로 가리킨다. Action은 [Triage](review.md#triage) 값이며 그 차수 표의 세 칸을 따른다. 처리에는 실제 결과(변경 위치·command/result)를 적고, 후속 Task로 분리했으면 등록한 Task 링크를, 남는 위험으로 받아들였으면 승인 출처(사용자 응답 위치·시각)를 적는다. 차단 `예` finding은 분리·위험 수용으로 처리하지 않는다}
 
-{commit 보고에만 아래 항목을 작성한다. 다른 단계에서는 제거한다.}
+{조건부 Working File Cleanup 블록: commit 보고에만 아래 항목을 작성한다.}
 
 - Working File Cleanup: {[작업 파일 정리](commit-check.md#working-file-cleanup) 결과: 옮기기 전에 적은 원래 경로·새 경로(식별자), 지운 것(분류별 경로·개수·용량), 남긴 경로와 이유, 끊긴 링크(링크가 있던 기록 md·가리키던 경로), 소유 폴더의 배타적 신규 생성 여부. 비밀 가능 값 제외}
 
-{조사 목적 Task에서 검사 결과와 목표 달성이 다를 수 있으면 아래 항목을 작성한다. 해당하지 않으면 제거한다.}
+{조건부 조사 판정 블록: 조사 목적 Task에서 검사 결과와 목표 달성이 다를 수 있으면 아래 항목을 작성한다.}
 
 - Observed Result: {실제 command/cwd/exit와 관측 실패/통과/미실행, 분류·근거}
 - Objective Assessment: {사전 AC별 충족/미충족, 조사 목적 판정·한계·후속 권고, workflow Status와 대응}
@@ -405,7 +426,7 @@ current에는 위 절만 두고 150줄 이하로 유지한다.
 
 ## Environment Evidence
 
-{검증 결과에 관련된 항목만 작성한다. 적용되지 않으면 이유를 적고 빈 필드 나열은 제거한다.}
+{조건부. 검증 결과에 관련된 항목만 작성하고 빈 필드 나열은 제거한다. 결과가 환경에 따라 달라질 수 있는데 확인하지 못한 항목은 미확인과 이유를 적는다.}
 
 - Tool Versions: {관련 도구·runtime, 읽기 명령, 실제 버전 또는 미확인 이유}
 - Relevant Files: {관련 설정 path → 위 Source Snapshot 참조 또는 SHA256/missing/deleted; 중복 hash 관리 금지}
@@ -415,11 +436,58 @@ current에는 위 절만 두고 150줄 이하로 유지한다.
 
 ## Blockers and Risks
 
-{없음 또는 근거·영향·검증 한계}
+{조건부. 차단이나 남는 위험의 근거·영향·검증 한계. 둘 다 없으면 이 절을 뺀다}
 
 ## Next Action
 
-{완료 또는 구체적 재개 단계}
+{필수. 완료 또는 구체적 재개 단계}
 ```
 
 `.memory` 기본 로컬 관리에서 성공 commit hash는 커밋 후 Task·의도 파일·report에 기록할 수 있다. 공유 예외로 커밋에 포함되는 audit 문서에는 자기 커밋 hash를 미리 넣거나 이를 위해 계속 amend하지 않는다.
+
+## History Record
+
+[History](conventions.md#history)의 기록 양식이다. [도우미](append-history.mjs)에 넘기는 본문 파일은 첫 줄 `title: <번호 없는 제목>` 다음에 아래 필드 줄을 둔다. `## [기록 N]` 제목 줄은 도우미가 만들고, `- Checked At:`이 없으면 지금 시각을 넣는다. 값이 여러 줄이면 필드 줄 아래에 두 칸 이상 들여 쓴다. 원문을 그대로 옮겨 두는 기록(current 압축의 원문 보존 등)은 필드 줄 아래에 두 칸 들여 쓴 코드 펜스를 두고 원문의 줄마다 앞에 두 칸을 붙인다. 원문에 펜스가 있으면 더 긴 펜스를 쓴다.
+
+Task 이벤트(`task-<event>-<plan-id>-<task-id>`):
+
+```markdown
+## [기록 N] task-done-2026-11-03-agent-skills-borrowing-P01-T22
+
+- Checked At: {초·offset 시각}
+- Task: {일일 문서 기준 Task 상대 링크}
+- Result: {일어난 일. 완료는 커밋 SHA나 커밋 없는 완료의 사유, 차단은 막힌 단계와 원인}
+- Evidence: {근거 위치: task.md의 절, 단계 보고, commit 보고}
+- Blocker / Next Action: {차단 원인과 재개 조건, 또는 다음 행동. 차단 기록에는 반드시}
+- Status: {완료 / 차단}
+```
+
+Task 밖 활동(`activity-<kind>-<대상 ID>`, 제품 변경과 정리 밖):
+
+```markdown
+## [기록 N] activity-decision-2026-12-08-history-unit
+
+- Checked At: {초·offset 시각}
+- Target: {대상 링크·이름: 결정 문서, push한 브랜치와 커밋, 설치 위치와 원본 커밋, current, 옛 state 경로와 Task}
+- Result: {한 일과 결과, 실패·미실행 구분}
+- Evidence: {근거 위치가 있으면}
+- Blocker / Next Action: {남은 조건이나 다음 행동이 있으면}
+- Status: {완료 / 차단}
+```
+
+제품 변경(`activity-change-<짧은 이름>`):
+
+```markdown
+## [기록 N] activity-change-{짧은 이름}
+
+- Checked At: {초·offset 시각}
+- What / Why: {무엇을 왜 바꿨는지}
+- Commit: {커밋 SHA. 커밋하지 않았으면 `없음(<이유>)`}
+- Environment: {저장소·브랜치와 반영한 환경}
+- Verification: {실제 확인 명령과 결과. 하지 않았으면 미실행과 이유}
+- Request / Approval: {사용자 요청·승인 출처}
+- Related: {관련 Plan·Task 링크 또는 없음}
+- Status: {완료 / 차단}
+```
+
+정리 기록(`activity-tidy-memory`)은 [prj-memory-tidy](../../../../SKILL.md)의 순서와 항목을 따른다.

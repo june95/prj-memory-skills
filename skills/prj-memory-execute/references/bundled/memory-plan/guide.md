@@ -71,4 +71,4 @@ review 적용·생략과 보안 전담 리뷰 추가는 [Review Applicability](.
 
 ## Report
 
-[Reporting](../../conventions.md#reporting)과 [History](../../conventions.md#history)를 따른다. Plan/Phase/Task·적용 파일·분할/의존 이유·회귀 경계·활성 위치를 설명하고 다음은 [prj-memory-execute](../../../SKILL.md)로 안내한다. 실제 구현·테스트·커밋은 계획 성공으로 대신하지 않는다.
+[Reporting](../../conventions.md#reporting)을 따르고, 만든 Task마다 [History](../../conventions.md#history)의 등록 기록(`task-registered-<plan-id>-<task-id>`)을 그 절의 도우미로 남긴다. 기존 Task의 Blueprint Revision을 올렸으면 `task-revision` 기록이다. Plan/Phase/Task·적용 파일·분할/의존 이유·회귀 경계·활성 위치를 설명하고 다음은 [prj-memory-execute](../../../SKILL.md)로 안내한다. 실제 구현·테스트·커밋은 계획 성공으로 대신하지 않는다.

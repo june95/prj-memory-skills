@@ -62,7 +62,7 @@
 
 ### Finding Columns
 
-finding마다 아래 세 칸을 정해진 값으로만 적는다. 위임·자체 리뷰의 반환, review.md의 finding 표와 병합, review-action 분류, 단독 [prj-memory-review](../../memory-review/guide.md) 반환이 같은 값을 쓴다. 기존 필드(ID·severity·근거·위치·권고)는 그대로 둔다.
+finding마다 아래 세 칸을 정해진 값으로만 적는다. 위임·자체 리뷰의 반환, review.md의 finding 표와 병합, review-action 분류(review.md 차수 표의 값을 ID로 따른다), 단독 [prj-memory-review](../../memory-review/guide.md) 반환이 같은 값을 쓴다. 기존 필드(ID·severity·근거·위치·권고)는 그대로 둔다.
 
 | 칸 | 값 | 판정 |
 | :--- | :--- | :--- |
@@ -131,24 +131,25 @@ finding마다 아래 세 칸을 정해진 값으로만 적는다. 위임·자체
 - 검토는 [Compliance](#compliance)/[Severity](#severity)를 따라 승인 scope와 AC에 한정한다. 결과를 채팅/도구 반환으로만 제공하며 `review.md`, current, task.md, `work/`, history를 직접 작성하지 않는다.
 - 반환 항목: verdict, 유일한 finding ID·severity·path/실제 근거·AC 영향·권고와 [기원·계약·차단](#finding-columns) 세 칸, 2단계의 finding 분류, 검토 파일별 SHA256 snapshot, 실제 검토 범위·제한 수준·미검토/부분 결과. Needs Changes는 차단 `예` finding이 있을 때만 쓴다. finding이 없으면 없음이라고 명시한다.
 
-실행 담당은 반환 범위·Revision·snapshot·근거와 현재 대상을 대조한다. verdict와 차단 칸이 맞지 않는 반환(차단 finding 없는 Needs Changes, 차단 finding이 있는 Pass·Pass with Issues)은 원 반환을 보존하고 그 리뷰어에게 다시 확인한다. 검토하지 않은 경로/AC를 통과로 확대하지 않으며 보고의 [조건부 review 필드](templates.md#stage-report)를 채우고 실제 결과에 맞게 workflow/history를 기록한다. 반환 이후 변경된 대상은 [Re-review](#re-review)와 기존 evidence 규칙을 적용한다.
+실행 담당은 반환 범위·Revision·snapshot·근거와 현재 대상을 대조한다. verdict와 차단 칸이 맞지 않는 반환(차단 finding 없는 Needs Changes, 차단 finding이 있는 Pass·Pass with Issues)은 원 반환을 보존하고 그 리뷰어에게 다시 확인한다. 검토하지 않은 경로/AC를 통과로 확대하지 않으며 보고의 [조건부 review 필드](templates.md#stage-report)를 채우고 실제 결과에 맞게 workflow를 기록한다. 리뷰 결과로 Task가 blocked가 되면 [History](conventions.md#history)의 차단 기록을 남긴다. 반환 이후 변경된 대상은 [Re-review](#re-review)와 기존 evidence 규칙을 적용한다.
 
-리뷰 위임의 지시문·diff·반환 원문 파일은 [작업 파일](conventions.md#working-files)이다. 코드와 출력 원문이 담길 수 있으므로 OS 임시 폴더의 Task 소유 폴더(또는 호스트가 준 세션 scratch)에 두고 `.memory`에 두지 않는다. review 보고에는 호출별 시각·exit, 노출되면 토큰 수, 지시문·반환 원문의 SHA256, 판정과 finding 요약만 남긴다([Stage Report](templates.md#stage-report)의 Call Records).
+리뷰 위임의 지시문·diff·반환 원문 파일은 [작업 파일](conventions.md#working-files)이다. 코드와 출력 원문이 담길 수 있으므로 OS 임시 폴더의 Task 소유 폴더(또는 호스트가 준 세션 scratch)에 두고 `.memory`에 두지 않는다. review 보고에는 호출마다 한 줄의 Call Records(차수·역할·단계, 시작·완료 시각, exit, 노출되면 토큰 수, 지시문·반환 원문의 SHA256)와 판정, finding 표만 남긴다([Stage Report](templates.md#stage-report)).
 
 ### Review Round History
 
 - Review Inputs의 최초 요청 줄 바로 뒤에 `최초 대상: Revision <번호> · snapshot: <snapshot 파일 링크> · sha256: <snapshot 파일의 64자 hex>`를 둔다. 이 대상에 해당하는 Workflow 최초 판정과 Review Inputs 최초 요청·보류 목록을 함께 보존한다.
 - snapshot 파일: 차수마다 리뷰어에게 넘긴 대상 경로(Task 후보)의 SHA256을 Task `evidence/`에 sha256sum 형식으로 남긴다. 재리뷰 차수의 파일도 그 차수에 바뀐 경로만이 아니라 그 시점 Task 후보 전체를 담는다. 재리뷰를 요청하기 전에 직전 차수 snapshot 파일과 새 snapshot 파일을 비교해 바뀐·새·삭제 경로를 구하고, 그 경로가 모두 그 차수 diff에 들어 있는지 확인한다. diff 양쪽의 파일 내용도 직전·새 snapshot의 같은 경로 해시와 같아야 한다(예: diff를 만든 두 트리에서 그 경로의 `sha256sum -c`). 결과를 그 차수 절에 남긴다. 선언한 생성물 경로는 diff 대신 그 내용에 대한 생성 검사 근거(예: `--check-published` exit 0)를 남긴다. diff에 없는 경로가 있거나 해시가 다르면 diff를 다시 만든 뒤 요청한다. 차수마다 요청의 대상 설명에 mode 목록을 적고 그 차수 기록(최초 차수는 Review Inputs, 재리뷰는 그 차수 절)에도 남긴다. 목록은 기준 커밋(보통 HEAD. 커밋 뒤 차이를 해소하는 차수는 그 커밋의 부모) 대비 mode가 바뀌는 Task 후보 경로(`mode change`. 100644로 바뀌는 경로 포함)와 100644가 아닌 새 경로(`create mode`)를 새 mode와 함께 담고, 없으면 `없음`이다. diff가 mode를 담아도 적는다. 마지막 차수의 이 목록이 [리뷰 snapshot 대조](commit-check.md#리뷰-snapshot-대조)의 mode 확인 기준이다. 줄은 `<64자 hex>  <저장소 상대 경로>`(공백 두 칸. hex는 대소문자를 가리지 않고, sha256sum 바이너리 표시 ` *`도 된다)이고, 검토한 삭제는 `deleted  <저장소 상대 경로>`다. 경로는 `/`로 구분하며 `.memory` 경로와 리뷰 대상이 아닌 파일은 적지 않는다. 해시는 리뷰어에게 넘긴 작업 트리 파일 바이트로 계산한다. 마지막 차수의 이 파일이 commit-check [리뷰 snapshot 대조](commit-check.md#리뷰-snapshot-대조)의 기준이다. 요청한 뒤에는 이 파일을 고치거나 다시 만들지 않으며, 그 파일의 SHA256을 차수의 대상 줄에 적는다. 이 규칙 전에 시작한 리뷰의 기록은 SHA256이나 파일별 지문 표 위치를 그대로 읽고, 그 커밋 전 대조는 [리뷰 snapshot 대조](commit-check.md#리뷰-snapshot-대조)의 전환 규칙을 따른다.
-- 재리뷰는 같은 review.md에 `### Review Round N`을 추가한다. N은 2부터 시작하는 Task 내부 차수 번호다. 각 절에 `대상: Revision <번호> · snapshot: <snapshot 파일 링크> · sha256: <snapshot 파일의 64자 hex>`, `요청 시각: <초·offset 또는 미확인(이유)> · 보류: <목록 또는 없음>`, 검토 범위와 결과를 적는다. 결과에는 병합한 단계 verdict, 세 칸을 포함한 finding 표, 이번 차수에 해소된 이전 finding ID를 적는다. 최초 차수의 같은 항목은 review.md 본문에 둔다. 전담 판정이나 범위를 바꾼 경우 해당 절에 변경 내용과 이유를 적는다.
+- 재리뷰는 같은 review.md에 `### Review Round N`을 추가한다. N은 2부터 시작하는 Task 내부 차수 번호다. 각 절에 `대상: Revision <번호> · snapshot: <snapshot 파일 링크> · sha256: <snapshot 파일의 64자 hex>`, `요청 시각: <초·offset 또는 미확인(이유)> · 보류: <목록 또는 없음>`, 검토 범위와 결과를 적는다. 결과에는 병합한 단계 verdict, 그 차수에 새로 나온 finding의 표(세 칸 포함), 남은 이전 차수 finding의 ID별 현재 severity·차단 값과 남은 조건, 이번 차수에 해소된 이전 finding ID를 적는다. 최초 차수의 같은 항목은 review.md 본문에 둔다. 전담 판정이나 범위를 바꾼 경우 해당 절에 변경 내용과 이유를 적는다.
+- finding 원장: finding 원문(ID·severity·세 칸·근거·위치·권고)은 그 finding이 처음 나온 차수의 표에만 둔다(최초 차수는 review.md 본문의 Findings, 재리뷰는 그 Review Round N 절). 다음 차수, review-action.md, test.md, Completion Check는 ID로 가리키고 원문을 옮겨 적지 않는다. 다시 나온 finding의 세 칸·severity가 바뀌면 그 차수 절에 ID와 바뀐 값·근거만 적는다.
 - 2차부터 각 차수의 결과를 병합한 직후, 다음 재리뷰 요청을 보내기 전에 그 차수 절에 아래 수렴 점검 줄을 둔다. 키는 고정이고 값 안에는 ` · `를 쓰지 않는다. 그 차수로 리뷰가 끝나 다음 요청이 없으면 이 줄을 두지 않는다. 그 뒤 대상이 바뀌어 재리뷰가 필요해지면 요청 전에 마지막 차수 절에 둔다.
 
   `수렴 점검: 신호 <없음|번호 목록(예: 1,4)> · 차수 <N>/4 · 다음 <재리뷰 요청|멈춤(사용자 질문)|멈춤(blocker)>`
 
-  - 신호는 아래 다섯 가지다. 1·3·4는 차수 기록(verdict·finding 표·해소 ID)만으로 판정하고, 2·5는 실행 담당이 finding의 원인과 권고를 대조해 판정한다. 2·3·5가 걸리면 근거 finding ID를 같은 절에 적는다.
+  - 신호는 아래 다섯 가지다. 1·3·4는 차수 기록(verdict·finding 표·남은 이전 finding의 현재 severity·해소 ID)만으로 판정하고, 2·5는 실행 담당이 finding의 원인과 권고를 대조해 판정한다. 2·3·5가 걸리면 근거 finding ID를 같은 절에 적는다.
     1. 이번 차수와 직전 차수의 단계 verdict가 모두 Needs Changes다.
     2. 같은 원인이 재발했다. 이미 고친 finding과 원인이 같은 새 변형이 나왔거나, 해소한 finding이 다시 열렸다.
     3. 직전 수정이 만든 새 finding(기원 `직전 수정`)이 있고, 그 수가 이번 차수에 해소된 finding 수 이상이다.
-    4. Critical·High finding 없이 Needs Changes다.
+    4. 그 차수의 새 finding과 남은 이전 finding 가운데 Critical·High가 없는데 Needs Changes다.
     5. 이전 차수 finding대로 고친 것을 되돌리라는 finding이 있다.
   - N은 방금 병합한 차수 번호이고 4는 차수 상한이다. 신호가 없어도 4차 뒤에 재리뷰가 더 필요하면 5차 요청 전에 멈춘다.
   - `다음`은 신호가 없고 N이 4보다 작으면 `재리뷰 요청`이다. 신호가 하나라도 있거나 상한에 걸리면 멈추며, 응답할 사용자가 있으면 `멈춤(사용자 질문)`, 없으면 `멈춤(blocker)`이다. 사용자가 계속으로 승인한 차수가 아직 남아 있으면 신호·상한과 관계없이 `재리뷰 요청`이다. 멈춘 뒤의 질문·선택지·기록은 [Re-review](#re-review)를 따른다.
@@ -189,7 +190,7 @@ finding은 유일한 ID·severity·계약 항목·실제 근거·영향·권고�
 | No action | 해결/중복/근거 부족/의도적 범위 밖, Pass with Issues 차수의 차단 아닌 finding(남는 경계), 이유 기록 |
 | Clarify contract | 2단계에서 계약 오독으로 분류된 오탐. 구현은 그대로 두고 Task 계약 문구 보강을 권고하며, 의미가 바뀌면 Revision과 승인 절차를 따름 |
 
-review-action.md에는 finding마다 세 칸·Action·이유와 처리(실제 결과·command/result, 후속 Task로 분리했으면 등록한 Task 링크, 남는 위험으로 받아들였으면 승인 출처, 미해결/재검토 필요)를 [Stage Report](templates.md#stage-report) 형식으로 남긴다. 원 review를 보존하며 후속 Task 생성 여부는 [Change Boundaries](conventions.md#change-boundaries)를 적용한다. 미해결 완료 차단(차단 `예` finding)을 후속 등록이나 위험 수용으로 통과시키지 않는다. 결과는 Resolved / Partially Resolved / Tasks Created / Blocked로 기록할 수 있다.
+review-action.md에는 finding ID마다 Action·이유와 처리(실제 결과·command/result, 후속 Task로 분리했으면 등록한 Task 링크, 남는 위험으로 받아들였으면 승인 출처, 미해결/재검토 필요)를 [Stage Report](templates.md#stage-report) 형식으로 남긴다. finding 원문과 세 칸은 review.md 차수 표([finding 원장](#review-round-history))에만 두고 ID로 가리키며, Action은 그 세 칸을 따른다. 원 review를 보존하며 후속 Task 생성 여부는 [Change Boundaries](conventions.md#change-boundaries)를 적용한다. 미해결 완료 차단(차단 `예` finding)을 후속 등록이나 위험 수용으로 통과시키지 않는다. 결과는 Resolved / Partially Resolved / Tasks Created / Blocked로 기록할 수 있다.
 
 Fix now로 고칠 범위는 차수마다 아래처럼 정한다.
 

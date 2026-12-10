@@ -13,7 +13,7 @@ Project Memory의 인터뷰, 등록, 계획, 실행이 공유하는 계약이다
 | 등록·분할·확정 선택 | [Registration and Planning](#registration-and-planning), [Change Boundaries](#change-boundaries) | 계획/등록 구현 금지, 미결정만 질문, 충돌 선택은 한 번 지적 |
 | 단계 선택·단독 실행 경계 | [Workflow](#workflow), [Stage Isolation](#stage-isolation) | 요청한 단계만 수행, 자동 완료/전진 금지 |
 | 증거·완료·조사 결과·환경 영향 | [Evidence and Completion](#evidence-and-completion), [Investigation Outcomes](#investigation-outcomes), [Failed Criteria Closure](#failed-criteria-closure), [Environment Evidence](#environment-evidence) | 실패/stale 보존, 실행하지 못한 검사는 통과 아님, 검사 추가·변경은 위반·정상 대조, 검사 결과와 목적 판정 구분, 실패한 AC는 승인된 Revision과 재판정으로만 마무리 |
-| 보고 의미·일일 이력 | [Reporting](#reporting), [History](#history) | 실제 수행·근거·한계만 보고 |
+| 보고 의미·일일 이력 | [Reporting](#reporting), [History](#history) | 실제 수행·근거·한계만 보고, history에는 Task 이벤트와 Task 밖 활동만 도우미로 덧붙임 |
 | 문서 형식 | [templates.md](templates.md#stage-report) | 적용 필드만 실제 자료로 채움 |
 | 리뷰 적용·고위험 판정·위임·자체 리뷰·finding 처리 | [Review Applicability](review.md#review-applicability), [Review Delegation](review.md#review-delegation) | 기준으로 적용·고위험 판정, 고위험은 보안 리뷰어 병렬, 적용 review만 기본 위임, 불가 알림·자체 리뷰, finding 보존 |
 | 독립 리뷰와 workflow 결과 경계 | [Review Roles](review.md#review-roles), [Review Result](review.md#review-result) | reviewer는 무쓰기 반환, 실행 담당만 기존 단계에 기록 |
@@ -101,11 +101,11 @@ Project Memory의 인터뷰, 등록, 계획, 실행이 공유하는 계약이다
   - 하나라도 어긋나면 소유로 보지 않는다.
 - Task 없는 활동: 인터뷰, 등록 전 조사, wiki 수집, 점검처럼 Task가 없는 활동은 Task ID를 만들지 않는다.
   - 접두어는 `prj-memory-{activity}-`이고, activity는 스킬 이름과 날짜다(예: `grill-me-20261104`).
-  - 표시 파일에는 plan·phase·task 대신 activity를 적고, 경로와 nonce는 그 활동의 history 기록이나 채팅 보고에 남긴다.
+  - 표시 파일에는 plan·phase·task 대신 activity를 적고, 경로와 nonce는 그 활동에 맞는 [History](#history) 기록이 있으면 그 기록에, 없으면 채팅 보고에 남긴다.
   - 활동이 끝나기 전에 스스로 지운다. [작업 파일 정리](commit-check.md#working-file-cleanup)의 다음 두 부분을 따른다.
     - 항목을 지우는 방식(링크 미추적, 강제 옵션 금지)
     - 지우지 않고 보고만 하는 경우(강제 옵션 없이 지워지지 않는 항목, 실행 환경의 거절 뒤 재시도 금지 등)
-  - 남긴 경로와 이유는 그 활동의 history 기록이나 채팅 보고에 적는다.
+  - 남긴 경로와 이유도 같은 곳(맞는 History 기록, 없으면 채팅 보고)에 적는다.
   - 이 절은 쓰기 권한을 새로 주지 않는다. 읽기 전용 스킬의 무쓰기 경계는 그대로다.
 - `.memory` 루트에는 [Paths](#paths) 표의 항목만 둔다: `current.md`, `project.md`, `decisions/`, `plans/`, `phases/`, `history/`, `wiki/`, `captures/`. 남아 있는 옛 `state/`는 [Paths](#paths) 아래 설명을 따른다.
 - Task 폴더에는 기록 md, `evidence/`, `captures/`, `work/`만 둔다.
@@ -330,7 +330,7 @@ workflow 표는 `Stage | Applicability | Reason / Trigger | Status | Evidence` �
 ## Evidence and Completion
 
 - 검증의 기록·재사용에는 아래 Environment Evidence를 조건부로 적용한다. Revision·내용 snapshot과 함께 결과에 실제 영향을 주는 환경의 동일성 또는 변경 영향을 확인한다.
-- 실행한 보고에는 Task, Stage, Blueprint Revision, Covered Files, Source Snapshot, Checked At, Result, Blockers, Next Action을 포함한다.
+- 실행한 보고의 필수 항목은 Task, Stage, Blueprint Revision, Checked At, Result, 실제 command·cwd·결과, Next Action이다. 검증·판정·변경한 파일의 Covered Files·Source Snapshot과 Blockers는 [Stage Report](templates.md#stage-report)의 조건부 블록이다. 해당하면 반드시 쓰고(같은 파일 지문은 한 곳에 두고 링크한다), 해당하지 않으면 뺀다.
 - 현재 파일의 SHA256은 `Get-FileHash` 등의 읽기 전용 도구로 확인한다. 새 파일도 포함하고 삭제된 경로는 deleted로 기록한다. 원문·비밀 값 대신 필요한 hash만 기록한다.
 - 증거 파일의 위치와 양은 [Working Files](#working-files)를 따른다. 원본 출력은 작업 파일이고, 보고에는 요약·SHA256·판단에 필요한 줄을 남긴다.
 - HEAD 식별자는 커밋 의도의 Base HEAD와 별도로 기록한다. source snapshot은 covered 파일 내용이므로 커밋으로 HEAD가 달라졌다는 이유만으로 동일 내용의 검증을 무효화하지 않는다.
@@ -349,7 +349,7 @@ workflow 표는 `Stage | Applicability | Reason / Trigger | Status | Evidence` �
 
 독립 [prj-memory-review](../../memory-review/guide.md)의 직접 호출/worker는 결과만 반환하며 아래 실행 보고·History 의무를 적용하지 않는다. 기존 workflow review를 호출한 실행 담당은 반환 범위·버전을 확인해 해당 단계 보고·상태를 기록한다. 독립 리뷰를 Task 실행이나 자동 위임 요청으로 해석하지 않는다.
 
-실제로 수행한 단계만 보고하고 [Stage Report](templates.md#stage-report) 형식을 사용한다. 완료/차단 결과는 아래 History에 기록하며, 실행하지 않은 단계의 빈 보고서를 만들지 않는다. 채팅에는 무엇·왜, 실제 검증과 한계, commit/정책 결과·다음 위치/행동, 범위 밖 발견의 영향·권고를 간결히 설명한다. 필요한 짧은 코드/계약 인용은 근거를 돕는 범위로 쓰고 처음 쓰는 패턴/API는 한 줄로 설명한다. 발견이 없으면 특이사항 없음이라고 적는다. 설명만 하는 호출은 보고·이력 작성 의무를 적용하지 않는다.
+실제로 수행한 단계만 보고하고 [Stage Report](templates.md#stage-report) 형식을 사용한다. 단계 결과는 단계 보고와 Workflow 표에만 두고 history에 다시 쓰지 않는다. history에는 [History](#history)의 Task 이벤트와 Task 밖 활동만 남긴다. 실행하지 않은 단계의 빈 보고서를 만들지 않는다. 채팅에는 무엇·왜, 실제 검증과 한계, commit/정책 결과·다음 위치/행동, 범위 밖 발견의 영향·권고를 간결히 설명한다. 필요한 짧은 코드/계약 인용은 근거를 돕는 범위로 쓰고 처음 쓰는 패턴/API는 한 줄로 설명한다. 발견이 없으면 특이사항 없음이라고 적는다. 설명만 하는 호출은 보고·이력 작성 의무를 적용하지 않는다.
 
 간결한 기록은 의미를 보존하며 중복을 줄인 기록이다. 새 작성과 명시적으로 수정하는 범위에 아래 기준을 적용하고, 과거 완료 Task·결정·보고·history를 일괄 재작성하지 않는다.
 
@@ -487,21 +487,40 @@ AC가 `fail`로 남은 Task를 그 상태로 마무리하는 길은 하나다. �
 
 ## History
 
-완료·차단된 실제 단계마다 `.memory/history/YYYY-MM-DD.md`에 간결히 append한다. 같은 결과를 summary로 중복 기록하지 않으며 생략 단계는 workflow 표로 충분하다.
+`.memory/history/YYYY-MM-DD.md`는 일지다. Task 이벤트와 Task 밖 활동만 남긴다. 단계 결과(review·test 통과 등)는 단계 보고와 Workflow 표가 정본이므로 history에 다시 쓰지 않는다. 단계가 막혀 Task가 blocked가 되면 Task 차단으로 남긴다. Task 시작과 중단 뒤 재개는 Task Progress로 충분하므로 남기지 않는다.
 
-```markdown
-## [기록 N] {stage}-{plan-id}-{task-id}
+| 기록 | 제목 | 남기는 때 |
+| :--- | :--- | :--- |
+| 등록 | `task-registered-<plan-id>-<task-id>` | 새 task.md의 [Task 기록 검사](commit-check.md#task-기록-검사) registration이 exit 0인 뒤. 여러 Task를 한 번에 만들면 Task마다 남긴다 |
+| Revision 승인 | `task-revision-<plan-id>-<task-id>` | 승인받은 계약 변경으로 Blueprint Revision을 올린 뒤. [실패한 AC 조정](#failed-criteria-closure)도 해당한다 |
+| 차단 | `task-blocked-<plan-id>-<task-id>` | Task Status를 blocked로 쓴 뒤 |
+| 차단 해제 | `task-unblocked-<plan-id>-<task-id>` | blocked였던 Task의 Status를 되돌린 뒤 |
+| 완료 | `task-done-<plan-id>-<task-id>` | Task를 done으로 쓰고 [completion 재검사](commit-check.md#task-기록-검사)를 마친 뒤, Phase·Plan·current보다 먼저. 커밋한 Task는 확인한 커밋 SHA를, 커밋 없이 완료한 Task는 그 사유를 Result에 적는다 |
+| 결정 | `activity-decision-<decision-id>` | 결정 문서를 저장하거나 기존 결정에 항목을 더한 뒤 |
+| push | `activity-push-<브랜치>` | 사용자 요청으로 push한 뒤 |
+| 설치 | `activity-install-<패키지 이름>` | 설치본을 갱신한 뒤 |
+| 정리 | `activity-tidy-memory` | [prj-memory-tidy](../../memory-tidy/guide.md) 정리를 실행할 때. 그 스킬의 기록 순서를 따른다 |
+| 압축 | `activity-compaction-current` | [current 압축](resume.md#current-compaction)의 원문 보존·압축·확인 기록 |
+| 이관 | `activity-migration-<plan-id>` | [옛 Plan state](resume.md#legacy-plan-state)의 이관과 해결 확인. Plan ID는 그 state의 Plan이다 |
+| 제품 변경 | `activity-change-<짧은 이름>` | 에이전트가 Task 없이 제품 변경·커밋·배포·운영 작업을 한 뒤. 사용자가 직접 한 커밋은 남기지 않는다 |
 
-- Checked At: {ISO 8601}
-- Task: {해당 일일 문서 기준 상대 링크}
-- Result: {실제 수행 내용과 결과}
-- Evidence: {실제 보고 또는 Task 내 기록}
-- Blocker / Next Action: {없음 또는 구체적 행동}
-- Status: 완료 또는 차단
-```
+- `<plan-id>`·`<task-id>`는 Plan ID와 metadata Task ID(`P01-T01`)다. 짧은 이름은 영문 소문자·숫자·하이픈이다. 제목 문자열만으로 대상을 식별하지 않으며 본문의 실제 링크·ID가 식별 근거다. Task가 없는 활동에 Task ID를 만들지 않는다.
+- 필드는 [History Record](templates.md#history-record) 양식을 따른다. Task 이벤트는 Task·Result·Evidence·Status, 활동은 Target·Result·Status가 필수이고, Task 차단 기록에는 Blocker / Next Action도 필수다. 활동 기록은 남은 조건이나 다음 행동이 있을 때 그 필드를 둔다. 제품 변경은 무엇·왜, 커밋 SHA, 환경, 검증 결과, 요청·승인 근거, 관련 Plan·Task 링크를 남긴다.
+- Status는 `완료` 또는 `차단`이다. Task 차단 기록과, 활동이 끝나지 못하고 멈춘 기록(예: push 거절)이 `차단`이다. 정리 기록만 tidy 스킬의 순서대로 Status 없이 시작하고, 끝날 때 `완료`·`중단`·`실패`를 덧붙인다.
+- 시각은 초까지와 `±hh:mm` offset으로 쓴다(예: `2026-12-10T17:26:53+09:00`). UTC도 `Z` 대신 `+00:00`이다. 초 아래 자릿수는 있어도 된다.
+- 기록은 이 문서 옆에 배포된 [도우미](append-history.mjs)로 덧붙인다. 본문 파일은 [작업 파일](#working-files)이다. 완료 기록처럼 [작업 파일 정리](commit-check.md#working-file-cleanup) 뒤에 남기는 기록의 본문은 호스트가 준 세션 scratch에 두고, 없으면 [Task 없는 활동](#working-files)과 같은 방식으로 OS 임시 폴더에 새 소유 폴더를 만들어 도우미가 끝나면 바로 지운다. 그 경로와 nonce, 지우지 못한 경로는 채팅 보고에 적는다. 아래 두 경로는 예시이고, 실제로 확인한 경로를 개별 인자로 넘긴다.
 
-기록 N은 기존 최대 번호 +1이며 기존 항목을 재작성하지 않는다. 한국어 보고를 기본으로 하되 프로젝트 관례와 사용자 지시를 따른다. 핵심 변경의 무엇·왜, 필요한 짧은 인용, 검증 한계, 범위 밖 발견 사항을 변경 규모에 맞게 설명한다. 발견이 없으면 특이사항 없음이라고 명시한다.
+  ```text
+  node "<이 문서가 있는 디렉터리>/append-history.mjs" "<.memory 절대 경로>" "<본문 파일 절대 경로>"
+  ```
 
-새 이력도 [Reporting](#reporting)의 의미 보존 기준을 따른다. Result에는 해당 활동의 결과를 적고 실패/미실행의 구분과 남은 조건을 유지한다. 상세 근거는 Evidence의 단계 보고에 연결하고(원본 로그는 [Working Files](#working-files)를 따른다) Blocker / Next Action에는 실제 재개 조건과 행동을 남긴다. 활동 완료를 Task done이나 검사 성공으로 바꾸지 않는다.
-
-제목의 `stage-plan-id-task-id`는 신규 실행 이력의 명명 예시이며 제목 문자열만으로 대상을 식별하지 않는다. 본문의 실제 Task 링크·ID·Checked At·Evidence가 식별 근거다. 인터뷰·등록·계획처럼 stage가 아닌 활동은 `activity-{decision-id 또는 plan-id/task-id}`로 명명하고 해당 결정/계획 링크를 남긴다. Task가 없는 인터뷰에 가짜 Task ID를 부여하거나 과거 제목을 새 형식으로 고치지 않는다.
+  - 본문 파일은 UTF-8이다. 첫 줄은 `title: <번호 없는 제목>`이고, 나머지는 `- <키>: <값>` 필드 줄과 그 아래 두 칸 이상 들여 쓴 줄이다.
+  - 도우미는 제목 형식·Status 값·필수 필드와 시각 형식을 확인한다. `history/*.md` 전체에서 가장 큰 기록 번호(줄 맨 앞의 `## [기록 N]`) + 1을 붙여 오늘 파일 끝에 덧붙인다. 오늘 파일이 없으면 `# YYYY-MM-DD`로 시작하는 파일을 만든다. `- Checked At:`이 없으면 지금 시각을 첫 필드로 넣는다. 같은 폴더의 임시 파일에 다 쓴 뒤 이름을 바꾸며, 기존 내용은 바이트 그대로 두고 기존 줄바꿈(CRLF·LF)을 따른다.
+  - 성공하면 exit 0과 `{"record":N,"file":"history/YYYY-MM-DD.md"}`를 출력한다. exit 1과 exit 2는 history의 `.md`를 바꾸지 않는다. 만든 임시 파일과 이번 실행이 만든 `history` 폴더는 지우며, 지우지 못하면 `.`으로 시작하는 `.tmp` 파일이 남을 수 있다(번호 계산에 들지 않는다). 출력은 JSON 하나이고 경로와 본문 원문을 옮기지 않는다. `field-duplicate`의 값만 본문의 키 이름이다.
+  - exit 1(`{"status":"issues","issues":[{code,line?,value?}]}`, `line`은 본문 파일의 줄): `title`(첫 줄이 `title: `가 아니거나 제목이 위 표의 형식이 아님), `body-line`(필드 줄도 들여 쓴 줄도 아닌 줄, 첫 필드 앞의 들여 쓴 줄), `field-duplicate`(같은 키가 두 번, 값: 키), `missing-field`(필수 필드가 없거나 값이 빔, 값: 키), `status`(Status 값이 그 기록에 허용된 값이 아님. Task 차단 기록은 `차단`, 다른 Task 이벤트는 `완료`, 활동은 `완료`·`차단`, 정리 기록은 없음·`완료`·`중단`·`실패`), `checked-at`(시각 형식이 다름), `unsafe-char`(탭 밖의 제어 문자, 줄 끝이 아닌 CR, U+2028·U+2029, 방향 제어 문자), `number-collision`(쓰기 직전에 다른 쓰기가 그 번호 이상의 기록을 더함, 값: 번호), `changed-during-write`(쓰기 직전에 오늘 파일이 바뀌었거나 `history`가 다른 폴더로 바뀜).
+  - exit 2(`{"status":"error","error":{code}}`): `usage`(인자가 둘이 아님), `not-memory-dir`(첫 인자가 이름이 `.memory`인 폴더가 아님), `link-in-path`(`.memory`·`history`·history 안의 `*.md`가 링크·junction이거나, `.memory`·`history`의 실제 경로가 부모의 실제 경로 + 이름과 다름. lstat가 폴더로 돌려주는 Windows 볼륨 GUID junction·마운트 지점도 여기서 걸린다), `not-regular-file`(본문이나 history의 `.md`가 일반 파일이 아니거나 `history`가 폴더가 아님), `too-large`(본문 1 MiB, history 파일 32 MiB 초과, 또는 덧붙인 결과가 32 MiB 초과), `invalid-utf8`(본문이나 history의 `.md`가 UTF-8이 아님. 다른 인코딩으로 쓰인 기록 줄을 세지 못해 번호가 겹치지 않도록 멈춘다), 파일 오류 코드(예: `ENOENT`. history 목록에 있는 `.md`를 찾을 수 없을 때도 쓴다), `write-failed`(오늘 파일이 읽기 전용이거나, 폴더·임시 파일 쓰기나 이름 바꾸기 실패. 만든 임시 파일은 지운다), `internal`(그 밖의 예상하지 못한 오류).
+  - 같은 `.memory`의 쓰기는 실행 담당 한 명이 한다([State Ownership](#state-ownership)). 도우미는 잠금을 두지 않는다. 이름을 바꾸기 직전에 history를 다시 읽어 그사이 다른 쓰기가 있었으면 멈추지만, 재확인과 이름 바꾸기 사이의 짧은 틈까지 막지는 못한다.
+  - exit 1의 형식 위반은 본문을 고쳐 다시 실행하고, `number-collision`·`changed-during-write`는 그대로 다시 실행한다. exit 2는 원인을 보고하고 직접 써서 우회하지 않는다.
+  - 직접 덧붙이는 것은 도우미를 실행할 수 없을 때(node 명령이 없거나 실행이 거절됨)뿐이다. 이때도 같은 형식과 도우미의 조건(링크가 아닌 `history`와 오늘 파일, UTF-8, 기존 bytes를 바꾸지 않고 끝에만 덧붙임, 쓰기 직전에 다시 확인한 전체 최대 번호 + 1)을 지키고, 그 이유를 보고에 적는다.
+- 기존 기록은 고치거나 지우지 않는다. 이 규칙 전의 과거 기록을 새 형식으로 고치거나 빠진 기록을 채우지 않는다. 규칙 적용 뒤 done이 된 Task의 빠진 `task-done` 기록은 [done 뒤 완료 처리 중단](resume.md#done-뒤-완료-처리-중단)으로 남긴다. 옛 제목(`{stage}-…`, `activity-{…}`, `activity-memory-tidy`)의 기록도 그대로 읽는다.
+- 기록은 한국어를 기본으로 하되 프로젝트 관례와 사용자 지시를 따르고, [Reporting](#reporting)의 의미 보존 기준을 따른다. Result에는 결과와 실패/미실행 구분, 남은 조건을 적고 상세 근거는 Evidence에 연결한다(원본 로그는 [Working Files](#working-files)). 활동 완료를 Task done이나 검사 성공으로 바꾸지 않는다.

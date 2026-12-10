@@ -52,4 +52,4 @@ description: Resolve material requirements and design choices one question at a 
 
 ## Learning Notes
 
-[Reporting](../../conventions.md#reporting)으로 핵심 선택·이유·근거·한계·범위 밖 발견을 설명한다. 실제 결정 저장/추가만 [History](../../conventions.md#history)에 기록하고 기존 active 위치를 보존한다.
+[Reporting](../../conventions.md#reporting)으로 핵심 선택·이유·근거·한계·범위 밖 발견을 설명한다. 실제 결정 저장/추가만 [History](../../conventions.md#history)에 `activity-decision-<decision-id>` 기록으로 남기고 기존 active 위치를 보존한다.

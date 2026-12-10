@@ -8,7 +8,7 @@
 
 1. current의 Active Task·Active Stage. current가 손상됐으면 phase.md의 in_progress Task와 그 task.md로 위치를 복원한다([Switch](#switch)).
 2. 대상 task.md의 Status·Workflow·Resume Stage·Blocker·Next Step·Commit Status.
-3. Commit Status가 prepared·failed면 그 Task의 `work/commit-intent.json`([Commit Intent](commit-check.md#commit-intent)). committed인데 Task가 done이 아니면 commit 보고([커밋 확인 뒤 완료 처리 중단](#커밋-확인-뒤-완료-처리-중단)).
+3. Commit Status가 prepared·failed면 그 Task의 `work/commit-intent.json`([Commit Intent](commit-check.md#commit-intent)). committed인데 Task가 done이 아니면 commit 보고([커밋 확인 뒤 완료 처리 중단](#커밋-확인-뒤-완료-처리-중단)). Task가 done인데 완료 기록이나 Phase·Plan·current 갱신이 끝나지 않았으면 [done 뒤 완료 처리 중단](#done-뒤-완료-처리-중단). 커밋한 Task와 커밋 없이 완료한 Task가 모두 해당한다.
 4. 의도가 있으면 Git과 대조한다([Recovery](#recovery)).
 
 진행 중인 옛 Plan에 옛 state가 남아 있으면 [옛 Plan state](#legacy-plan-state)를 먼저 확인한다.
@@ -47,7 +47,7 @@ review에서 재개하면 [차수 기록](review.md#review-round-history)과 Cal
      - 근거가 부족하거나 서로 다르면 blocked로 둔다.
    - 그 Task에 이미 `work/commit-intent.json`이 있으면 덮어쓰지 않는다. 그 파일과 옛 의도의 Base HEAD·후보·메시지가 같으면 이관이 중간에 끊긴 것이므로 task.md Commit Status와 이관 기록만 맞춘다. 다르면 blocked로 둔다.
    - 둘 다 아니면 옛 의도 내용(연결된 의도 파일이 있으면 그 내용)으로 `work/commit-intent.json`을 만들고 task.md Commit Status를 같은 값으로 맞춘다. 그다음 [Recovery](#recovery)를 따른다.
-5. 옮긴 사실과 출처 state 경로를 task.md Progress와 history에 남긴다. 이 기록이 2단계의 재이관 방지 근거다.
+5. 옮긴 사실과 출처 state 경로를 task.md Progress와 history(`activity-migration-<plan-id>`, [History](conventions.md#history))에 남긴다. 4단계의 확인 기록도 같은 제목이다. 이 기록이 2단계의 재이관 방지 근거다.
 6. 근거가 서로 충돌하거나 부족하면 blocked로 두고 새 위치로 덮지 않는다.
 
 done Plan의 옛 state는 재개 대상이 아니다. 정리는 [prj-memory-tidy](../../memory-tidy/guide.md)의 승인으로만 한다.
@@ -99,11 +99,21 @@ review 중단 재개는 실제 반환·미완료 여부와 대상 snapshot을 �
 task.md Commit Status가 committed이고 commit 보고에 확인한 SHA와 대조 결과가 있는데, Task가 아직 done이 아니면 적용한다. 의도 파일은 완료 정리에서 이미 지워졌거나 이름이 바뀌었을 수 있다.
 
 1. commit 보고의 SHA가 실제로 있는지, 그 commit의 Plan/Phase/Task trailer가 대상과 같은지 확인한다([Commit Message Identity](#commit-message-identity)). 성공 대조(changed path·mode/blob·tree)는 commit 보고에 이미 기록되어 있으므로 다시 요구하지 않는다.
-2. 확인되면 구현·검증·커밋을 다시 하지 않는다. [작업 파일 정리](commit-check.md#working-file-cleanup)의 중단 복구(commit 보고의 옮기기 전 기록)로 남은 정리를 마친 뒤 done·Phase 집계·Plan·current 단계만 복구한다.
+2. 확인되면 구현·검증·커밋을 다시 하지 않는다. [작업 파일 정리](commit-check.md#working-file-cleanup)의 중단 복구(commit 보고의 옮기기 전 기록)로 남은 정리를 마친 뒤 done·history 완료 기록·Phase 집계·Plan·current 단계만 복구한다. 같은 Task의 `task-done` 기록이 history에 이미 있으면 다시 쓰지 않는다.
 3. `work/commit-intent.json`이 아직 남아 있고 `status`가 committed면 정리 대상이다. committed가 아니면 commit 보고와 충돌하므로 blocked로 둔다.
 4. SHA가 없거나 trailer가 다르면 blocked로 두고 차이를 기록한다.
 
 단독 commit 실행에서 성공한 경우도 같은 확인을 거쳐 task-mode finalize만 수행한다. 성공 결과를 '지금 diff가 없음'이라는 이유로 skipped로 덮지 않는다.
+
+### done 뒤 완료 처리 중단
+
+Task Status가 done인데 그 뒤의 완료 처리가 끝나지 않았으면 적용한다. 같은 Task의 history 완료 기록(줄 맨 앞의 `## [기록 N] task-done-<plan-id>-<task-id>`)이 없거나, current가 아직 그 Task를 가리키는데 Phase·Plan·current가 그 done을 반영하지 않은 경우다. 커밋한 Task와 커밋 없이 완료한 Task가 모두 해당한다. 활성 Task를 재개할 때와, 사용자가 Task를 지정해 빠진 완료 기록을 요청할 때([prj-memory-tidy](../../memory-tidy/guide.md) 11번의 안내) 쓴다. [History](conventions.md#history) 규칙 적용 전에 done이 된 Task(적용 시점은 tidy 11번과 같다)는 대상이 아니다.
+
+1. done 근거를 확인한다. 커밋한 Task는 [커밋 확인 뒤 완료 처리 중단](#커밋-확인-뒤-완료-처리-중단) 1번처럼 SHA와 trailer를, 커밋 없이 완료한 Task는 Completion Check와 Workflow commit 행의 사유를 본다. 근거가 맞지 않으면 Status·집계·기록을 바꾸지 않고 차이를 보고한다. 구현·검증·커밋은 다시 하지 않는다.
+2. `task-done`을 쓰기 전에 [Task 기록 검사](commit-check.md#task-기록-검사)를 completion 모드로 다시 실행한다. current가 그 Task를 가리키면 그 결과는 [Commit Intent](commit-check.md#commit-intent) 4단계·[No Commit](commit-check.md#no-commit)의 재실행 규칙으로 처리한다. current가 이미 다른 Task로 옮겨 갔으면 exit 0이 아닌 결과를 고치지 않고 보고한 뒤 멈춘다.
+3. 같은 Task의 `task-done` 기록이 없으면 [도우미](conventions.md#history)로 남긴다. Result에 확인한 커밋 SHA나 커밋 없는 완료의 사유를 적고, 늦게 남기는 기록이면 done 근거의 시각도 적는다. 이미 있으면 다시 쓰지 않는다.
+4. current가 그 Task를 가리키면 Phase 집계, Plan, current 중 그 done을 반영하지 않은 것만 [Completion](#completion) 순서로 이어서 갱신한다. current가 이미 다른 Task로 옮겨 갔으면 current와 그 Last Completed Task를 바꾸지 않는다. Phase·Plan이 그 done을 반영하지 않았으면 고치지 않고 보고한다.
+5. 도우미가 exit 2이거나, exit 1을 [History](conventions.md#history)대로 처리해도 기록하지 못하면 원인을 보고하고 Phase·Plan·current를 진행하지 않는다. current가 그 Task를 가리키면 그대로 두어 다음 실행이 이 절부터 다시 한다.
 
 ### Commit Message Identity
 
@@ -119,6 +129,7 @@ task.md Commit Status가 committed이고 commit 보고에 확인한 SHA와 대�
 - [완료 의미](conventions.md#evidence-and-completion)와 [Quality Gate](commit-check.md#quality-gate)로 준비·커밋 정책 결과를 확인한 전체 실행만 finalize한다. 관측 실패/조사 목적은 구분하며 stage-only/check_only는 자동 done·전진하지 않는다.
 - AC가 `fail`로 남아 마무리 승인을 받은 Task는 [Failed Criteria Closure](conventions.md#failed-criteria-closure)에 따라 승인된 Revision으로 AC를 고치고 원래 AC·실패 근거를 Change Log·test 기록에 남긴 뒤, 다시 판정해 ready가 됐을 때만 finalize한다. 후속 Task로 옮긴 AC가 있으면 그 task.md가 실제로 있는지 먼저 확인한다. 승인·Revision이 없거나 후속 Task가 없으면 blocked로 두고 done·전진하지 않는다.
 - 성공 commit 또는 커밋 없는 완료를 확인한 뒤 Task done을 기록하기 전에 [작업 파일 정리](commit-check.md#working-file-cleanup)를 한다. 정리 실패와 남긴 항목은 기록하고 done을 막지 않는다.
+- Task done을 기록한 뒤, Phase·Plan·current보다 먼저 history에 [완료 기록](conventions.md#history)(`task-done`)을 남긴다. 커밋한 Task는 확인한 커밋 SHA를, 커밋 없는 완료는 그 사유를 적는다. 같은 Task의 `task-done` 기록이 이미 있으면 다시 쓰지 않는다. 기록을 남기지 못했으면 원인을 보고하고 Phase·Plan·current를 진행하지 않는다. current는 그 Task에 두고, 다음 실행이 [done 뒤 완료 처리 중단](#done-뒤-완료-처리-중단)으로 남긴다.
 - done Task를 근거로 Phase Tasks 표·done count를 갱신하고 Plan 요약을 갱신한 뒤 current를 다음 Task로 전진한다. 이전 Last Completed Task는 그 Task의 commit 보고·history에 남아 있으므로 current에 "이전 완료"로 쌓지 않는다. current를 쓸 때 [Current Compaction](#current-compaction) 조건을 확인한다.
 - 다음 Task는 같은 Plan의 순서와 실제 Dependencies를 확인한다. 완료되지 않은 선행 Task를 건너뛰어 검증 실패를 숨기지 않는다.
 - 마지막 Task 완료 시 Phase와 Plan done, current Active Task·Active Stage 없음. 다른 pending Plan을 임의로 시작하지 않는다.
@@ -130,7 +141,7 @@ task.md Commit Status가 committed이고 commit 보고에 확인한 SHA와 대�
 
 current를 쓰는 실행은 상태를 쓸 때 이 절차를 확인하고, 해당하면 묻지 않고 압축한다. memory-execute·memory-intake·memory-plan처럼 current를 쓰는 모든 스킬이 대상이다. 읽기 전용 스킬은 current를 쓰지 않으므로 압축하지 않는다.
 
-- 먼저 확인: history에서 가장 나중의 current 압축 기록에 교체 확인 기록이나 확인 불가 기록이 없으면 아래 중단 뒤 재개부터 한다. 크기 조건보다 먼저 본다. 압축·확인·확인 불가 기록은 Result를 "current 압축"으로 시작해 찾을 수 있게 한다.
+- 먼저 확인: history에서 가장 나중의 current 압축 기록에 교체 확인 기록이나 확인 불가 기록이 없으면 아래 중단 뒤 재개부터 한다. 크기 조건보다 먼저 본다. 원문 보존·압축·확인·확인 불가 기록의 제목은 `activity-compaction-current`이고([History](conventions.md#history)), 압축·확인·확인 불가 기록은 Result를 "current 압축"으로 시작해 찾을 수 있게 한다.
 - 조건: current가 150줄을 넘거나, [Current 템플릿](templates.md#current) 밖의 절·항목이 있을 때.
 - 순서:
   1. 분류: 템플릿 밖 내용을 항목별로 나눈다. 활성 위치, 보류 위치(다른 Plan의 재개 위치), 미해결 commit intent, 완료 기록, 그 밖의 메모다.

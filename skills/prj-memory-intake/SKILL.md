@@ -49,7 +49,7 @@ description: Register a clear change, bug, or issue as a .memory task without im
 
 [Reporting](references/bundled/memory-execute/references/conventions.md#reporting)으로 배치·분할·workflow·근거·활성화 여부·다음 행동을 설명한다. 버그는 실제 재현/원인 수준·한계·첫 검증을 짧게 보고하고 [prj-memory-execute](references/bundled/memory-execute/guide.md)를 안내한다.
 
-[History](references/bundled/memory-execute/references/conventions.md#history)에 등록 결과를 기록한다. planner가 같은 생성 결과를 기록했다면 별도 배치/활성화 판단이 있을 때만 추가하고 범위 밖 작업을 자동 등록하지 않는다.
+새로 만든 Task마다 [History](references/bundled/memory-execute/references/conventions.md#history)에 등록 기록(`task-registered-<plan-id>-<task-id>`)을 그 절의 도우미로 남긴다. 기존 Task를 고쳐 Blueprint Revision을 올렸으면 `task-revision` 기록이다. planner가 같은 Task의 등록 기록을 이미 남겼으면 다시 쓰지 않는다. 범위 밖 작업을 자동 등록하지 않는다.
 
 ## 설치된 스킬 연결
 

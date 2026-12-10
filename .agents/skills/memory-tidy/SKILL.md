@@ -36,7 +36,7 @@ metadata:
 - 동시 변경·중단 감지:
   - 점검을 시작할 때와 끝낼 때 다음 값을 기록해 비교한다: `.memory` 루트의 수정 시각, `current.md`의 크기·수정 시각, 가장 최근 history 파일의 크기·수정 시각. 다르면 "점검 중 변경"이다.
   - 이전 정리가 이름을 옮긴 뒤 끝나지 않은 흔적을 찾는다. 대상은 `.memory` 안과 OS 임시 폴더 바로 아래의 `*.memory-tidy-*` 이름 항목, 그리고 history 정리 기록의 이동 전 기록에 적힌 새 경로 중 아직 남아 있는 항목이다.
-  - history에서 `Status` 줄이 없는 `activity-memory-tidy` 기록을 찾는다. 다른 세션이 정리 중이거나 정리가 중단된 것일 수 있다.
+  - history에서 `Status` 줄이 없는 정리 기록(제목 `activity-tidy-memory`, 옛 제목 `activity-memory-tidy`)을 찾는다. 다른 세션이 정리 중이거나 정리가 중단된 것일 수 있다.
 
 ### 점검 항목
 
@@ -52,6 +52,7 @@ metadata:
 | 8 | 상태 불일치 | Phase·Plan 집계와 Task 실제 상태의 차이, done Plan 안의 미완료 Task, current가 가리키는 위치와 Task 상태의 차이, task.md Commit Status와 `work/commit-intent.json`의 불일치(prepared·failed인데 파일이 없거나 status가 다름), 남아 있는 옛 state가 가리키는 위치와 그 안의 prepared·failed commit intent, done Task의 Completion Check `Verdict`가 ready가 아님, done Task의 Validation Map에 `fail` 줄이나 예외가 `없음`인 `미실행` 줄이 남음, 상태 칸에 enum 값이 아닌 값이나 수식어가 있음(`done(제한)`·`done (부분)` 등, [Task Fields](../memory-execute/references/conventions.md#task-fields)). Verdict나 Validation Map이 없는 과거 형식 Task는 그 점검에 넣지 않는다. 수식어가 붙은 Status의 Task는 7번에 중복으로 넣지 않는다. 마무리 방법은 [Failed Criteria Closure](../memory-execute/references/conventions.md#failed-criteria-closure)이고, 이 점검은 고치지 않는다 |
 | 9 | 인용됨(지우면 링크 끊김) | done Task에서 기록 md가 아닌데 인용된 항목: Task 폴더 바로 아래의 증거, `evidence/`·`captures/` 파일, 기록 md가 아닌 md, 인용된 파일이 든 비표준 폴더 묶음. 항목마다 그것을 인용한 기록 md·옛 state의 경로(지우면 끊길 링크)를 적는다. done이 아닌 Task의 인용 항목은 후보가 아니다 |
 | 10 | 옛 Plan state | `.memory/state/` 아래 항목([Paths](../memory-execute/references/conventions.md#paths) 아래의 옛 Plan state 설명). 항목 하나가 한 번호다. 정리 가능: 같은 ID의 `plans/{plan-id}.md` Status가 done이고, 그 Plan의 모든 Task가 done이며, state에 미해결 의도가 없는 파일. state의 Commit Intent Status가 prepared·failed여도, 그 의도의 Task(Commit Intent Task)가 이 Plan 안에서 done이고 task.md Commit Status가 committed·skipped이면 해결된 의도다([Legacy Plan State](../memory-execute/references/resume.md#legacy-plan-state)와 같은 기준). Task는 done인데 Commit Status가 prepared·failed면 기록 충돌로 정리 불가다. Commit Status 필드가 없는 과거 형식 Task는, history에 그 state·Task에 대한 resume의 확인 기록(해결 판정과 근거)이 있을 때만 해결된 의도로 본다. 없으면 확인 필요다. Commit Intent Task를 특정할 수 없으면 확인 필요다. 그 밖은 정리 불가와 이유(진행 중 Plan, 미해결 의도, Plan 없음·확인 필요)를 적는다. Status 값을 읽을 수 없으면 확인 필요다. md가 아닌 파일·하위 폴더도 같은 기준으로 한 항목씩 보고, Plan ID를 알 수 없으면 확인 필요다. 정리 가능 항목에는 그 state를 가리키는 `.memory` 안 기록 md의 경로(지우면 끊길 링크)를 같은 줄에 적는다 |
+| 11 | 완료 기록 누락 | 새 history 규칙 적용 뒤 done이 된 Task 중, 제목이 `task-done-`으로 시작하고 본문의 Task 링크가 그 Task를 가리키는 기록([History](../memory-execute/references/conventions.md#history))이 없는 것. 적용 시점은 history에서 가장 이른 새 형식 기록(제목이 그 절의 `task-<event>-`·`activity-<kind>-` 값으로 시작하는 기록)의 Checked At이다. 그런 기록이 없으면 이 점검을 하지 않고 "해당 없음(새 형식 기록 없음)"으로 적는다. Task가 done이 된 시각은 commit 보고의 Evidence Checked At이고, commit 보고가 없으면 단계 보고들의 Evidence Checked At 중 가장 늦은 값이다. 그 시각이 적용 시점보다 앞서면 대상이 아니다. 시각을 읽을 수 없으면 "확인 필요"로 적는다. 사실만 적고 기록을 채우지 않는다 |
 
 ### 후보 묶음
 
@@ -65,10 +66,10 @@ metadata:
 
 ### 점검 보고
 
-- 첫머리에 전체 요약: 파일·폴더 수, 전체 용량, 기록 대 그 밖의 비율, 항목별 건수(1~10).
+- 첫머리에 전체 요약: 파일·폴더 수, 전체 용량, 기록 대 그 밖의 비율, 항목별 건수(1~11).
 - 첫머리 경고(해당할 때만):
   - 점검 중 변경: 시작·끝 비교 값이 다르면 적고, 다시 점검하도록 권한다.
-  - 진행 중이거나 중단된 정리: `Status` 없는 `activity-memory-tidy` 기록이나 `*.memory-tidy-*` 항목이 있으면 그 경로를 적는다.
+  - 진행 중이거나 중단된 정리: `Status` 없는 정리 기록이나 `*.memory-tidy-*` 항목이 있으면 그 경로를 적는다.
 - 항목마다 번호를 붙인다(예: `2-3`). 각 줄에 경로, 개수·용량, 이유, 정리 가능 여부와 함께 정리 직전 대조에 쓸 값(대조값)을 적는다.
   - 파일: 종류, 정확한 크기(bytes), 파일 시스템이 주는 정밀도 그대로의 수정 시각, 식별자 또는 `식별자 미수집`.
   - 폴더: 하위 항목 수, 총 크기, 하위 목록 요약값과 그 계산 조건(식별자를 모았는지, 수정 시각 표현).
@@ -78,7 +79,7 @@ metadata:
   - 9번 항목은 정리 가능이되, 지우면 끊길 링크(인용한 기록 md·옛 state 경로)를 같은 줄에 적는다. 10번 정리 가능 항목도 같다(그 state를 가리키는 기록 md 경로).
   - 확인 필요: 인용·소유·종류가 애매하다.
 - 항목이 많으면 상위 몇 개와 나머지 개수, 묶음 경로로 줄인다. 생략한 범위를 밝힌다.
-- 7·8번은 사실만 적는다. 복구나 상태 수정은 `prj-memory-execute` 요청으로 안내한다.
+- 7·8·11번은 사실만 적는다. 복구나 상태 수정은 `prj-memory-execute` 요청으로 안내한다. 11번의 빠진 완료 기록은 그 Task를 지정한 `prj-memory-execute` 요청으로 안내하며, execute는 [done 뒤 완료 처리 중단](../memory-execute/references/resume.md#done-뒤-완료-처리-중단)대로 기록만 남긴다.
 - 6번에 해당하면 아래 current 압축을 안내한다. 점검 중에는 압축하지 않는다.
 
 ## Clean
@@ -92,7 +93,7 @@ metadata:
 - 다른 실행 담당 확인:
   - 정리 전에 current와 진행 중 Task(`task.md`·`work/`)의 마지막 수정 시각을 보여 준다.
   - 다른 세션이 같은 `.memory`를 쓰는 중이라고 사용자가 확인하거나, 그 여부가 분명하지 않으면 정리하지 않는다([State Ownership](../memory-execute/references/conventions.md#state-ownership)).
-  - history에 `Status` 줄이 없는 `activity-memory-tidy` 기록이 있으면 정리하지 않는다. 사용자가 그 실행이 끝났거나 중단됐다고 확인하면 진행한다.
+  - history에 `Status` 줄이 없는 정리 기록(옛 제목 `activity-memory-tidy` 포함)이 있으면 정리하지 않는다. 사용자가 그 실행이 끝났거나 중단됐다고 확인하면 진행한다.
 - 지울 수 있는 대상(승인한 것만):
   - 작업 파일, 인용되지 않은 기록 외 파일, 비표준 루트 항목, 끝난 Task의 `work/`, 이 프로젝트 소유 표시가 맞는 OS 임시 `prj-memory-*` 폴더(1·2번)
   - done Task의 인용 항목(9번). 승인 전에 지우면 끊길 링크를 보여 주고, 기록 md 본문은 고치지 않는다.
@@ -117,7 +118,7 @@ metadata:
   - 점검 보고를 볼 수 없으면(새 대화·새 세션 등) 정리 전에 다시 점검하고 새로 승인받는다.
   - 한계: 파일 내용은 읽지 않으므로, 크기·수정 시각·식별자를 모두 그대로 둔 내용 변경은 이 대조로 거르지 못한다. 내용 동일성까지 보장하려면 내용 해시와 읽기 범위를 바꾸는 별도 결정이 필요하다.
   - 대조 뒤 같은 사용자의 다른 프로세스가 바꾸는 경우는 [작업 파일 정리](../memory-execute/references/commit-check.md#working-file-cleanup)의 위협 범위에서 받아들인 잔여 위험이다. 이 확인이 그것까지 막는다고 주장하지 않는다.
-- 시작 기록: 첫 삭제나 이동 전에 오늘 history에 `activity-memory-tidy` 기록을 시작한다. 승인 근거와 승인 번호·경로·개수·용량을 적고 `Status` 줄은 아직 적지 않는다. 낱개 파일만 지우는 정리도 같다. 중간에 끊기면 이 기록이 `Status` 없는 기록으로 남아 다음 점검이 찾는다.
+- 시작 기록: 첫 삭제나 이동 전에 오늘 history에 `activity-tidy-memory` 기록을 시작한다. [History](../memory-execute/references/conventions.md#history)의 도우미로 새 기록을 만들고, 이후 줄은 같은 기록 끝에 덧붙인다. 승인 근거와 승인 번호·경로·개수·용량을 적고 `Status` 줄은 아직 적지 않는다. 낱개 파일만 지우는 정리도 같다. 중간에 끊기면 이 기록이 `Status` 없는 기록으로 남아 다음 점검이 찾는다.
 - 지우는 방식: [작업 파일 정리](../memory-execute/references/commit-check.md#working-file-cleanup)의 방식을 그대로 쓴다(강제 옵션 금지 포함).
   - 그 절의 "정리 기록" 위치는 tidy에서 위 시작 기록이다.
   - 폴더의 새 이름은 `{원래 이름}.memory-tidy-{예측할 수 없는 값}`으로 정한다. 같은 상위 폴더 안에 그 이름이 이미 있으면 다른 값을 쓴다. 감지 패턴과 맞추기 위한 tidy의 이름 규칙이다.
@@ -126,7 +127,7 @@ metadata:
   - 다른 사용자가 바꿀 수 있는 폴더도 같은 방식으로 지운다. 권한은 판정 조건이 아니며, 위협 범위는 작업 파일 정리와 같다.
   - "중단 복구 가능" 항목은 history 정리 기록에 미리 적은 정확한 새 경로만 다루고, 재확인 뒤 같은 방식으로 지운다. 이름이 비슷한 다른 항목으로 대상을 넓히지 않는다.
 - 실패: 지우다 실패하거나 예상과 다른 변화가 보이면 멈춘다. 지운 것·남은 것·원인을 보고한다. 승인 없이 다시 시도하거나 범위를 넓히지 않는다. 강제 옵션, 속성·권한 변경, 다른 삭제 명령·도구로 다시 시도하지도 않는다. 실행 환경의 거절(예: "blocked by policy")도 같은 실패다.
-- 기록: 정리를 실행할 때만 history에 남긴다([History](../memory-execute/references/conventions.md#history), 제목 `activity-memory-tidy`). 순서는 시작 기록 → (폴더마다) 이동 전 기록 → 지운 것·남긴 것 → `Status`다.
+- 기록: 정리를 실행할 때만 history에 남긴다([History](../memory-execute/references/conventions.md#history), 제목 `activity-tidy-memory`. 옛 제목 `activity-memory-tidy` 기록도 같은 정리 기록으로 읽는다). 순서는 시작 기록 → (폴더마다) 이동 전 기록 → 지운 것·남긴 것 → `Status`다.
   - 적을 것: 승인 근거(사용자 메시지 요약), 지운 것, 남긴 것과 이유, 실패. 정리가 끝나면 같은 기록 마지막에 `Status` 줄(완료·중단·실패)을 덧붙인다. `Status`가 없는 기록은 진행 중이거나 중단된 정리로 읽힌다.
   - 지운 것은 승인 항목 하나당 한 줄로 적는다: 번호, 경로, 종류, 개수, 용량. 폴더면 하위 목록 요약값을, 9·10번이면 끊긴 링크 수를 함께 적는다.
   - 같은 승인으로 지운 낱개 파일 묶음(2·9번의 Task 폴더·`evidence/`·`captures/` 파일)은 한 줄로 적는다: 개수, 용량, 그 목록의 요약값(하위 목록 요약값과 같은 계산 조건). 파일마다 한 줄씩 적지 않는다.
