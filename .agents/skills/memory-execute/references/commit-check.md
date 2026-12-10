@@ -12,6 +12,7 @@
    - [리뷰 snapshot 대조](#리뷰-snapshot-대조)의 생성물·승인 예외로 넘긴 경로는 그 예외 근거가 이 확인을 대신한다.
 3. [증거·환경](conventions.md#evidence-and-completion)의 현재 Revision/snapshot·변경 영향을 대조한다. 파일 존재만으로 유효하다고 보지 않고 실패·stale를 생략으로 덮지 않는다.
    - Completion Check에 [Validation Map](templates.md#validation-map)을 기록한 뒤, ready를 쓰기 직전에 [Validation 대조 명령](#validation-대조)을 실행한다. 판정에 사용한 대상과 exit를 남긴다. map을 수정했다면 같은 Task에 다시 실행한다.
+   - Expected Result에 기준선 비교를 선언한 행의 `pass`는 test 보고의 [Baseline Comparison](templates.md#baseline-comparison) 절에서 같은 환경의 유효한 비교와 새 실패 0건을 확인한다.
    - 같은 때 [Task 기록 검사](#task-기록-검사)를 completion 모드로 실행하고 대상과 exit를 남긴다. exit 1이면 blocked다. exit 2이거나 실행하지 못하면 ready를 보류하고 원인을 기록한다. warnings는 Completion Check `Remaining Risks`에 코드와 줄 번호로 남긴다. task.md를 고쳤다면 다시 실행한다.
    - review가 적용됐고 커밋할 Task 변경이 있으면, ready를 쓰기 전에 [Staging](#staging)으로 명시 후보를 stage하고 [리뷰 snapshot 대조](#리뷰-snapshot-대조)를 실행한다. 예외로 넘기지 못한 차이가 있으면 blocked이고 review 단계로 돌아간다. 커밋할 변경이 없거나 review가 적용되지 않은 Task는 Completion Check에 `Review Snapshot Match: 해당 없음(<이유>)`을 적는다. 단독 commit-check는 그 절의 단독 실행 규칙을 따른다.
 4. Task diff에 테스트·검사를 약하게 만든 변경이 있는지 [검사 약화 기준](review.md#compliance)으로 확인한다. task.md Scope/Constraints의 명시 승인이 없는 약화는 High이므로 blocked다.

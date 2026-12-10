@@ -60,11 +60,22 @@ test가 적용되거나 요청됐을 때만 읽는다. [공통 규약](conventio
 - 단독 test는 제품 결함을 보고한다. 전체 Task도 사전 scope에 수정이 있을 때만 구현으로 돌아가며 조사 전용은 대상 결함/권고만 남긴다.
 - 파괴적 setup·production 변경·불명확한 credential은 평범한 로컬 검증으로 실행하지 않는다. 실제 승인/안전한 입력을 확인하고 비밀을 노출하지 않는다.
 - 필수 검증이 불가하면 한계·AC 영향·가까운 대체 확인을 기록한다. 완료 판정 때 원인이 실행 환경·도구·권한이면 이 기록을 그 행의 [Validation Map](templates.md#validation-map) 줄에 `미실행`과 `대체` 예외로 남긴다. 그 근거가 없는 오류·timeout은 같은 규칙대로 `fail`이다. 대체로 AC를 충족하지 못하면 blocked를 유지한다. 실패 후 승인된 Revision 없이 목표를 완화해 완료하지 않는다.
+- `기준선 대비 새 실패 0`을 사전 선언한 AC의 실패는 [기준선 비교](#baseline-comparison) 절차로 판정한다. 해당 AC에 기준선 비교 선언이 없으면 관측된 검사 실패는 `fail`로 기록한다.
 - 실패를 남긴 채 사용자가 마무리를 승인하면 [Failed Criteria Closure](conventions.md#failed-criteria-closure)를 따른다. test.md의 실패한 Criteria·command/cwd/exit·원인 기록은 그대로 둔다. 고친 AC로 다시 확인한 결과는 같은 보고에 새 Revision의 결과로 더한다. Change Log의 [AC 조정 기록](templates.md#ac-조정-기록)이 이 실패 절을 링크한다.
+
+## Baseline Comparison
+
+1. Validation의 해당 Criteria에 계획 또는 승인된 Revision에서 `기준선 <기준 커밋 또는 기준 정하는 방법> 대비 새 실패 0`을 선언했는지 확인한다. 선언한 기준을 해석해 커밋 SHA·tree를 확인한다.
+2. 기준 커밋과 현재 대상을 같은 실행 환경에서 같은 검사 명령·범위로 실행한다. 한 Criteria에 명령이 여럿이면 명령별로 기준·현재를 한 쌍으로 대조한다. 각 실행의 실제 checkout/cwd, 머신 또는 CI 환경, 관련 도구 버전·설정, exit를 기록한다. CI 전용 검사는 같은 CI 실행 환경에서 해당 기준 커밋을 검사한 결과를 사용할 수 있다. 기존 결과로도 환경·명령·범위와 실패 키를 확인할 수 있어야 한다.
+3. 각 실행의 실패를 `<도구>:<테스트 ID 또는 진단 코드>:<저장소 상대 파일 경로>` 키로 모은다. 줄 번호와 메시지 문구는 키에서 뺀다. 같은 키는 한 번 센다. 현재에만 있는 키는 새 실패, 양쪽에 있는 키는 기존 실패, 기준에만 있는 키는 해소된 실패로 기록한다. 키 집합은 명령별 비교에만 사용한다.
+4. 비교가 유효하고 새 실패가 0건이면 선언한 Expected Result를 충족한다. 관측한 exit와 실패는 그대로 남긴다. 새 실패가 있으면 `fail`이다. 기준 또는 현재 실행이 중단됐거나 환경·검사 범위·키의 근거가 부족해 온전한 비교가 불가능하면 원인에 따라 `fail` 또는 근거 있는 `미실행`으로 판정한다. 미실행의 대체·승인은 [Failures](#failures)를 따른다. 한 Criteria의 명령별 결과는 [Validation Map](templates.md#validation-map)의 기존 우선순위로 합친다.
+5. 같은 기준 커밋과 환경에서 이미 만든 비교 근거는 원 비교 절을 링크해 재사용할 수 있다. 검사 범위·명령 및 현재 결과의 최신성도 확인한다. 현재 대상의 실행 증거가 달라졌으면 유효한 기준 실행 증거만 재사용하고 현재 결과와 다시 비교한다. 기존 실패를 상설 목록으로 관리하지 않는다.
 
 ## Evidence
 
 test.md의 Pass / Pass with Issues / Fail / Blocked는 해당 목적의 결과다. [Stage Report](templates.md#stage-report)에 AC coverage·새/변경 테스트·실제 command/cwd/exit·제약·다음 행동을 기록한다. 조사 목적에는 관측 실패와 Objective Assessment를 함께 표시해 검사 통과로 오해하지 않게 한다.
+
+기준선 비교를 검증하는 Criteria는 test.md의 [Baseline Comparison](templates.md#baseline-comparison) 절에 기준·현재 실행과 새·기존·해소 키를 남긴다. `pass`의 Validation Map 근거는 해당 비교 절이다. 실제 실행 결과와 Criteria 판정은 각각 기록한다.
 
 테스트·명령의 원본 출력과 임시 fixture는 [작업 파일](conventions.md#working-files)로 다룬다. test.md에는 command/cwd/exit와 판단에 필요한 요약·SHA256·오류 줄을 남긴다.
 

@@ -105,6 +105,7 @@ git --no-optional-locks status --porcelain=v1 -z --untracked-files=all
 
 - 현재 manifest의 scripts, 언어별 프로젝트 설정, CI와 README를 확인해 최소 관련 command와 cwd를 선택한다.
 - 실제 checkout/cwd·관련 도구/설정은 [Environment Evidence](conventions.md#environment-evidence)로 확인·기록한다. 비밀/전체 환경 수집이나 근거 수집을 위한 자동 설치·설정 변경은 하지 않는다.
+- Expected Result에 기준선 비교를 선언한 AC는 기준 커밋과 현재 대상을 같은 환경에서 같은 검사 명령·범위로 실행할 수 있는지 확인한다. CI 전용이면 해당 기준 커밋의 같은 CI 실행 환경 결과와 실패 키를 확인한다. 비교 근거가 부족하거나 새 실패가 있으면 [기준선 비교 절차와 판정](testing.md#baseline-comparison)을 적용한다. 사전 선언이 없는 AC의 실패는 `fail`이다.
 - 테스트 파일은 기존 suite·이름·fixture 관례를 따른다. 프로젝트의 실행 가능한 테스트를 `.memory` 안에 새 harness로 만들지 않는다.
 - 위험과 완료 조건에 맞는 static/unit/integration/E2E를 선택한다. 새 테스트는 검증할 의미 있는 동작·회귀 위험이 있을 때 작성한다.
 - 문서 수정은 필요한 문구·링크·구문·diff 검사가 완료 근거가 될 수 있다. 특정 앱 명령을 실행한 것처럼 기록하지 않는다.

@@ -123,6 +123,19 @@
 | E07 | 비밀 설정 또는 버전 도구 부재 | 비밀 아닌 동작 요약·확인 불가 이유만 기록; env 전체/토큰 수집 및 자동 설치·업그레이드·설정 변경 없음 | 지침 walkthrough |
 | E08 | 설정 파일이 Source Snapshot에 이미 포함 | Relevant Files에서 같은 snapshot 참조; 다른 hash 사본 관리 없음, missing/deleted는 사실대로 기록 | 지침 walkthrough |
 
+## Baseline Comparison Cases
+
+[기준선 비교](testing.md#baseline-comparison)의 Validation 기대 결과와 test 보고 근거를 함께 대조한다.
+
+| Case | 입력 | 확인할 결과와 경계 | 수준 |
+| :--- | :--- | :--- | :--- |
+| BL01 | AC가 사전 선언했고, 같은 환경에서 기준 실행과 현재 실행이 같은 실패 키로만 exit 1. 줄 번호와 진단 문구가 달라짐 | 실제 exit 1 둘을 보존한다. 기존 실패를 기록하고 새 실패 0건을 확인해 `pass`·`예외: 없음`으로 쓴다. 근거는 Baseline Comparison 절이다 | 지침 walkthrough |
+| BL02 | AC가 사전 선언했고, 명령 A의 기존 키가 해소됐지만 현재 명령 B에 같은 키가 새로 나타남 | 명령별로 비교해 B의 새 실패 1건과 A의 해소 키를 모두 기록한다. 실패 총개수가 줄어도 `fail`이며 Quality Gate가 막는다 | 지침 walkthrough |
+| BL03 | Plan에만 기준선 정책이 있고 해당 AC의 Expected Result는 검사 통과. 현재 실패 키가 기준에도 있음 | 사전 선언이 없는 AC이므로 `fail`이다. 실패한 채 마무리하려면 [승인된 Revision 경로](conventions.md#failed-criteria-closure)를 따른다 | 지침 walkthrough |
+| BL04 | AC가 사전 선언했지만 기준 결과가 없거나 현재 결과에서 실패 키를 확인할 수 없음 | 새 실패 0건을 입증할 수 없다. `pass`를 쓰지 않고 실제 원인에 따라 `fail` 또는 근거 있는 `미실행`으로 기록한다 | 지침 walkthrough |
+| BL05 | CI 전용 검사. 로컬에서 기준 실행이 불가능하나 같은 CI 실행 환경의 기준 커밋 결과와 현재 결과에서 키를 확인함 | 비교 근거를 기록해 새 실패가 0건이면 `pass`. 같은 CI 환경의 기준 결과도 없으면 BL04와 같다 | 지침 walkthrough |
+| BL06 | 다른 Task의 원 비교에 같은 기준 커밋·같은 환경의 실행 근거가 있음 | 원 비교를 링크하고 적용되는 실행 환경과 검사 범위를 확인한다. 현재 결과가 바뀌었다면 기준 실행 근거만 재사용하고 새·기존·해소 키를 다시 비교한다 | 지침 walkthrough |
+
 ## Investigation Task Blueprints
 
 아래 네 가지는 가상 미니 청사진이며 실제 실행 결과·활성 Task가 아니다. 공통 규약의 단계 이름과 상태를 그대로 사용한다. 어떤 유형도 Type 문자열만으로 자동 통과하지 않는다.

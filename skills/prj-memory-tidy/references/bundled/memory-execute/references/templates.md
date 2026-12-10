@@ -139,6 +139,8 @@ Implementation에는 적용 작업을 적는다. 분석 전용이면 조사 절�
 | :--- | :--- | :--- | :--- |
 | {완료 조건(예: AC1)} | {정확한 명령 또는 수동 확인} | {실제 실행 위치} | {기대 결과} |
 
+{기준선 대비 새 실패를 검사할 때는 계획 또는 승인된 Revision의 해당 행에 Expected Result를 `기준선 <기준 커밋 또는 기준 정하는 방법> 대비 새 실패 0`으로 적는다. Plan의 기준선 정책은 적용할 각 AC 행에 옮긴다. 실제 비교는 [기준선 비교](testing.md#baseline-comparison)를 따른다.}
+
 {Criteria 값은 Task 안에서 행마다 다르게 둔다. AC마다 Criteria가 그 AC ID와 같거나 `AC4a`처럼 소문자 접미를 붙인 행을 하나 이상 둔다. 이 값이 Completion Check [Validation Map](templates.md#validation-map) 줄의 식별자다. 실행 시 실제 exit/result, Checked At, Revision, Covered Files와 Source Snapshot을 기록한다.}
 
 ## Commit Message
@@ -204,7 +206,7 @@ Validation에는 `Criteria` 헤더가 있는 Markdown 표를 둔다. 섹션 제�
   - `fail`: 충족하지 못했다. 제품 동작 때문에 검사가 막혔거나 실행한 명령이 오류·timeout으로 끝났으면, 아래 `미실행`의 근거가 없는 한 `fail`이다. 미실행이나 대체로 바꾸지 않는다. 실패를 남긴 채 마무리하는 길은 [Failed Criteria Closure](conventions.md#failed-criteria-closure)뿐이다.
   - `미실행`: 실행하지 않았거나, 실행 환경·도구·권한 때문에 수행할 수 없었다. 오류·timeout을 이 값으로 쓰려면 원인이 실행 환경·도구·권한이라는 근거를 `근거`에 둔다.
   - 한 행에 명령이 여럿이면 하나라도 `fail`이면 `fail`이다. `fail`이 없고 하나라도 `미실행`이면 `미실행`이다.
-- `근거`: 결과를 확인한 단계 보고의 상대 링크와 절, 또는 Task 안 위치다.
+- `근거`: 결과를 확인한 단계 보고의 상대 링크와 절, 또는 Task 안 위치다. `기준선 대비 새 실패 0`을 선언한 행의 `pass`는 비교 근거와 새 실패 0건을 확인한 뒤 `예외: 없음`으로 쓰고, 근거는 해당 Criteria의 [Baseline Comparison](#baseline-comparison) 절(예: `./test.md#baseline-comparison`)에 연결한다.
 - `예외`
   - `pass`와 `fail`은 `없음`이다.
   - `미실행`은 아래 둘 중 하나를 적는다. 둘 다 없으면 `없음`으로 쓰고, 그 행은 Quality Gate에서 blocked다.
@@ -359,6 +361,7 @@ current에는 위 절만 두고 150줄 이하로 유지한다.
 | Review | review 보고. 검토 snapshot의 위치(Reviewed Snapshot·Review Inputs)가 이 블록에 있다 | Details 안 |
 | Actions | review-action 보고 | Details 안 |
 | Working File Cleanup | commit 보고 | Details 안 |
+| Baseline Comparison | 기준선 대비 새 실패를 검증하는 test 보고. 비교 근거가 부족하면 빠진 항목과 실제 판정을 기록 | Details 안 |
 | 조사 판정(Observed Result·Objective Assessment) | 조사 목적 Task에서 검사 결과와 목표 달성이 다를 수 있을 때 | Details 안 |
 | Environment Evidence | 결과가 도구·runtime·설정에 따라 달라질 수 있을 때 | Details 다음 |
 | Blockers and Risks | 차단이나 남는 위험이 있을 때. 단계가 blocked면 반드시 | Next Action 앞 |
@@ -417,6 +420,20 @@ current에는 위 절만 두고 150줄 이하로 유지한다.
 
 - Working File Cleanup: {[작업 파일 정리](commit-check.md#working-file-cleanup) 결과: 옮기기 전에 적은 원래 경로·새 경로(식별자), 지운 것(분류별 경로·개수·용량), 남긴 경로와 이유, 끊긴 링크(링크가 있던 기록 md·가리키던 경로), 소유 폴더의 배타적 신규 생성 여부. 비밀 가능 값 제외}
 
+{조건부 기준선 비교 블록: 해당하는 test 보고에만 쓴다. 아래 필드는 Criteria별로 작성한다. Criteria에 명령이 여럿이면 각 명령의 기준·현재 비교에 같은 필드를 쓰고, 판정은 Validation Map의 기존 집계 규칙을 따른다. 목록이 길면 개수와 함께 Task 증거의 목록 위치를 링크한다. 비교 절차와 근거 재사용은 [testing Baseline Comparison](testing.md#baseline-comparison)을 따른다.}
+
+### Baseline Comparison
+
+- Criteria: {Validation 표의 Criteria 값}
+- 기준 커밋: {SHA와 tree}
+- 실행 환경: {기준·현재의 머신 또는 CI 환경, 도구 버전, 명령, cwd}
+- 실행 결과: {기준 exit와 현재 exit. 실행하지 못했으면 사유}
+- 실패 구분 키: `<도구>:<테스트 ID 또는 진단 코드>:<저장소 상대 파일 경로>`
+- 새 실패: {키 목록·개수}
+- 기존 실패: {키 목록·개수}
+- 해소된 실패: {키 목록·개수}
+- 재사용 근거: {재사용한 원 비교 절 링크와 동일성 확인. 직접 비교했으면 이 필드 생략}
+
 {조건부 조사 판정 블록: 조사 목적 Task에서 검사 결과와 목표 달성이 다를 수 있으면 아래 항목을 작성한다.}
 
 - Observed Result: {실제 command/cwd/exit와 관측 실패/통과/미실행, 분류·근거}
@@ -442,6 +459,10 @@ current에는 위 절만 두고 150줄 이하로 유지한다.
 
 {필수. 완료 또는 구체적 재개 단계}
 ```
+
+### Baseline Comparison
+
+위 Stage Report의 조건부 블록이다. [Validation Map](#validation-map)에서 실제 test 보고의 같은 이름의 절을 링크한다.
 
 `.memory` 기본 로컬 관리에서 성공 commit hash는 커밋 후 Task·의도 파일·report에 기록할 수 있다. 공유 예외로 커밋에 포함되는 audit 문서에는 자기 커밋 hash를 미리 넣거나 이를 위해 계속 amend하지 않는다.
 

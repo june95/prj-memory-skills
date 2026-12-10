@@ -44,6 +44,8 @@ description: Create or extend a .memory Plan with Phase and independently execut
 | Completion Check / Progress | 초기 pending 판정·commit 상태·첫 미수행 단계·blocker·다음 행동 |
 | Change Log | 의미 있는 계약 변경·이유·날짜 |
 
+기준선과 비교할 AC는 계획 또는 승인된 Revision의 Validation 표에서 Expected Result를 `기준선 <기준 커밋 또는 기준 정하는 방법> 대비 새 실패 0`으로 선언한다. Plan에 기준선 정책이 있으면 적용할 각 AC의 Expected Result에 옮긴다. 실행 근거와 판정은 [기준선 비교](../../testing.md#baseline-comparison)를 따른다.
+
 조사/테스트 실행 자체도 Implementation 절차로 쓸 수 있다. 관측 실패와 조사 목적은 [Investigation Outcomes](../../conventions.md#investigation-outcomes)로 구분하며, 원인 미확정 버그는 첫 실행 단위의 원인 확인·검증 조건·수정 범위와 중요 계약 변경 경계를 적는다.
 
 [Planning Boundaries](../../conventions.md#planning-boundaries)에 따라 공유 계약·AC·검증은 고정하고 private helper 이름·분할·동등한 알고리즘은 실행 재량으로 둔다. 새 파일/추상화에는 기존 소유 위치에 둘 수 없는 구체적인 이유를 적는다.
