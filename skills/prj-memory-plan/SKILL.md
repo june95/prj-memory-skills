@@ -60,7 +60,8 @@ review 적용·생략과 보안 전담 리뷰 추가는 [Review Applicability](r
 
 1. [Paths](references/bundled/memory-execute/references/conventions.md#paths)에 맞춰 Plan(목표·scope·순서) → Phase(Tasks·실제 집계) → Task(상세 계약)를 작성한다. 독립 Decision ID의 기존 문서를 링크하며 같은 Plan/Task 계약을 별도 plan-N에 복제하지 않는다.
 2. 초기 Task는 pending/Revision 1이며 첫 적용 단계로 재개 위치를 지정한다. reference를 새 결론이 대체하면 원 근거를 보존하며 의미 변경의 Revision/증거 영향은 공통 규약을 적용한다.
-3. 아래 Pointer로 current를 필요할 때만 갱신한다. Plan별 state는 만들지 않는다.
+3. task.md마다 쓴 뒤 [Task 기록 검사](references/bundled/memory-execute/references/commit-check.md#task-기록-검사)를 registration 모드로 실행한다. 찾은 문제는 task.md를 고쳐 다시 실행하고, 모든 새 task.md가 exit 0이 되기 전에는 계획 완료로 보고하지 않는다. exit 2이거나 실행하지 못하면 원인과 함께 계획 미완료로 보고한다.
+4. 아래 Pointer로 current를 필요할 때만 갱신한다. Plan별 state는 만들지 않는다.
 
 ## Pointer
 

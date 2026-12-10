@@ -1,0 +1,847 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+// task.md 한 개의 구조와 상태 값을 읽기 전용으로 점검한다.
+// 사용법: node check-task-record.mjs <task.md> --mode <registration|completion>
+// exit 0 통과, 1 식별한 문제, 2 입력 오류. 출력은 JSON 하나이고 코드·줄 번호·짧은 값만 담는다.
+
+// 값 목록은 conventions.md Task Fields·Workflow와 같다. Verdict는 templates.md Task 템플릿의 초기값과
+// commit-check.md Quality Gate 7단계의 값이다. 정본이 바뀌면 테스트가 이 목록과의 차이를 알린다.
+export const taskStatuses = Object.freeze(['pending', 'in_progress', 'blocked', 'done']);
+export const commitPolicies = Object.freeze(['auto', 'none', 'check_only']);
+export const stages = Object.freeze(['reference', 'design-guide-update', 'implementation', 'review', 'review-action',
+  'test', 'guide-update', 'refactor', 'commit-check', 'commit']);
+export const applicabilities = Object.freeze(['필수', '필요 시', '해당 없음']);
+export const executionStatuses = Object.freeze(['pending', 'running', 'passed', 'skipped', 'failed', 'blocked', 'stale']);
+export const commitStatuses = Object.freeze(['pending', 'prepared', 'committed', 'failed', 'skipped']);
+export const verdicts = Object.freeze(['pending', 'ready', 'blocked']);
+
+const modes = ['registration', 'completion'];
+const limit = 2 * 1024 * 1024;
+const initial = '아직 수행하지 않음';
+const workflowHeader = ['Stage', 'Applicability', 'Reason / Trigger', 'Status', 'Evidence'];
+const emptyReasons = new Set(['', '-', '—', '없음']);
+// U+FFFD(대체 문자)다. 원문에 그 문자를 직접 두지 않는다.
+const replacementCharacter = String.fromCharCode(0xfffd);
+const time = String.raw`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?[+-]\d{2}:\d{2}`;
+const judgmentStart = new RegExp(`판정: ${time} · 규약: `, 'g');
+const requestLine = new RegExp(`^1단계 요청: (?:(${time})|미확인\\(.+\\)) · 보류: (.+)$`);
+// 요청 줄처럼 보이는 줄이다. 인용·목록 표시 뒤에 둔 줄도 센다.
+const requestLike = /^[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?1단계 요청:/;
+// 인라인 코드 밖에서 HTML 태그·주석·처리 명령이나 자동 링크를 여는 표기다.
+const htmlOpen = /<[!?]|<\/?[A-Za-z]/;
+
+// 템플릿 제목과 순서다. optional은 있을 때만 순서와 중복을 본다. 3단계 제목은 Constraints 절 안에서만 찾는다.
+const outline = [
+  { level: 1, title: 'Task:', prefix: true },
+  { level: 2, title: 'Metadata' },
+  { level: 2, title: 'Status:', prefix: true },
+  { level: 2, title: 'Goal' },
+  { level: 2, title: 'Decision Summary' },
+  { level: 2, title: 'Bug Investigation', optional: true },
+  { level: 2, title: 'Scope' },
+  { level: 2, title: 'Dependencies' },
+  { level: 2, title: 'Constraints' },
+  { level: 3, title: 'Must' },
+  { level: 3, title: 'Must Not' },
+  { level: 3, title: 'Ask First', optional: true },
+  { level: 2, title: 'Guide Alignment' },
+  { level: 2, title: 'Implementation' },
+  { level: 2, title: 'Acceptance Criteria' },
+  { level: 2, title: 'Workflow' },
+  { level: 2, title: 'Validation' },
+  { level: 2, title: 'Commit Message' },
+  { level: 2, title: 'Completion Check' },
+  { level: 2, title: 'Progress' },
+  { level: 2, title: 'Change Log' },
+].map(item => ({ ...item, display: '#'.repeat(item.level) + ' ' + item.title }));
+
+const metadataFormats = [
+  ['Plan ID', value => /^\d{4}-\d{2}-\d{2}-\S+$/.test(value)],
+  ['Phase ID', value => /^P\d{2}-\S+$/.test(value)],
+  ['Task ID', value => /^P\d{2}-T\d{2}$/.test(value)],
+  ['Type', value => value !== ''],
+  ['Source', value => value !== ''],
+  ['Blueprint Revision', value => /^[1-9]\d*$/.test(value)],
+  ['Commit Policy', value => commitPolicies.includes(value)],
+];
+
+class InputError extends Error {
+  constructor(code, file, line) {
+    super(code);
+    this.code = code;
+    this.file = file;
+    this.line = line;
+  }
+}
+
+// 출력 값은 짧게 자르고 제어·서식 문자와 줄·문단 구분 문자를 지운다. 기록의 문단을 출력에 옮기지 않기 위해서다.
+// 대리 쌍을 가르지 않도록 코드 포인트 단위로 자른다.
+function short(value) {
+  const characters = [...String(value).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '')];
+  return characters.length > 80 ? characters.slice(0, 80).join('') + '…' : characters.join('');
+}
+
+// 경로를 위에서부터 구성요소마다 lstat해, 링크·junction이 있으면 대상을 열기 전에 거절한다.
+function rejectLinks(selected, fail) {
+  const { root } = path.parse(selected);
+  let current = root;
+  for (const part of selected.slice(root.length).split(path.sep)) {
+    if (!part) continue;
+    current = path.join(current, part);
+    let entry;
+    try {
+      entry = fs.lstatSync(current);
+    } catch (error) {
+      fail(error.code ?? 'unreadable');
+    }
+    if (entry.isSymbolicLink()) fail('link-in-path');
+  }
+}
+
+// 제한된 크기의 일반 파일 한 개만 읽는다. 경로의 링크·junction은 따라가지 않고, FIFO는 읽기 전에 거절한다.
+// 구성요소 검사 뒤 realpath로 한 번 더 대조한다. 하드 링크는 구별하지 않는다.
+function readRecord(file, label) {
+  const selected = path.resolve(file);
+  const identity = value => process.platform === 'win32' ? value.toLowerCase() : value;
+  const fail = code => { throw new InputError(code, label); };
+  const checkPath = () => {
+    rejectLinks(selected, fail);
+    let real;
+    let entry;
+    try {
+      real = fs.realpathSync.native(selected);
+      entry = fs.lstatSync(selected, { bigint: true });
+    } catch (error) {
+      fail(error.code ?? 'unreadable');
+    }
+    if (identity(real) !== identity(selected)) fail('link-in-path');
+    if (!entry.isFile()) fail('not-regular-file');
+    return entry;
+  };
+  const expected = checkPath();
+  let fd;
+  try {
+    fd = fs.openSync(selected, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
+  } catch (error) {
+    fail(error.code ?? 'unreadable');
+  }
+  try {
+    const opened = fs.fstatSync(fd, { bigint: true });
+    if (!opened.isFile() || expected.dev !== opened.dev || expected.ino !== opened.ino) fail('changed-during-read');
+    const bytes = Buffer.alloc(limit + 1);
+    let size = 0;
+    while (size < bytes.length) {
+      const count = fs.readSync(fd, bytes, size, bytes.length - size, null);
+      if (!count) break;
+      size += count;
+    }
+    if (size > limit) fail('too-large');
+    const after = checkPath();
+    if (opened.dev !== after.dev || opened.ino !== after.ino ||
+        opened.size !== after.size || opened.mtimeNs !== after.mtimeNs) fail('changed-during-read');
+    try {
+      return new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, size));
+    } catch {
+      fail('invalid-utf8');
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+// 같은 폴더의 review.md·commit.md는 없으면 null이다. 있으면 task.md와 같은 조건으로 읽는다.
+function readSibling(directory, name) {
+  try {
+    fs.lstatSync(path.join(directory, name));
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw new InputError(error.code ?? 'unreadable', name);
+  }
+  return readRecord(path.join(directory, name), name);
+}
+
+// 인라인 코드(같은 길이의 백틱 열로 닫힌 부분)를 뺀 글이다. 닫히지 않은 백틱 열은 글자로 둔다.
+// 홀수 개의 백슬래시 바로 뒤 백틱은 글자라서 코드를 열지 못하고, 그 열의 나머지 백틱이 코드를 연다.
+// 닫는 열은 코드 안이라 이스케이프가 없다(CommonMark). 링크 대상·제목 안의 백틱은 구별하지 않는다.
+// 길이마다 다음 백틱 열의 위치를 앞으로만 옮겨, 줄 길이에 비례하는 시간에 끝난다.
+function withoutCode(text) {
+  const runs = [];
+  for (let index = 0; index < text.length;) {
+    if (text[index] !== '`') {
+      index++;
+      continue;
+    }
+    let slashes = 0;
+    while (text[index - slashes - 1] === '\\') slashes++;
+    const start = index;
+    while (text[index] === '`') index++;
+    runs.push({ start, length: index - start, escaped: slashes % 2 === 1 });
+  }
+  const byLength = new Map();
+  runs.forEach((run, index) => {
+    if (!byLength.has(run.length)) byLength.set(run.length, { list: [], next: 0 });
+    byLength.get(run.length).list.push(index);
+  });
+  let result = '';
+  let cursor = 0;
+  for (let index = 0; index < runs.length;) {
+    const run = runs[index];
+    const length = run.escaped ? run.length - 1 : run.length;
+    const same = byLength.get(length);
+    if (same) while (same.next < same.list.length && same.list[same.next] <= index) same.next++;
+    if (!same || same.next >= same.list.length) {
+      index++;
+      continue;
+    }
+    const closing = same.list[same.next];
+    result += text.slice(cursor, run.start + run.length - length);
+    cursor = runs[closing].start + runs[closing].length;
+    index = closing + 1;
+  }
+  return result + text.slice(cursor);
+}
+
+// 줄마다 해석할 글을 둔다. 코드 펜스와 줄 맨 앞에서 연 HTML 주석 안의 줄은 빈 줄로 둔다.
+// 렌더링에서 숨거나 해석이 갈릴 수 있는 내용은 해석하지 않고 입력 오류로 멈춘다. 오류에는 그 줄 번호를 둔다.
+// - html-block: 인라인 코드 밖에서 HTML 태그·주석·처리 명령이나 자동 링크를 여는 표기, 주석을 닫은 뒤 같은 줄의 글
+// - unclosed-block: 닫히지 않은 코드 펜스·주석(줄은 연 줄)
+// - line-separator: 줄 끝이 아닌 CR, U+2028·U+2029
+function scan(text, label) {
+  const lines = [];
+  let fence;
+  let comment = false;
+  let opened = 0;
+  for (const [index, raw] of text.split(/\r?\n/).entries()) {
+    const number = index + 1;
+    const fail = code => { throw new InputError(code, label, number); };
+    if (/[\r\p{Zl}\p{Zp}]/u.test(raw)) fail('line-separator');
+    const blank = { number, text: '', raw };
+    const marker = raw.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    if (fence) {
+      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && /^[ \t]*$/.test(marker[2])) fence = undefined;
+      lines.push(blank);
+      continue;
+    }
+    if (comment || /^ {0,3}<!--/.test(raw)) {
+      if (!comment) opened = number;
+      const close = raw.indexOf('-->', comment ? 0 : raw.indexOf('<!--') + 2);
+      if (close >= 0) {
+        if (raw.slice(close + 3).trim()) fail('html-block');
+        comment = false;
+      } else {
+        comment = true;
+      }
+      lines.push(blank);
+      continue;
+    }
+    // 백틱 펜스의 정보 문자열에 백틱이 있으면 펜스가 아니다(CommonMark).
+    if (marker && !(marker[1][0] === '`' && marker[2].includes('`'))) {
+      fence = marker[1];
+      opened = number;
+      lines.push(blank);
+      continue;
+    }
+    if (raw.includes('<') && htmlOpen.test(withoutCode(raw))) fail('html-block');
+    lines.push({ number, text: raw, raw });
+  }
+  if (fence || comment) throw new InputError('unclosed-block', label, opened);
+  return lines;
+}
+
+function headingOf(text) {
+  const match = text.match(/^ {0,3}(#{1,6})(?:[ \t]+|$)(.*)$/);
+  if (!match) return null;
+  return { level: match[1].length, title: match[2].replace(/[ \t]#+[ \t]*$/, '').trim() };
+}
+
+// GFM 표 행을 칸으로 나눈다. 바로 앞 글자가 백슬래시인 파이프는 칸 구분자가 아니다(cmark-gfm·markdown-it과 같다).
+// 들여쓰기가 4칸 이상(탭은 4칸 단위로 펼침)인 줄과 파이프로 시작하지 않는 줄은 행이 아니다.
+function cells(text) {
+  let column = 0;
+  let start = 0;
+  while (text[start] === ' ' || text[start] === '\t') {
+    column = text[start] === '\t' ? column + 4 - (column % 4) : column + 1;
+    start++;
+  }
+  if (column >= 4 || text[start] !== '|') return null;
+  let end = text.length;
+  while (end > start && (text[end - 1] === ' ' || text[end - 1] === '\t')) end--;
+  const values = [];
+  let current = '';
+  let closed = false;
+  for (let index = start + 1; index < end; index++) {
+    const char = text[index];
+    if (char === '\\' && index + 1 < end && text[index + 1] === '|') {
+      current += '|';
+      index++;
+      closed = false;
+    } else if (char === '|') {
+      values.push(current);
+      current = '';
+      closed = true;
+    } else {
+      current += char;
+      closed = false;
+    }
+  }
+  if (!closed) values.push(current);
+  return values.map(value => value.trim());
+}
+
+// 절 안의 표(머리 행과 구분 행이 있는 것)를 차례로 모두 찾는다. accept로 머리 행을 고를 수 있다.
+function tablesIn(lines, accept = () => true) {
+  const tables = [];
+  for (let index = 0; index + 1 < lines.length; index++) {
+    const header = cells(lines[index].text);
+    const rule = header && cells(lines[index + 1].text);
+    if (!rule || rule.length !== header.length || !rule.every(value => /^:?-+:?$/.test(value)) || !accept(header)) continue;
+    const rows = [];
+    let row = index + 2;
+    for (; row < lines.length; row++) {
+      const values = cells(lines[row].text);
+      if (!values) break;
+      rows.push({ values, number: lines[row].number });
+    }
+    tables.push({ header, number: lines[index].number, rows });
+    index = row - 1;
+  }
+  return tables;
+}
+
+// GitHub 방식의 제목 앵커다. 같은 앵커가 겹치면 뒤에 -1, -2를 붙인다.
+// 앵커마다 다음 번호를 기억해, 같은 제목이 많아도 앞의 번호를 처음부터 다시 세지 않는다.
+function anchorsOf(headings) {
+  const anchors = new Set();
+  const next = new Map();
+  for (const { title } of headings) {
+    const base = title.toLowerCase().replace(/[^\p{L}\p{N}\p{M}_\-\s]/gu, '').replace(/\s/g, '-');
+    let anchor = base;
+    while (anchors.has(anchor)) {
+      const suffix = (next.get(base) ?? 0) + 1;
+      next.set(base, suffix);
+      anchor = base + '-' + suffix;
+    }
+    anchors.add(anchor);
+  }
+  return anchors;
+}
+
+// 제목을 UTF-16 단위로 잇는 표(trie)다. 칸 앞부분을 한 번만 훑어 어떤 제목으로 시작하는지 본다.
+// 노드 번호와 글자 단위를 한 수로 합쳐 Map 하나에 둔다.
+function titleTrie(titles) {
+  const edges = new Map();
+  const ends = new Set();
+  let nodes = 1;
+  for (const title of titles) {
+    let node = 0;
+    for (let index = 0; index < title.length; index++) {
+      const key = node * 0x10000 + title.charCodeAt(index);
+      let next = edges.get(key);
+      if (next === undefined) {
+        next = nodes++;
+        edges.set(key, next);
+      }
+      node = next;
+    }
+    ends.add(node);
+  }
+  return { edges, ends };
+}
+
+// 칸이 어떤 제목으로 시작하고 그 바로 뒤가 글자·숫자가 아니면 참이다.
+function startsWithTitle(trie, cell) {
+  let node = 0;
+  for (let index = 0; index < cell.length; index++) {
+    node = trie.edges.get(node * 0x10000 + cell.charCodeAt(index));
+    if (node === undefined) return false;
+    if (trie.ends.has(node) && !/^[\p{L}\p{N}]/u.test(cell.slice(index + 1, index + 3))) return true;
+  }
+  return false;
+}
+
+// `[글](대상)` 링크의 대상을 차례로 꺼낸다. 한 번 지나간 글자는 다시 보지 않는다.
+function linkTargets(text) {
+  const targets = [];
+  let open = false;
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index];
+    if (char === '\\') {
+      index++;
+    } else if (char === '[') {
+      open = true;
+    } else if (char === ']' && open && text[index + 1] === '(') {
+      let start = index + 2;
+      let end;
+      if (text[start] === '<') {
+        const close = text.indexOf('>', start + 1);
+        if (close < 0) break;
+        end = close;
+        start += 1;
+        targets.push(text.slice(start, end));
+        index = text.indexOf(')', close);
+        if (index < 0) break;
+      } else {
+        end = text.indexOf(')', start);
+        if (end < 0) break;
+        targets.push(text.slice(start, end).trim().split(/[ \t]/)[0]);
+        index = end;
+      }
+      open = false;
+    }
+  }
+  return targets;
+}
+
+function decode(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+// Task 폴더 안의 상대 경로가 링크 없이 일반 파일로 있는지 본다. 내용은 읽지 않는다.
+function existsInside(directory, relative) {
+  let current = directory;
+  const parts = relative.split(path.sep);
+  for (const [index, part] of parts.entries()) {
+    current = path.join(current, part);
+    let entry;
+    try {
+      entry = fs.lstatSync(current);
+    } catch {
+      return false;
+    }
+    if (entry.isSymbolicLink()) return false;
+    if (index < parts.length - 1 ? !entry.isDirectory() : !entry.isFile()) return false;
+  }
+  return true;
+}
+
+// ISO 8601 시각(초·offset)을 초와 소수부로 바꾼다. 날짜·시각·offset이 범위 밖이면 null이다.
+function instant(value) {
+  const match = value.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?([+-])(\d{2}):(\d{2})$/);
+  if (!match) return null;
+  const [year, month, day, hour, minute, second] = match.slice(1, 7).map(Number);
+  const offsetHour = Number(match[9]);
+  const offsetMinute = Number(match[10]);
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+  if (!days || day < 1 || day > days || hour > 23 || minute > 59 || second > 59 || offsetHour > 23 || offsetMinute > 59) return null;
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  date.setUTCHours(hour, minute, second, 0);
+  const offset = (match[8] === '-' ? -1 : 1) * (offsetHour * 3600 + offsetMinute * 60);
+  return { seconds: date.getTime() / 1000 - offset, fraction: match[7] ?? '' };
+}
+
+// 같은 시각이면 0이다. 소수초 자릿수가 다르면 뒤에 0을 채워 비교한다.
+function compareInstants(a, b) {
+  if (a.seconds !== b.seconds) return a.seconds < b.seconds ? -1 : 1;
+  const width = Math.max(a.fraction.length, b.fraction.length);
+  const x = a.fraction.padEnd(width, '0');
+  const y = b.fraction.padEnd(width, '0');
+  return x === y ? 0 : x < y ? -1 : 1;
+}
+
+// review 행 Reason / Trigger 칸의 고정 키 판정 줄 가운데 형식이 맞는 마지막 줄을 고른다.
+function judgmentIn(cell) {
+  const starts = [...cell.matchAll(judgmentStart)].map(match => match.index);
+  let chosen = null;
+  starts.forEach((start, index) => {
+    const parts = cell.slice(start, starts[index + 1] ?? cell.length).trimEnd().split(' · ');
+    const late = parts.length === 7 && parts[6] === '시점: 첫 리뷰 뒤';
+    if (parts.length !== 6 && !late) return;
+    const value = (part, key) => part.startsWith(key) ? part.slice(key.length) : null;
+    const at = value(parts[0], '판정: ');
+    const source = value(parts[1], '규약: ');
+    const digest = value(parts[2], 'sha256: ');
+    const control = value(parts[3], '통제·경로: ');
+    const dedicated = value(parts[4], '전담: ');
+    const plan = value(parts[5], '계획: ');
+    const wrapped = (text, head) => text.startsWith(head) && text.endsWith(')') && text.length > head.length + 1;
+    const valid = at !== null && instant(at) !== null &&
+      source !== null && source.endsWith('#review-applicability') && source.length > '#review-applicability'.length &&
+      digest !== null && (/^[0-9a-fA-F]{12}$/.test(digest) || digest === '미확인' || wrapped(digest, '미확인(')) &&
+      control !== null && control.trim() !== '' &&
+      dedicated !== null && (dedicated === '필요' || dedicated === '불필요' || wrapped(dedicated, '경로 한정(')) &&
+      plan !== null && (plan === '같음' || wrapped(plan, '바뀜('));
+    if (valid) chosen = { at, late };
+  });
+  return chosen;
+}
+
+// `- 키: 값` 목록 항목을 찾는다. 같은 줄이 비었으면 바로 아래 들여쓴 줄이 있는지도 알린다.
+// 다른 글머리표(`*`·`+`)나 1~3칸 들여쓴 같은 키 줄도 세어, 두 번째 줄 번호를 duplicate에 둔다.
+// 하나뿐인 줄이 그런 변형이면 값을 읽지 않는다(value null).
+function fieldIn(lines, key) {
+  const prefix = '- ' + key + ':';
+  let found = null;
+  for (let index = 0; index < lines.length; index++) {
+    const { text, number } = lines[index];
+    const bullet = text.match(/^ {0,3}[-*+][ \t]+/);
+    if (!bullet || !text.startsWith(key + ':', bullet[0].length)) continue;
+    if (found) {
+      found.duplicate = number;
+      break;
+    }
+    found = {
+      value: text.startsWith(prefix) ? text.slice(prefix.length).trim() : null,
+      number,
+      nested: /^[ \t]+\S/.test(lines[index + 1]?.text ?? ''),
+      duplicate: null,
+    };
+  }
+  return found;
+}
+
+// 초기 문구(`아직 수행하지 않음`)나 템플릿 안내(`{`로 시작)는 기록이 아니다.
+const placeholder = value => value.startsWith(initial) || value.startsWith('{');
+
+function recorded(field) {
+  return Boolean(field) && field.value !== null && (field.value !== '' ? !placeholder(field.value) : field.nested);
+}
+
+// commit.md의 Working File Cleanup 기록: 그 제목 아래 내용이나 `- Working File Cleanup:` 값이다.
+function cleanupRecorded(text) {
+  const lines = scan(text, 'commit.md');
+  for (let index = 0; index < lines.length; index++) {
+    const heading = headingOf(lines[index].text);
+    if (heading && heading.level >= 2 && heading.title === 'Working File Cleanup') {
+      for (let next = index + 1; next < lines.length; next++) {
+        const inner = headingOf(lines[next].text);
+        if (inner && inner.level <= heading.level) break;
+        const content = lines[next].text.trim().replace(/^[-*+][ \t]+/, '').trim();
+        if (content && !inner && !placeholder(content)) return true;
+      }
+    }
+  }
+  return lines.some((line, index) => {
+    const match = line.text.match(/^ {0,3}[-*+][ \t]+Working File Cleanup:(.*)$/);
+    return match && recorded({ value: match[1].trim(), nested: /^[ \t]+\S/.test(lines[index + 1]?.text ?? '') });
+  });
+}
+
+function checkTaskRecord(file, mode) {
+  const issues = [];
+  const warnings = [];
+  const add = (code, line, value) => issues.push(value === undefined ? { code, line } : { code, line, value: short(value) });
+  const taskFile = path.resolve(file);
+  const directory = path.dirname(taskFile);
+  const text = readRecord(taskFile, 'task.md');
+  const lines = scan(text, 'task.md');
+  const last = Math.max(1, lines.length);
+
+  const headings = [];
+  for (const [index, line] of lines.entries()) {
+    const heading = line.text && headingOf(line.text);
+    if (heading) headings.push({ ...heading, index, number: line.number });
+  }
+  const matches = (item, heading) => heading.level === item.level &&
+    (item.prefix ? heading.title === item.title || heading.title.startsWith(item.title + ' ') : heading.title === item.title);
+  // 절 본문: 제목 다음 줄부터 다음 1·2단계 제목 전까지다.
+  const sectionOf = item => {
+    const heading = headings.find(candidate => matches(item, candidate));
+    if (!heading) return null;
+    const end = headings.find(candidate => candidate.index > heading.index && candidate.level <= 2);
+    return { heading, lines: lines.slice(heading.index + 1, end ? end.index : lines.length) };
+  };
+  const item = title => outline.find(entry => entry.title === title);
+  const section = title => sectionOf(item(title));
+
+  // 제목과 순서
+  const constraints = section('Constraints');
+  const found = outline.map(entry => headings.filter(heading => matches(entry, heading) && (entry.level !== 3 || (constraints &&
+    heading.index > constraints.heading.index && heading.index <= constraints.heading.index + constraints.lines.length))));
+  let latest = 0;
+  outline.forEach((entry, index) => {
+    const occurrences = found[index];
+    if (!occurrences.length) {
+      if (entry.optional) return;
+      const following = found.slice(index + 1).find(list => list.length)?.[0];
+      add('missing-section', following ? following.number : last, entry.display);
+      return;
+    }
+    if (occurrences.length > 1) add('missing-section', occurrences[1].number, entry.display + ' 중복');
+    if (occurrences[0].number < latest) add('missing-section', occurrences[0].number, entry.display + ' 순서');
+    else latest = occurrences[0].number;
+  });
+
+  // Metadata
+  const metadata = section('Metadata');
+  if (metadata) {
+    for (const [key, valid] of metadataFormats) {
+      const field = fieldIn(metadata.lines, key);
+      if (!field) add('invalid-metadata', metadata.heading.number, key);
+      else if (field.duplicate) add('invalid-metadata', field.duplicate, key);
+      else if (field.value === null || !(key === 'Source' ? field.value !== '' || field.nested : valid(field.value))) {
+        add('invalid-metadata', field.number, key);
+      }
+    }
+  }
+
+  // Task Status
+  const statusHeading = found[outline.indexOf(item('Status:'))][0];
+  const taskStatus = statusHeading ? statusHeading.title.slice('Status:'.length).trim() : null;
+  if (statusHeading && !taskStatuses.includes(taskStatus)) add('invalid-enum', statusHeading.number, 'Status');
+
+  // Acceptance Criteria와 Validation 행
+  const criteria = section('Acceptance Criteria');
+  const acceptance = [];
+  if (criteria) {
+    const ids = new Set();
+    for (const { text: line, number } of criteria.lines) {
+      if (!/^(?:[-*+]|\d+[.)])(?:[ \t]|$)/.test(line)) continue;
+      const match = line.match(/^- \[[ xX]\] (AC\d+)(?=[\s.:)]|$)/);
+      if (!match) {
+        add('ac-id', number);
+        continue;
+      }
+      if (ids.has(match[1])) {
+        add('ac-id', number, match[1]);
+        continue;
+      }
+      ids.add(match[1]);
+      acceptance.push({ id: match[1], number });
+    }
+    if (!acceptance.length && !issues.some(issue => issue.code === 'ac-id')) add('ac-id', criteria.heading.number);
+  }
+  // Criteria 값에서 기준 ID(`AC4a`면 `AC4`)를 한 번 모아 두고 AC마다 찾는다.
+  const validation = section('Validation');
+  const validationTables = validation ? tablesIn(validation.lines, header => header.includes('Criteria')) : [];
+  if (validationTables.length > 1) add('ac-without-validation', validationTables[1].number, '표 중복');
+  const covered = new Set();
+  if (validationTables.length) {
+    const [table] = validationTables;
+    const column = table.header.indexOf('Criteria');
+    for (const { values } of table.rows) {
+      const match = (values[column] ?? '').match(/^(AC\d+)[a-z]*$/);
+      if (match) covered.add(match[1]);
+    }
+  }
+  for (const { id, number } of acceptance) if (!covered.has(id)) add('ac-without-validation', number, id);
+
+  // Workflow 표
+  const workflow = section('Workflow');
+  const rows = new Map();
+  const custom = new Set();
+  if (workflow) {
+    const tables = tablesIn(workflow.lines);
+    const [table] = tables;
+    if (tables.length > 1) add('workflow-row', tables[1].number, '표 중복');
+    if (!table) {
+      add('workflow-row', workflow.heading.number, '표');
+    } else if (table.header.length !== workflowHeader.length || table.header.some((value, index) => value !== workflowHeader[index])) {
+      add('workflow-row', table.number, '열');
+    } else {
+      let order = -1;
+      for (const { values, number } of table.rows) {
+        const [stage, applicability, reason, status, evidence] = values;
+        const name = /^[\w-]{1,40}$/.test(stage ?? '') ? stage : undefined;
+        if (values.length !== workflowHeader.length) {
+          add('workflow-row', number, name);
+          continue;
+        }
+        if (rows.has(stage)) {
+          add('workflow-row', number, stage + ' 중복');
+          continue;
+        }
+        const standard = stages.indexOf(stage);
+        if (standard >= 0) {
+          if (standard < order) add('workflow-row', number, stage + ' 순서');
+          else order = standard;
+        } else if (/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(stage)) {
+          custom.add(stage);
+        } else {
+          add('workflow-row', number, name);
+          continue;
+        }
+        rows.set(stage, { applicability, reason, status, evidence, number });
+        if (!applicabilities.includes(applicability)) add('invalid-enum', number, stage + ' Applicability');
+        if (!executionStatuses.includes(status)) add('invalid-enum', number, stage + ' Status');
+        if (status === 'skipped' && emptyReasons.has(reason)) add('workflow-row', number, stage);
+      }
+      for (const stage of stages) if (!rows.has(stage)) add('workflow-row', table.number, stage);
+    }
+  }
+
+  // Progress. 두 번 있거나 값 목록 밖인 Commit Status는 아래 조건에 쓰지 않는다.
+  const progress = section('Progress');
+  const commitStatus = progress && fieldIn(progress.lines, 'Commit Status');
+  let commitValue = null;
+  if (progress) {
+    if (commitStatus?.duplicate) add('invalid-enum', commitStatus.duplicate, 'Commit Status 중복');
+    else if (!commitStatus || !commitStatuses.includes(commitStatus.value)) add('invalid-enum', commitStatus?.number ?? progress.heading.number, 'Commit Status');
+    else commitValue = commitStatus.value;
+    const resume = fieldIn(progress.lines, 'Resume Stage');
+    if (resume?.duplicate) add('invalid-enum', resume.duplicate, 'Resume Stage 중복');
+    else if (!resume || !(stages.includes(resume.value) || custom.has(resume.value) || resume.value === '없음')) {
+      add('invalid-enum', resume?.number ?? progress.heading.number, 'Resume Stage');
+    }
+  }
+
+  if (mode === 'completion') {
+    const completion = section('Completion Check');
+    const verdict = completion && fieldIn(completion.lines, 'Verdict');
+    let verdictValue = null;
+    if (completion) {
+      if (verdict?.duplicate) add('invalid-enum', verdict.duplicate, 'Verdict 중복');
+      else if (!verdict || !verdicts.includes(verdict.value)) add('invalid-enum', verdict?.number ?? completion.heading.number, 'Verdict');
+      else verdictValue = verdict.value;
+    }
+
+    // done 조건. 값이 중복이거나 enum 밖이면 invalid-enum으로 이미 알렸으므로 여기서 다시 알리지 않는다.
+    if (taskStatus === 'done') {
+      if (verdictValue && verdictValue !== 'ready') add('incomplete-at-done', verdict.number, 'Verdict');
+      if (commitValue && !['committed', 'skipped'].includes(commitValue)) add('incomplete-at-done', commitStatus.number, 'Commit Status');
+      for (const [stage, row] of rows) {
+        if (!executionStatuses.includes(row.status) || !applicabilities.includes(row.applicability)) continue;
+        const done = row.applicability === '필수' ? row.status === 'passed' : ['passed', 'skipped'].includes(row.status);
+        if (!done) add('incomplete-at-done', row.number, stage);
+      }
+    }
+
+    // passed 행의 근거 위치
+    const anchors = anchorsOf(headings);
+    const titles = titleTrie(headings.map(heading => heading.title).filter(Boolean));
+    for (const [stage, row] of rows) {
+      if (row.status !== 'passed') continue;
+      let located = false;
+      let broken = false;
+      for (const raw of new Set(linkTargets(row.evidence))) {
+        const target = raw.trim();
+        if (!target || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(target) || target.startsWith('//')) continue;
+        if (target.startsWith('#')) {
+          if (anchors.has(decode(target.slice(1)))) located = true;
+          else {
+            add('missing-evidence', row.number, target);
+            broken = true;
+          }
+          continue;
+        }
+        const filePart = decode(target.split('#')[0].split('?')[0]);
+        if (!filePart) continue;
+        const relative = path.relative(directory, path.resolve(directory, filePart));
+        if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) continue;
+        if (existsInside(directory, relative)) located = true;
+        else {
+          add('missing-evidence', row.number, target);
+          broken = true;
+        }
+      }
+      if (!located && !broken) located = startsWithTitle(titles, row.evidence.trimStart());
+      if (!located && !broken) add('missing-evidence', row.number, stage);
+    }
+
+    // 판정 줄과 1단계 요청 줄. 요청 줄처럼 보이는 줄은 정확히 하나이고 형식이 맞아야 한다.
+    const review = rows.get('review');
+    if (review?.status === 'passed') {
+      const judgment = judgmentIn(review.reason);
+      const reviewText = readSibling(directory, 'review.md');
+      if (!judgment) add('missing-review-line', review.number, '판정 줄');
+      if (reviewText === null) {
+        add('missing-review-line', review.number, 'review.md');
+      } else {
+        const reviewLines = scan(reviewText, 'review.md');
+        const candidates = reviewLines.filter(line => requestLike.test(line.text));
+        let request = null;
+        if (!candidates.length) {
+          add('missing-review-line', review.number, '1단계 요청');
+        } else if (candidates.length > 1) {
+          add('missing-review-line', review.number, 'review.md:' + candidates[1].number + ' 중복');
+        } else {
+          const [line] = candidates;
+          const match = line.text.match(requestLine);
+          if (!match || !match[2].trim() || (match[1] !== undefined && instant(match[1]) === null)) {
+            add('missing-review-line', review.number, 'review.md:' + line.number);
+          } else {
+            request = { at: match[1] ?? null, number: line.number };
+          }
+        }
+        if (request && judgment && !judgment.late) {
+          if (request.at === null) {
+            const reasoned = line => line.text.includes('순서 미확인(') && /순서 미확인\(\s*[^)\s]/.test(withoutCode(line.text));
+            if (!reviewLines.some(reasoned)) add('missing-review-line', review.number, '순서 미확인');
+          } else if (compareInstants(instant(judgment.at), instant(request.at)) >= 0) {
+            add('judgment-after-request', review.number, 'review.md:' + request.number);
+          }
+        }
+      }
+    }
+
+    // Staging과 작업 파일 정리 기록
+    if (commitValue === 'committed') {
+      const staging = completion && fieldIn(completion.lines, 'Staging');
+      if (staging?.duplicate) add('missing-cleanup-record', staging.duplicate, 'Staging 중복');
+      else if (!recorded(staging)) add('missing-cleanup-record', staging?.number ?? commitStatus.number, 'Staging');
+      const commitText = readSibling(directory, 'commit.md');
+      if (commitText === null) add('missing-cleanup-record', commitStatus.number, 'commit.md');
+      else if (!cleanupRecorded(commitText)) add('missing-cleanup-record', commitStatus.number, 'commit.md Working File Cleanup');
+    } else if (commitValue === 'skipped') {
+      const cleanup = completion && fieldIn(completion.lines, 'Working File Cleanup');
+      if (cleanup?.duplicate) add('missing-cleanup-record', cleanup.duplicate, 'Working File Cleanup 중복');
+      else if (!recorded(cleanup)) add('missing-cleanup-record', cleanup?.number ?? commitStatus.number, 'Working File Cleanup');
+    }
+
+    // 인코딩 손상 의심은 경고다. 정상 문장일 수 있다.
+    for (const line of lines) {
+      if (line.raw.includes(replacementCharacter) || /[가-힣]\?[가-힣]/.test(line.raw)) {
+        warnings.push({ code: 'encoding-suspect', line: line.number });
+      }
+    }
+  }
+
+  const unique = new Map();
+  for (const issue of issues) unique.set(JSON.stringify(issue), issue);
+  const sorted = [...unique.values()].sort((a, b) => a.line - b.line || a.code.localeCompare(b.code) ||
+    String(a.value ?? '').localeCompare(String(b.value ?? '')));
+  return { status: sorted.length ? 'issues' : 'passed', mode, issues: sorted, warnings };
+}
+
+function parseArguments(args) {
+  let file;
+  let mode;
+  for (let index = 0; index < args.length; index++) {
+    if (args[index] === '--mode') {
+      if (mode !== undefined || index + 1 >= args.length) return { mode };
+      mode = args[++index];
+    } else if (file === undefined) {
+      file = args[index];
+    } else {
+      return { mode };
+    }
+  }
+  return { file, mode };
+}
+
+function main() {
+  const { file, mode } = parseArguments(process.argv.slice(2));
+  const shown = modes.includes(mode) ? mode : null;
+  try {
+    if (!file || !shown) throw new InputError('usage');
+    const result = checkTaskRecord(file, mode);
+    console.log(JSON.stringify(result, null, 2));
+    if (result.issues.length) process.exitCode = 1;
+  } catch (error) {
+    // 파일 경로와 원문은 출력에 반복하지 않는다. 숨은 내용·줄 구분 문자 오류에는 그 파일의 줄 번호를 둔다.
+    const reason = { code: error instanceof InputError ? error.code : 'internal' };
+    if (error instanceof InputError && error.file) reason.file = error.file;
+    if (error instanceof InputError && error.line) reason.line = error.line;
+    console.log(JSON.stringify({ status: 'error', mode: shown, issues: [], warnings: [], error: reason }));
+    process.exitCode = 2;
+  }
+}
+
+// 테스트가 값 목록을 가져갈 때는 실행하지 않는다. 직접 실행했을 때만 검사한다.
+const invoked = (() => {
+  try {
+    const same = (a, b) => process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+    return Boolean(process.argv[1]) &&
+      same(fs.realpathSync(path.resolve(process.argv[1])), fs.realpathSync(fileURLToPath(import.meta.url)));
+  } catch {
+    return false;
+  }
+})();
+if (invoked) main();

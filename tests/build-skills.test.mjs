@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { buildSkills, checkPublishedSkills } from '../scripts/build-skills.mjs';
 import { checkSkillFrontmatter, checkLinks, readFences, rewriteMarkdownLinks } from '../scripts/validate-skills.mjs';
 
@@ -472,6 +472,678 @@ test('installed review snapshot checker compares staged content with the last re
   assert.equal(linkedRun.status, 2, linkedRun.stdout);
   assert.match(JSON.parse(linkedRun.stdout).message, /junction/);
   fs.unlinkSync(linked);
+});
+
+/** 설치본 prj-memory-execute를 fixture 안에 복사해 배포된 그대로 쓴다. */
+function installedExecute(t) {
+  const root = fixture(t);
+  const { outputRoot } = buildSkills({ repoRoot: root });
+  const skill = path.join(root, 'installed skill');
+  fs.cpSync(path.join(outputRoot, 'prj-memory-execute'), skill, { recursive: true });
+  return { root, skill };
+}
+
+/** 바꿀 글이 꼭 있어야 한다. 템플릿이 바뀌면 fixture가 조용히 어긋나지 않게 한다. */
+function swap(text, from, to) {
+  assert(typeof from === 'string' ? text.includes(from) : text.search(from) >= 0, 'fixture text not found: ' + from);
+  return text.replace(from, to);
+}
+const linesOf = (text, needle) => text.split('\n').flatMap((line, index) => line.includes(needle) ? [index + 1] : []);
+const lineOf = (text, needle) => {
+  const [line] = linesOf(text, needle);
+  assert(line, 'fixture line not found: ' + needle);
+  return line;
+};
+
+/** templates.md Task 템플릿의 안내 값을 실제 값으로 바꾼 등록 기록이다. */
+function registeredTask(root) {
+  const templates = read(sourceAt(root, 'memory-execute/references/templates.md'));
+  const block = templates.match(/^## Task\n[\s\S]*?^```markdown\n([\s\S]*?)^```$/m)?.[1];
+  assert(block, 'Task template block');
+  let text = block;
+  text = swap(text, '- Plan ID: YYYY-MM-DD-feature', '- Plan ID: 2026-12-10-feature');
+  text = swap(text, /\| \{판단\} \|/g, '| 필수 |');
+  text = swap(text, /\| \{초기 상태\} \|/g, '| pending |');
+  text = swap(text, /^- Commit Status: pending \{.*\}$/m, '- Commit Status: pending');
+  text = swap(text, '- Resume Stage: {첫 적용 단계}', '- Resume Stage: reference');
+  return swap(text, /^\| \{완료 조건\(예: AC1\)\} \|.*$/m, '| AC1 | 명령 | 저장소 root | 통과 |\n| AC2 | 명령 | 저장소 root | 통과 |');
+}
+
+const fixtureJudgment = '판정: 2026-12-10T10:00:01+09:00 · 규약: references/review.md#review-applicability · sha256: 0123456789ab' +
+  ' · 통제·경로: 해당 없음(문서 변경) · 전담: 불필요 · 계획: 같음';
+const reviewRecord = (request, extra = '') => '# 리뷰\n\n## Review Inputs\n\n' + request + '\n최초 대상: Revision 1\n' + extra;
+const requestAt = at => '1단계 요청: ' + at + ' · 보류: 없음';
+
+/** 모든 단계를 마친 done 기록이다. review 행 Reason / Trigger 끝에 판정 줄을 둔다. */
+function doneTask(registered, judgment = fixtureJudgment) {
+  const rows = [
+    '| reference | 해당 없음 | 조사 근거가 이미 있음 | skipped | 없음 |',
+    '| design-guide-update | 필수 | 정본 계약 반영 | passed | [설계 반영](./design-guide-update.md) |',
+    '| implementation | 필수 | 문서 변경 | passed | [구현](./implementation.md) |',
+    '| review | 필수 | 판정 기준이 바뀐다. ' + judgment + ' | passed | [리뷰](./review.md) |',
+    '| review-action | 필요 시 | actionable finding 발생 | skipped | finding 없음 |',
+    '| test | 필수 | 완료 조건 검증 | passed | [테스트](./test.md) |',
+    '| guide-update | 필요 시 | 공유 안내 영향 | skipped | 영향 없음 |',
+    '| refactor | 해당 없음 | 정리 요청 없음 | skipped | 없음 |',
+    '| commit-check | 필수 | Git 변경 | passed | [Completion Check](#completion-check). ready |',
+    '| commit | 필요 시 | auto 정책과 실제 변경 | passed | [커밋](./commit.md) 0123456 |',
+  ];
+  let text = swap(registered, '## Status: pending', '## Status: done');
+  text = swap(text, /(\| Stage \| Applicability \| Reason \/ Trigger \| Status \| Evidence \|\n\|[^\n]*\n)(?:\|[^\n]*\n)+/,
+    (match, head) => head + rows.join('\n') + '\n');
+  text = swap(text, '- Verdict: pending', '- Verdict: ready');
+  text = swap(text, '- Staging: 아직 수행하지 않음', '- Staging: 명시 후보 3개');
+  text = swap(text, '- Commit Status: pending', '- Commit Status: committed');
+  return swap(text, '- Resume Stage: reference', '- Resume Stage: 없음');
+}
+
+const doneFiles = (changes = {}) => ({
+  'design-guide-update.md': '# 설계 반영\n',
+  'implementation.md': '# 구현\n',
+  'test.md': '# 테스트\n',
+  'review.md': reviewRecord(requestAt('2026-12-10T10:00:05+09:00')),
+  'commit.md': '# 커밋\n\n## Working File Cleanup\n\n- 지운 것: work/commit-intent.json\n',
+  ...changes,
+});
+
+/** 기록 폴더 하나를 만들어 검사기를 실행한다. 검사기가 폴더를 바꾸지 않았는지도 확인한다. */
+function recordRunner(root, checker) {
+  let serial = 0;
+  return (text, mode, files = {}, options = {}) => {
+    const folder = path.join(root, 'records', 'T' + String(++serial).padStart(3, '0') + '-fixture');
+    write(path.join(folder, 'task.md'), text);
+    for (const [name, content] of Object.entries(files)) if (content !== null) write(path.join(folder, name), content);
+    options.prepare?.(folder);
+    const before = options.prepare ? null : snapshot(folder);
+    const run = spawnSync(process.execPath, [checker, path.join(folder, 'task.md'), '--mode', mode],
+      { cwd: folder, encoding: 'utf8', timeout: 5000 });
+    if (before) assert.deepEqual(snapshot(folder), before);
+    assert.equal(read(path.join(folder, 'task.md')), text);
+    return { run, folder };
+  };
+}
+
+function expectRecord({ run }, exit, issues = [], warnings = []) {
+  assert.equal(run.status, exit, run.error?.message ?? run.stdout + run.stderr);
+  const result = JSON.parse(run.stdout);
+  assert.equal(result.status, ['passed', 'issues', 'error'][exit]);
+  if (exit < 2) {
+    assert.deepEqual(result.issues.map(({ code, line, value }) => value === undefined ? [code, line] : [code, line, value]), issues);
+    assert.deepEqual(result.warnings, warnings.map(line => ({ code: 'encoding-suspect', line })));
+  }
+  return result;
+}
+
+test('installed task record checker reports registration and completion issues by line', t => {
+  const { root, skill } = installedExecute(t);
+  const guide = path.join(skill, 'references/commit-check.md');
+  assert.match(read(guide), /\[검사기\]\(check-task-record\.mjs\)/);
+  const checker = path.join(skill, 'references/check-task-record.mjs');
+  assert.deepEqual(fs.readFileSync(checker), fs.readFileSync(sourceAt(root, 'memory-execute/references/check-task-record.mjs')));
+  const check = recordRunner(root, checker);
+  const base = registeredTask(root);
+
+  // 템플릿을 채운 기록은 두 모드 모두 통과한다.
+  expectRecord(check(base, 'registration'), 0);
+  expectRecord(check(base, 'completion'), 0);
+
+  // C99: 제목 누락(줄은 다음 제목), Validation 행이 없는 AC. 펜스 안 제목은 제목이 아니다.
+  let text = swap(swap(base, '## Scope\n', ''), '- [ ] AC2. ', '- [ ] AC3. 추가 조건\n- [ ] AC2. ');
+  expectRecord(check(text, 'registration'), 1, [['missing-section', lineOf(text, '## Dependencies'), '## Scope'],
+    ['ac-without-validation', lineOf(text, '- [ ] AC3.'), 'AC3']]);
+  text = swap(base, '## Scope\n', '```text\n## Scope\n```\n');
+  expectRecord(check(text, 'registration'), 1, [['missing-section', lineOf(text, '## Dependencies'), '## Scope']]);
+  text = swap(base, '## Decision Summary\n', '## Goal\n\n## Decision Summary\n');
+  expectRecord(check(text, 'registration'), 1, [['missing-section', linesOf(text, '## Goal')[1], '## Goal 중복']]);
+  text = base.replace('## Goal\n', '## TEMP\n').replace('## Decision Summary\n', '## Goal\n').replace('## TEMP\n', '## Decision Summary\n');
+  expectRecord(check(text, 'registration'), 1, [['missing-section', lineOf(text, '## Decision Summary'), '## Decision Summary 순서']]);
+  text = swap(base, '### Must Not\n', '');
+  expectRecord(check(text, 'registration'), 1, [['missing-section', lineOf(text, '### Ask First'), '### Must Not']]);
+  expectRecord(check(swap(swap(base, '## Bug Investigation\n', ''), '### Ask First\n', ''), 'registration'), 0);
+
+  // Metadata 키와 값
+  const metadataCase = (from, to, key, needle = to.split('\n').at(-1)) => {
+    const changed = swap(base, from, to);
+    expectRecord(check(changed, 'registration'), 1, [['invalid-metadata', lineOf(changed, needle), key]]);
+  };
+  metadataCase('- Plan ID: 2026-12-10-feature', '- Plan ID: feature', 'Plan ID');
+  metadataCase('- Phase ID: P01-phase', '- Phase ID: P1-phase', 'Phase ID');
+  metadataCase('- Task ID: P01-T01', '- Task ID: P01-T1', 'Task ID');
+  metadataCase('- Task ID: P01-T01\n', '', 'Task ID', '## Metadata');
+  metadataCase('- Blueprint Revision: 1', '- Blueprint Revision: 0', 'Blueprint Revision');
+  metadataCase('- Commit Policy: auto', '- Commit Policy: always', 'Commit Policy');
+  metadataCase(/^- Type: .*$/m, '- Type: 기능\n- Type: 문서', 'Type');
+  metadataCase(/^- Source: .*$/m, '- Source:', 'Source');
+  expectRecord(check(swap(base, /^- Source: .*$/m, '- Source:\n  - [결정](../decision.md)'), 'registration'), 0);
+
+  // 상태 칸은 enum 값 하나다. 수식어나 괄호 설명도 enum 밖이다.
+  for (const value of ['complete', 'done(제한)', 'done (부분)']) {
+    text = swap(base, '## Status: pending', '## Status: ' + value);
+    expectRecord(check(text, 'registration'), 1, [['invalid-enum', lineOf(text, '## Status:'), 'Status']]);
+  }
+
+  // AC ID와 Validation 행
+  text = swap(base, '- [ ] AC2. ', '- [ ] 2. ');
+  expectRecord(check(text, 'registration'), 1, [['ac-id', lineOf(text, '- [ ] 2.')]]);
+  text = swap(base, '- [ ] AC2. ', '- AC2. ');
+  expectRecord(check(text, 'registration'), 1, [['ac-id', lineOf(text, '- AC2.')]]);
+  text = swap(base, '- [ ] AC2. ', '- [x] AC1. ');
+  expectRecord(check(text, 'registration'), 1, [['ac-id', lineOf(text, '- [x] AC1.'), 'AC1']]);
+  text = base.replace(/^- \[ \] AC[12]\. .*\n/gm, '');
+  expectRecord(check(text, 'registration'), 1, [['ac-id', lineOf(text, '## Acceptance Criteria')]]);
+  expectRecord(check(swap(base, '| AC2 | 명령', '| AC2a | 명령'), 'registration'), 0);
+  expectRecord(check(swap(base, '- [ ] AC2. ', '  - AC1의 세부 조건\n- [ ] AC2. '), 'registration'), 0);
+  text = swap(base, '| AC2 | 명령', '| AC20 | 명령');
+  expectRecord(check(text, 'registration'), 1, [['ac-without-validation', lineOf(text, '- [ ] AC2.'), 'AC2']]);
+
+  // Workflow 표
+  const header = '| Stage | Applicability | Reason / Trigger | Status | Evidence |';
+  text = swap(base, header, '| Stage | Applicability | Reason | Status | Evidence |');
+  expectRecord(check(text, 'registration'), 1, [['workflow-row', lineOf(text, '| Stage |'), '열']]);
+  text = swap(base, /^\| review \| .*\n/m, '');
+  expectRecord(check(text, 'registration'), 1, [['workflow-row', lineOf(text, header), 'review']]);
+  text = swap(base, /^(\| test \| .*\n)/m, '$1$1');
+  expectRecord(check(text, 'registration'), 1, [['workflow-row', linesOf(text, '| test |')[1], 'test 중복']]);
+  text = swap(base, /^(\| implementation \| .*\n)(\| review \| .*\n)/m, '$2$1');
+  expectRecord(check(text, 'registration'), 1, [['workflow-row', lineOf(text, '| implementation |'), 'implementation 순서']]);
+  text = swap(base, /^(\| commit \| )/m, '| Deploy | 필수 | 배포 | pending | 수행 시 deploy.md |\n$1');
+  expectRecord(check(text, 'registration'), 1, [['workflow-row', lineOf(text, '| Deploy |'), 'Deploy']]);
+  text = swap(base, /^(\| commit \| )/m, '| deploy | 필수 | 표준 단계로 담을 수 없는 배포 | pending | 수행 시 deploy.md |\n$1');
+  expectRecord(check(swap(text, '- Resume Stage: reference', '- Resume Stage: deploy'), 'registration'), 0);
+  expectRecord(check(swap(base, '- Resume Stage: reference', '- Resume Stage: deploy'), 'registration'), 1,
+    [['invalid-enum', lineOf(base, '- Resume Stage:'), 'Resume Stage']]);
+  for (const reason of ['없음', '-', '']) {
+    text = swap(base, /^\| refactor \| .*$/m, '| refactor | 해당 없음 | ' + reason + ' | skipped | 없음 |');
+    expectRecord(check(text, 'registration'), 1, [['workflow-row', lineOf(text, '| refactor |'), 'refactor']]);
+  }
+  text = swap(base, /^\| refactor \| 필수 \|/m, '| refactor | 필요 |');
+  expectRecord(check(text, 'registration'), 1, [['invalid-enum', lineOf(text, '| refactor |'), 'refactor Applicability']]);
+  text = swap(base, /^(\| review \| 필수 \| [^|]* \| )pending/m, '$1passed (부분)');
+  expectRecord(check(text, 'registration'), 1, [['invalid-enum', lineOf(text, '| review |'), 'review Status']]);
+  text = swap(base, /^\| Stage \|[\s\S]*?^\| commit \| .*\n/m, '단계 표 없음\n');
+  expectRecord(check(text, 'registration'), 1, [['workflow-row', lineOf(text, '## Workflow'), '표']]);
+
+  // Progress의 상태 칸
+  text = swap(base, '- Commit Status: pending', '- Commit Status: none');
+  expectRecord(check(text, 'registration'), 1, [['invalid-enum', lineOf(text, '- Commit Status:'), 'Commit Status']]);
+  text = swap(base, '- Commit Status: pending', '- Commit Status: pending {pending / prepared}');
+  expectRecord(check(text, 'registration'), 1, [['invalid-enum', lineOf(text, '- Commit Status:'), 'Commit Status']]);
+  text = swap(base, '- Resume Stage: reference', '- Resume Stage: done');
+  expectRecord(check(text, 'registration'), 1, [['invalid-enum', lineOf(text, '- Resume Stage:'), 'Resume Stage']]);
+
+  // 숨은 내용: 인라인 코드 안의 표기와 줄 맨 앞의 주석은 글이다(코드를 닫는 백틱 앞의 백슬래시도 글).
+  // 그 밖의 HTML 태그·주석·자동 링크, 닫히지 않은 펜스, 줄 끝이 아닌 CR·U+2028·U+2029는 입력 오류이고 그 줄을 낸다.
+  expectRecord(check(swap(base, '## Decision Summary\n', '주석 표기 `<!--`와 ``a ` <!-- b``는 설명이다. 경로 `C:\\temp\\`와 `<!--`도 글이다.\n\n' +
+    '`<!--`는 [규약](./rules.md)에 있다.\n\n<!-- 메모 -->\n\n<!--\n여러 줄 메모\n-->\n\n## Decision Summary\n'), 'registration'), 0);
+  // 정보 문자열에 백틱이 있는 줄은 펜스가 아니라서 뒤의 제목이 보인다.
+  expectRecord(check(swap(base, '## Scope\n', '```a`b\n## Scope\n'), 'registration'), 0);
+  const nbsp = String.fromCharCode(0xa0);
+  const lineSeparator = String.fromCharCode(0x2028);
+  for (const [added, code] of [['본문 <!-- 숨김 --> 끝\n', 'html-block'], ['<details>\n\n숨김\n\n</details>\n', 'html-block'],
+    ['`열린 코드 <!-- 숨김 -->\n', 'html-block'], ['- <details>\n', 'html-block'], ['> <div hidden>\n', 'html-block'],
+    ['보이는 글 <span hidden>숨김</span>\n', 'html-block'], ['자동 링크 <https://example.invalid>\n', 'html-block'],
+    ['이스케이프 \\`<!-- 숨김 -->\\` 끝\n', 'html-block'], ['<!-- 메모 --> 보이는 글\n', 'html-block'],
+    ['```text\n열린 펜스\n', 'unclosed-block'], ['```text\n펜스\n```' + nbsp + '\n', 'unclosed-block'], ['<!-- 열린 주석\n', 'unclosed-block'],
+    ['줄 안의 CR\r끝\n', 'line-separator'], ['줄 안의 구분' + lineSeparator + '끝\n', 'line-separator']]) {
+    const result = expectRecord(check(swap(base, '## Decision Summary\n', added + '\n## Decision Summary\n'), 'registration'), 2);
+    assert.deepEqual(result.error, { code, file: 'task.md', line: lineOf(base, '## Decision Summary') }, JSON.stringify(added));
+  }
+
+  // 같은 필드·표가 두 번 있으면 둘째를 알린다. 다른 글머리표나 1~3칸 들여쓴 같은 키 줄도 센다.
+  text = swap(base, '- Commit Status: pending', '- Commit Status: pending\n* Commit Status: committed');
+  expectRecord(check(text, 'registration'), 1, [['invalid-enum', lineOf(text, '* Commit Status:'), 'Commit Status 중복']]);
+  text = swap(base, '- Resume Stage: reference', ' - Resume Stage: reference');
+  expectRecord(check(text, 'registration'), 1, [['invalid-enum', lineOf(text, ' - Resume Stage:'), 'Resume Stage']]);
+  text = swap(base, '- Type: ', '+ Type: 문서\n- Type: ');
+  expectRecord(check(text, 'registration'), 1, [['invalid-metadata', lineOf(text, '- Type:'), 'Type']]);
+  const workflowTable = base.match(/^\| Stage \| Applicability \|[\s\S]*?^\| commit \| .*\n/m)[0];
+  text = swap(base, workflowTable, workflowTable + '\n' + workflowTable);
+  expectRecord(check(text, 'registration'), 1, [['workflow-row', linesOf(text, '| Stage | Applicability |')[1], '표 중복']]);
+  const validationTable = base.match(/^\| Criteria \|[\s\S]*?^\| AC2 \| .*\n/m)[0];
+  text = swap(base, validationTable, validationTable + '\n' + validationTable);
+  expectRecord(check(text, 'registration'), 1, [['ac-without-validation', linesOf(text, '| Criteria |')[1], '표 중복']]);
+  // 표 칸: 바로 앞이 백슬래시인 파이프는 칸을 나누지 않는다. 탭으로 4칸 이상 들여쓴 줄은 표 행이 아니다.
+  text = swap(swap(base, '- [ ] AC2. ', '- [ ] AC9. 들여쓴 행만 있음\n- [ ] AC2. '), validationTable, validationTable + ' \t| AC9 | 명령 | 저장소 root | 통과 |\n');
+  expectRecord(check(text, 'registration'), 1, [['ac-without-validation', lineOf(text, '- [ ] AC9.'), 'AC9']]);
+
+  // 완료 기록
+  const done = doneTask(base);
+  expectRecord(check(done, 'completion', doneFiles()), 0);
+  expectRecord(check(done, 'registration', doneFiles()), 0);
+
+  // C100: done인데 필요 시 단계가 pending. registration은 done 조건을 보지 않는다.
+  text = swap(done, '| guide-update | 필요 시 | 공유 안내 영향 | skipped | 영향 없음 |', '| guide-update | 필요 시 | 공유 안내 영향 | pending | 수행 시 guide-update.md |');
+  expectRecord(check(text, 'completion', doneFiles()), 1, [['incomplete-at-done', lineOf(text, '| guide-update |'), 'guide-update']]);
+  expectRecord(check(text, 'registration', doneFiles()), 0);
+  text = swap(done, '| test | 필수 | 완료 조건 검증 | passed | [테스트](./test.md) |', '| test | 필수 | 완료 조건 검증 | skipped | 생략 |');
+  expectRecord(check(text, 'completion', doneFiles()), 1, [['incomplete-at-done', lineOf(text, '| test |'), 'test']]);
+  text = swap(done, '- Verdict: ready', '- Verdict: blocked');
+  expectRecord(check(text, 'completion', doneFiles()), 1, [['incomplete-at-done', lineOf(text, '- Verdict:'), 'Verdict']]);
+  text = swap(done, '- Verdict: ready', '- Verdict: done');
+  expectRecord(check(text, 'completion', doneFiles()), 1, [['invalid-enum', lineOf(text, '- Verdict:'), 'Verdict']]);
+  expectRecord(check(text, 'registration', doneFiles()), 0);
+  text = swap(done, '- Commit Status: committed', '- Commit Status: prepared');
+  expectRecord(check(text, 'completion', doneFiles()), 1, [['incomplete-at-done', lineOf(text, '- Commit Status:'), 'Commit Status']]);
+  // 뒤에 같은 필드가 하나 더 있으면 어느 값도 쓰지 않고 중복을 알린다.
+  text = swap(done, '- Verdict: ready', '- Verdict: ready\n* Verdict: blocked');
+  expectRecord(check(text, 'completion', doneFiles()), 1, [['invalid-enum', lineOf(text, '* Verdict:'), 'Verdict 중복']]);
+  text = swap(done, '- Staging: 명시 후보 3개', '- Staging: 명시 후보 3개\n- Staging: 아직 수행하지 않음');
+  expectRecord(check(text, 'completion', doneFiles()), 1, [['missing-cleanup-record', linesOf(text, '- Staging:')[1], 'Staging 중복']]);
+  // 바로 앞이 백슬래시인 파이프는 칸을 나누지 않아 행이 다섯 칸으로 남는다.
+  expectRecord(check(swap(done, '[구현](./implementation.md) |', '[구현](./implementation.md) a\\\\|b |'), 'completion', doneFiles()), 0);
+
+  // passed 행의 근거 위치. 폴더 밖 링크와 URL은 근거로 세지 않는다.
+  const evidenceCase = (row, evidence, expected, files = doneFiles()) => {
+    const changed = swap(done, new RegExp('^(\\| ' + row + ' \\| [^|]* \\| [^|]* \\| passed \\| ).*$', 'm'), '$1' + evidence + ' |');
+    expectRecord(check(changed, 'completion', files), expected.length ? 1 : 0,
+      expected.map(value => ['missing-evidence', lineOf(changed, '| ' + row + ' |'), value]));
+  };
+  evidenceCase('test', '[테스트](./missing.md)', ['./missing.md']);
+  evidenceCase('test', '[테스트](./missing.md) · [테스트](./test.md)', ['./missing.md']);
+  write(path.join(root, 'records/T999-other/test.md'), '# 다른 Task\n');
+  evidenceCase('test', '[다른 Task](../T999-other/test.md)', ['test']);
+  evidenceCase('implementation', '[PR](https://example.invalid/pr/1)', ['implementation']);
+  evidenceCase('commit-check', '[Completion Check](#no-such). ready', ['#no-such']);
+  evidenceCase('commit-check', 'Completion Check. ready', []);
+  evidenceCase('commit-check', 'Completion Checked', ['commit-check']);
+  evidenceCase('test', '[스냅샷](./evidence/snapshot-r1.txt)', [], doneFiles({ 'evidence/snapshot-r1.txt': 'a\n' }));
+  evidenceCase('test', '[테스트](<./test report.md>) · [같은 파일](./test%20report.md "제목")', [], doneFiles({ 'test report.md': 'a\n' }));
+  evidenceCase('test', '[폴더](./evidence)', ['./evidence'], doneFiles({ 'evidence/a.txt': 'a\n' }));
+  // 출력 값은 서식 문자(예: 양방향 제어)를 지우고 코드 포인트 단위로 80자에서 자른다.
+  const emoji = String.fromCodePoint(0x1f600);
+  evidenceCase('test', '[테스트](./ab' + String.fromCharCode(0x202e) + emoji.repeat(100) + '.md)', [[...('./ab' + emoji.repeat(100))].slice(0, 80).join('') + '…']);
+  // 링크 너머에 같은 이름의 파일이 있어도 따라가지 않는다.
+  write(path.join(root, 'records/T999-other/implementation.md'), '# 링크 너머\n');
+  const linkedEvidence = swap(done, '[구현](./implementation.md)', '[구현](./linked/implementation.md)');
+  const linkedRun = check(linkedEvidence, 'completion', doneFiles(), {
+    prepare: folder => fs.symlinkSync(path.join(root, 'records/T999-other'), path.join(folder, 'linked'), process.platform === 'win32' ? 'junction' : 'dir'),
+  });
+  expectRecord(linkedRun, 1, [['missing-evidence', lineOf(linkedEvidence, '| implementation |'), './linked/implementation.md']]);
+  fs.unlinkSync(path.join(linkedRun.folder, 'linked'));
+
+  // 판정 줄과 1단계 요청 줄(C101)
+  const reviewLine = lineOf(done, '| review |');
+  expectRecord(check(swap(done, ' ' + fixtureJudgment, ''), 'completion', doneFiles()), 1, [['missing-review-line', reviewLine, '판정 줄']]);
+  expectRecord(check(swap(done, ' · 계획: 같음', ''), 'completion', doneFiles()), 1, [['missing-review-line', reviewLine, '판정 줄']]);
+  expectRecord(check(swap(done, '전담: 불필요', '전담: 모름'), 'completion', doneFiles()), 1, [['missing-review-line', reviewLine, '판정 줄']]);
+  expectRecord(check(done, 'completion', doneFiles({ 'review.md': null })), 1,
+    [['missing-evidence', reviewLine, './review.md'], ['missing-review-line', reviewLine, 'review.md']]);
+  // 요청 줄처럼 보이는 줄(목록·인용 표시 뒤 포함)은 펜스·주석 밖에 하나뿐이고, 줄 전체가 형식에 맞아야 한다.
+  expectRecord(check(done, 'completion', doneFiles({ 'review.md': '# 리뷰\n\n```text\n' + requestAt('2026-12-10T10:00:05+09:00') + '\n```\n' })), 1,
+    [['missing-review-line', reviewLine, '1단계 요청']]);
+  for (const request of ['- ' + requestAt('2026-12-10T10:00:05+09:00'), '> ' + requestAt('2026-12-10T10:00:05+09:00'),
+    '1단계 요청: 2026-12-10T10:00 · 보류: 없음', '1단계 요청: 2026-12-10T10:00:05+09:00 · 보류: ', '1단계 요청: 2026-12-10T10:00:05+09:00 · 보류:  ',
+    requestAt('2026-02-29T10:00:05+09:00'), requestAt('2026-12-10T24:00:00+09:00'), requestAt('2026-12-10T10:00:05+24:00'),
+    '1단계 요청: 미확인() · 보류: 없음']) {
+    expectRecord(check(done, 'completion', doneFiles({ 'review.md': reviewRecord(request) })), 1, [['missing-review-line', reviewLine, 'review.md:5']]);
+  }
+  const requestCase = (request, judgment, late) => {
+    const changed = swap(done, fixtureJudgment, judgment);
+    expectRecord(check(changed, 'completion', doneFiles({ 'review.md': reviewRecord(requestAt(request)) })), late ? 1 : 0,
+      late ? [['judgment-after-request', reviewLine, 'review.md:5']] : []);
+  };
+  const judgmentAt = at => fixtureJudgment.replace('2026-12-10T10:00:01+09:00', at);
+  requestCase('2026-12-10T10:00:00+09:00', fixtureJudgment, true);
+  requestCase('2026-12-10T10:00:01+09:00', fixtureJudgment, true);
+  requestCase('2026-12-10T01:30:00+00:00', fixtureJudgment, false);
+  requestCase('2026-12-10T00:59:59+00:00', fixtureJudgment, true);
+  requestCase('2026-12-10T10:00:01.50+09:00', judgmentAt('2026-12-10T10:00:01.5+09:00'), true);
+  requestCase('2026-12-10T10:00:01.51+09:00', judgmentAt('2026-12-10T10:00:01.5+09:00'), false);
+  requestCase('2026-12-10T10:00:00+09:00', fixtureJudgment + ' · 시점: 첫 리뷰 뒤', false);
+  // 판정 줄이 여럿이면 형식이 맞는 마지막 줄을 쓴다.
+  requestCase('2026-12-10T10:00:03+09:00', judgmentAt('2026-12-10T10:00:09+09:00').replace(' · 계획: 같음', '') + ' ' + fixtureJudgment, false);
+  requestCase('2026-12-10T10:00:03+09:00', fixtureJudgment + ' ' + judgmentAt('2026-12-10T10:00:09+09:00'), true);
+  // 두 번째 요청 줄이 있으면 어느 줄로도 비교하지 않는다(첫 줄 형식이 틀려도 뒤 줄로 대신하지 않는다).
+  const twice = reviewRecord('1단계 요청: 2026-12-10T10:00:00+09:00 · 보류: ', '\n## Review Round 2\n\n' + requestAt('2026-12-10T11:00:00+09:00') + '\n');
+  expectRecord(check(swap(done, fixtureJudgment, judgmentAt('2026-12-10T10:30:00+09:00')), 'completion', doneFiles({ 'review.md': twice })), 1,
+    [['missing-review-line', reviewLine, 'review.md:' + linesOf(twice, '1단계 요청:')[1] + ' 중복']]);
+  // 판정 시각도 실제 날짜·시각이어야 한다(윤년 반영). sha256 12자는 대소문자를 가리지 않는다.
+  for (const at of ['2026-02-30T10:00:01+09:00', '2026-12-10T10:60:01+09:00', '2026-12-10T10:00:01+09:60']) {
+    expectRecord(check(swap(done, fixtureJudgment, judgmentAt(at)), 'completion', doneFiles()), 1, [['missing-review-line', reviewLine, '판정 줄']]);
+  }
+  requestCase('2024-02-29T10:00:05+09:00', judgmentAt('2024-02-29T10:00:01+09:00'), false);
+  expectRecord(check(swap(done, 'sha256: 0123456789ab', 'sha256: 0123456789AB'), 'completion', doneFiles()), 0);
+  const unconfirmed = reviewRecord('1단계 요청: 미확인(전송 기록 없음) · 보류: 없음');
+  expectRecord(check(done, 'completion', doneFiles({ 'review.md': unconfirmed })), 1, [['missing-review-line', reviewLine, '순서 미확인']]);
+  expectRecord(check(done, 'completion', doneFiles({ 'review.md': unconfirmed + '\n## Limitations\n\n- 순서 미확인(최초 요청 기록 없음)\n' })), 0);
+  // 이유가 비었거나 인라인 코드 안에만 있는 `순서 미확인(`은 기록이 아니다.
+  for (const limitation of ['- 순서 미확인()\n', '- 순서 미확인( )\n', '- `순서 미확인(최초 요청 기록 없음)`\n']) {
+    expectRecord(check(done, 'completion', doneFiles({ 'review.md': unconfirmed + '\n## Limitations\n\n' + limitation })), 1,
+      [['missing-review-line', reviewLine, '순서 미확인']]);
+  }
+  expectRecord(check(done, 'registration', doneFiles({ 'review.md': null })), 0);
+  // review.md·commit.md도 숨은 내용이 있으면 입력 오류다. 오류에는 그 파일과 줄을 둔다.
+  const hiddenReview = reviewRecord(requestAt('2026-12-10T10:00:05+09:00'), '\n<details>\n\n' + requestAt('2026-12-10T09:00:00+09:00') + '\n\n</details>\n');
+  assert.deepEqual(expectRecord(check(done, 'completion', doneFiles({ 'review.md': hiddenReview })), 2).error,
+    { code: 'html-block', file: 'review.md', line: lineOf(hiddenReview, '<details>') });
+  assert.deepEqual(expectRecord(check(done, 'completion', doneFiles({ 'commit.md': '# 커밋\n\n```text\n## Working File Cleanup\n\n- 지운 것: work/\n' })), 2).error,
+    { code: 'unclosed-block', file: 'commit.md', line: 3 });
+
+  // Staging과 작업 파일 정리 기록
+  text = swap(done, '- Staging: 명시 후보 3개', '- Staging: 아직 수행하지 않음');
+  expectRecord(check(text, 'completion', doneFiles()), 1, [['missing-cleanup-record', lineOf(text, '- Staging:'), 'Staging']]);
+  const commitLine = lineOf(done, '- Commit Status:');
+  expectRecord(check(done, 'completion', doneFiles({ 'commit.md': null })), 1,
+    [['missing-evidence', lineOf(done, '| commit |'), './commit.md'], ['missing-cleanup-record', commitLine, 'commit.md']]);
+  for (const record of ['# 커밋\n\n- Commit: 0123456\n', '# 커밋\n\n## Working File Cleanup\n\n아직 수행하지 않음\n',
+    '# 커밋\n\n## Working File Cleanup\n\n## 다음\n\n- 지운 것: work/\n', '# 커밋\n\n```text\n## Working File Cleanup\n\n- 지운 것: work/\n```\n']) {
+    expectRecord(check(done, 'completion', doneFiles({ 'commit.md': record })), 1, [['missing-cleanup-record', commitLine, 'commit.md Working File Cleanup']]);
+  }
+  expectRecord(check(done, 'completion', doneFiles({ 'commit.md': '# 커밋\n\n- Working File Cleanup: work/ 지움\n' })), 0);
+  expectRecord(check(done, 'completion', doneFiles({ 'commit.md': '# 커밋\n\n- Working File Cleanup:\n  - work/ 지움\n' })), 0);
+  // 템플릿 안내 문구(`{`로 시작)는 기록이 아니다. commit 보고 줄은 templates.md의 Stage Report에서 가져온다.
+  const templateCleanup = read(sourceAt(root, 'memory-execute/references/templates.md')).match(/^- Working File Cleanup: \{.*\}$/m)?.[0];
+  assert(templateCleanup, 'Stage Report commit cleanup line');
+  for (const record of ['# 커밋\n\n' + templateCleanup + '\n', '# 커밋\n\n## Working File Cleanup\n\n' + templateCleanup.slice('- Working File Cleanup: '.length) + '\n']) {
+    expectRecord(check(done, 'completion', doneFiles({ 'commit.md': record })), 1, [['missing-cleanup-record', commitLine, 'commit.md Working File Cleanup']]);
+  }
+  text = swap(done, '- Staging: 명시 후보 3개', '- Staging: {명시 후보와 staged 확인}');
+  expectRecord(check(text, 'completion', doneFiles()), 1, [['missing-cleanup-record', lineOf(text, '- Staging:'), 'Staging']]);
+  let skipped = swap(done, '- Commit Status: committed', '- Commit Status: skipped');
+  skipped = swap(skipped, '| commit | 필요 시 | auto 정책과 실제 변경 | passed | [커밋](./commit.md) 0123456 |', '| commit | 필요 시 | 커밋 정책 none | skipped | 커밋 없는 완료 |');
+  expectRecord(check(skipped, 'completion', doneFiles({ 'commit.md': null })), 1,
+    [['missing-cleanup-record', lineOf(skipped, '- Working File Cleanup:'), 'Working File Cleanup']]);
+  expectRecord(check(swap(skipped, /^- Working File Cleanup: .*$/m, '- Working File Cleanup: work/ 지움, 끊긴 링크 없음'), 'completion', doneFiles({ 'commit.md': null })), 0);
+  expectRecord(check(swap(skipped, /^- Working File Cleanup: .*$/m, '- Working File Cleanup: {정리 결과}'), 'completion', doneFiles({ 'commit.md': null })), 1,
+    [['missing-cleanup-record', lineOf(skipped, '- Working File Cleanup:'), 'Working File Cleanup']]);
+  text = swap(skipped, /^- Working File Cleanup: .*$/m, '- Working File Cleanup: work/ 지움\n- Working File Cleanup: 아직 수행하지 않음');
+  expectRecord(check(text, 'completion', doneFiles({ 'commit.md': null })), 1,
+    [['missing-cleanup-record', linesOf(text, '- Working File Cleanup:')[1], 'Working File Cleanup 중복']]);
+
+  // C102: 인코딩 손상 의심은 completion의 경고다. exit를 바꾸지 않는다.
+  const replacement = String.fromCharCode(0xfffd);
+  text = swap(done, '## Change Log\n', '## Change Log\n\n- 메모: 깨진 글자 ' + replacement + ' 있음\n- 메모: 가?나 확인\n- 메모: 정말? 그렇다\n');
+  expectRecord(check(text, 'completion', doneFiles()), 0, [], [lineOf(text, '깨진 글자'), lineOf(text, '가?나')]);
+  expectRecord(check(text, 'registration', doneFiles()), 0);
+
+  // 입력 오류: 인자, 파일 종류·크기·인코딩, 경로의 링크, 같은 폴더의 review.md 종류. 경로와 원문을 출력하지 않는다.
+  const task = path.join(check(base, 'registration').folder, 'task.md');
+  const errorRun = (args, error, options = {}) => {
+    const run = spawnSync(process.execPath, [checker, ...args], { encoding: 'utf8', timeout: 5000, ...options });
+    assert.equal(run.status, 2, run.stdout + run.stderr);
+    const result = JSON.parse(run.stdout);
+    assert.deepEqual([result.status, result.issues, result.warnings, result.error], ['error', [], [], error]);
+    assert(!run.stdout.includes('records') && !run.stdout.includes('Task:'), run.stdout);
+    return result;
+  };
+  for (const args of [[], [task], [task, '--mode'], [task, '--mode', 'final'], [task, '--mode', 'registration', 'extra'],
+    ['--mode', 'registration', '--mode', 'completion', task]]) errorRun(args, { code: 'usage' });
+  expectRecord({ run: spawnSync(process.execPath, [checker, '--mode', 'registration', task], { encoding: 'utf8', timeout: 5000 }) }, 0);
+  errorRun([path.join(path.dirname(task), 'missing.md'), '--mode', 'registration'], { code: 'ENOENT', file: 'task.md' });
+  errorRun([path.dirname(task), '--mode', 'registration'], { code: 'not-regular-file', file: 'task.md' });
+  const odd = path.join(root, 'records', 'odd');
+  write(path.join(odd, 'large.md'), 'a'.repeat(2 * 1024 * 1024 + 1));
+  write(path.join(odd, 'binary.md'), Buffer.from([0x23, 0x20, 0xff, 0x0a]));
+  errorRun([path.join(odd, 'large.md'), '--mode', 'registration'], { code: 'too-large', file: 'task.md' });
+  errorRun([path.join(odd, 'binary.md'), '--mode', 'registration'], { code: 'invalid-utf8', file: 'task.md' });
+  const linkedFolder = path.join(root, 'records', 'linked folder');
+  fs.symlinkSync(path.dirname(task), linkedFolder, process.platform === 'win32' ? 'junction' : 'dir');
+  errorRun([path.join(linkedFolder, 'task.md'), '--mode', 'registration'], { code: 'link-in-path', file: 'task.md' });
+  fs.unlinkSync(linkedFolder);
+  const reviewDirectory = check(done, 'completion', doneFiles({ 'review.md': null }), { prepare: folder => fs.mkdirSync(path.join(folder, 'review.md')) });
+  assert.deepEqual(expectRecord(reviewDirectory, 2).error, { code: 'not-regular-file', file: 'review.md' });
+
+  // 처리 시간은 입력 길이에 비례한다. 긴 줄도 5초 제한 안에 끝난다.
+  const long = 200000;
+  expectRecord(check(swap(done, '[테스트](./test.md)', '[테스트](./test.md) ' + '['.repeat(long)), 'completion', doneFiles()), 0);
+  expectRecord(check(swap(done, '[테스트](./test.md)', '[테스트](./test.md) ' + '[a](b'.repeat(long / 4)), 'completion', doneFiles()), 0);
+  expectRecord(check(swap(done, fixtureJudgment, '판정: 2026-12-10T10:00:01+09:00 · 규약: '.repeat(long / 40) + fixtureJudgment), 'completion', doneFiles()), 0);
+  expectRecord(check(swap(base, '## Decision Summary\n', '`a'.repeat(long) + '`<!--`\n\n## Decision Summary\n'), 'registration'), 0);
+  expectRecord(check(swap(base, '## Decision Summary\n', '#' + ' '.repeat(long) + 'x\n\n## Decision Summary\n'), 'registration'), 0);
+  expectRecord(check(swap(base, '## Change Log\n', '## Change Log\n\n' + '### a\n'.repeat(long / 2)), 'completion'), 0);
+  const many = swap(done, '## Change Log\n', '## Change Log\n\n' + '가?'.repeat(long) + '\n');
+  expectRecord(check(many, 'completion', doneFiles()), 0, [], [lineOf(many, '가?가?')]);
+  // AC와 Validation 행이 많아도, passed 행과 제목이 많아도 비교 횟수가 그 곱으로 늘지 않는다.
+  const ids = Array.from({ length: 30000 }, (_, index) => 'AC' + (index + 3));
+  text = swap(base, '- [ ] AC2. ', ids.map(id => '- [ ] ' + id + '. a\n').join('') + '- [ ] AC2. ');
+  text = swap(text, '| AC2 | 명령 | 저장소 root | 통과 |\n', '| AC2 | 명령 | 저장소 root | 통과 |\n' + ids.toReversed().map(id => '| ' + id + 'a | b | c | d |\n').join(''));
+  expectRecord(check(text, 'registration'), 0);
+  const titles = Array.from({ length: 8000 }, (_, index) => 'h'.repeat(100) + index);
+  text = swap(done, /^(\| commit \| )/m, titles.map((title, index) => '| s' + index + ' | 필수 | r | passed | ' + titles.at(-1) + ' |\n').join('') + '$1');
+  text = swap(text, '## Change Log\n', '## Change Log\n\n' + titles.map(title => '### ' + title + '\n').join(''));
+  assert(Buffer.byteLength(text) <= 2 * 1024 * 1024);
+  expectRecord(check(text, 'completion', doneFiles()), 0);
+});
+
+test('task record checker value lists match the canonical Task Fields, Workflow and Verdict values', async t => {
+  const { root, skill } = installedExecute(t);
+  const vocabulary = await import(pathToFileURL(path.join(skill, 'references/check-task-record.mjs')).href);
+  const conventions = read(sourceAt(root, 'memory-execute/references/conventions.md'));
+  const field = name => {
+    const match = conventions.match(new RegExp('^\\| ' + name + ' \\| `([^`]+)` \\|', 'm'));
+    assert(match, 'Task Fields row: ' + name);
+    return match[1].split(' / ');
+  };
+  assert.deepEqual([...vocabulary.taskStatuses], field('Task Status'));
+  assert.deepEqual([...vocabulary.commitPolicies], field('Commit Policy'));
+  assert.deepEqual([...vocabulary.applicabilities], field('Applicability'));
+  assert.deepEqual([...vocabulary.executionStatuses], field('Execution Status'));
+  assert.deepEqual([...vocabulary.commitStatuses], field('Commit Status'));
+  const flow = conventions.match(/^## Workflow\n\n```text\n([\s\S]*?)\n```/m)?.[1];
+  assert(flow, 'Workflow stage sequence');
+  assert.deepEqual([...vocabulary.stages], flow.split(/→|\n/).map(stage => stage.trim()).filter(Boolean));
+  const stageRows = conventions.match(/^\| Stage \| 적용 판단 \|.*\n\|.*\n((?:\|.*\n)+)/m)?.[1];
+  assert.deepEqual(stageRows.trim().split('\n').map(row => row.split('|')[1].trim()), [...vocabulary.stages]);
+  // Verdict: 템플릿의 초기값과 Quality Gate 7단계가 쓰는 값이다.
+  assert.match(read(sourceAt(root, 'memory-execute/references/templates.md')), /^- Verdict: pending$/m);
+  const gate = read(sourceAt(root, 'memory-execute/references/commit-check.md')).match(/`Verdict: ([^`]+)`/)?.[1];
+  assert.deepEqual([...vocabulary.verdicts], ['pending', ...gate.split(' / ')]);
+  // 가져오기만 하면 검사하지 않는다.
+  const imported = spawnSync(process.execPath, ['--input-type=module', '-e',
+    'await import(' + JSON.stringify(pathToFileURL(path.join(skill, 'references/check-task-record.mjs')).href) + ')'], { encoding: 'utf8', timeout: 5000 });
+  assert.deepEqual([imported.status, imported.stdout, imported.stderr], [0, '', '']);
+});
+
+/**
+ * fs 호출을 기록하는 preload다. fs와 fs.promises의 함수를 모두 감싸(이름 목록을 두지 않는다),
+ * 호출 이름과 대상 경로를 끝날 때 stderr에 낸다. 표준 출력·오류(fd 1·2)에 쓰는 호출은 기록하지 않는다.
+ */
+const fsHook = `import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const calls = [];
+let recording = true;
+const record = (name, args) => {
+  if (!recording) return;
+  const fd = typeof args[0] === 'number';
+  if (fd && (args[0] === 1 || args[0] === 2)) return;
+  const target = fd || args[0] === undefined ? null : args[0] instanceof URL ? args[0].href : String(args[0]);
+  calls.push({ name, target, flags: /(?:^|\\.)open(?:Sync)?$/.test(name) ? args[1] ?? 'r' : undefined });
+};
+const wrap = (owner, prefix) => {
+  for (const name of Object.keys(owner)) {
+    const original = owner[name];
+    if (typeof original !== 'function' || /^[A-Z]/.test(name)) continue;
+    const wrapped = function (...args) {
+      record(prefix + name, args);
+      return original.apply(this, args);
+    };
+    Object.assign(wrapped, original);
+    owner[name] = wrapped;
+  }
+};
+wrap(fs.promises, 'promises.');
+wrap(fs, '');
+for (const name of ['realpathSync', 'realpath']) {
+  const native = fs[name].native;
+  fs[name].native = function (...args) {
+    record(name + '.native', args);
+    return native.apply(this, args);
+  };
+}
+syncBuiltinESMExports();
+process.on('exit', () => {
+  recording = false;
+  process.stderr.write('\\nFS-CALLS ' + JSON.stringify(calls) + '\\n');
+});
+`;
+
+function hookedCalls(run) {
+  const line = run.stderr.split('\n').find(text => text.startsWith('FS-CALLS '));
+  assert(line, run.stderr);
+  return JSON.parse(line.slice('FS-CALLS '.length));
+}
+
+test('task record checker and review line stamp read only declared files and write nothing', t => {
+  const { root, skill } = installedExecute(t);
+  const checker = path.join(skill, 'references/check-task-record.mjs');
+  const stamp = path.join(skill, 'references/review-line-stamp.mjs');
+  const hook = path.join(root, 'fs-hook.mjs');
+  write(hook, fsHook);
+  const marker = 'content-marker-never-printed';
+  // 폴더 밖을 가리키는 링크(상대·퍼센트 인코딩·꺾쇠·절대 경로·file URL·UNC 형태)와 같은 폴더의 다른 파일이 있어도 열지 않는다.
+  const outside = path.join(root, 'records/outside/report.md');
+  write(outside, marker);
+  const outsideLinks = ['../outside/report.md', '%2e%2e/outside/report.md', '<../outside/report.md>', outside.split(path.sep).join('/'),
+    pathToFileURL(outside).href, '//server/share/outside/report.md', ...(process.platform === 'win32' ? ['..\\outside\\report.md'] : [])];
+  const base = registeredTask(root);
+  const done = swap(doneTask(base), '[테스트](./test.md)', '[테스트](./test.md) · ' + outsideLinks.map(link => '[밖](' + link + ')').join(' · ') + ' · [증거](./evidence/a.txt)');
+  const folder = path.join(root, 'records', 'T001-boundary');
+  write(path.join(folder, 'task.md'), done + '\n- 메모: ' + marker + '\n');
+  for (const [name, content] of Object.entries(doneFiles({ 'evidence/a.txt': marker, 'notes.md': marker }))) write(path.join(folder, name), content);
+  const before = snapshot(path.join(root, 'records'));
+  const same = (a, b) => process.platform === 'win32' ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase() : path.resolve(a) === path.resolve(b);
+  // target이 file과 같거나 그 상위 폴더면 참이다.
+  const ancestorOf = (target, file) => {
+    const relative = path.relative(path.resolve(target), path.resolve(file));
+    return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+  };
+  const writeFlags = fs.constants.O_WRONLY | fs.constants.O_RDWR | fs.constants.O_CREAT | fs.constants.O_TRUNC | fs.constants.O_APPEND;
+  // Node의 ESM loader가 실행할 스크립트 자신을 같은 fs로 읽고 상위 폴더의 상태를 본다. 그 호출만 따로 허용한다.
+  const own = (call, script) => call.target !== null && same(call.target.startsWith('file:') ? fileURLToPath(call.target) : call.target, script);
+  const fdCalls = new Set(['readSync', 'fstatSync', 'closeSync']);
+  const inspectCalls = new Set(['lstatSync', 'statSync', 'realpathSync', 'realpathSync.native']);
+  // 허용 밖 이름의 fs 호출(쓰기·목록·비동기·fs.promises 포함)은 모두 실패다. 읽기는 연 파일만, 상태 확인은 허용한 경로만이다.
+  const classify = (calls, script, inspectAllowed) => {
+    const opened = [];
+    const inspected = [];
+    for (const call of calls) {
+      if (own(call, script)) continue;
+      if (call.target === null) assert(fdCalls.has(call.name), 'unexpected fd call: ' + call.name);
+      else if (call.name === 'openSync') {
+        if (typeof call.flags === 'number') assert.equal(call.flags & writeFlags, 0);
+        else assert.equal(call.flags, 'r');
+        opened.push(call.target);
+      } else if (inspectCalls.has(call.name) && (inspectAllowed(call.target) || ancestorOf(call.target, script))) inspected.push(call.target);
+      else assert.fail('unexpected fs call: ' + call.name + ' ' + call.target);
+    }
+    assert(!calls.some(call => call.target?.includes('outside')), 'outside link followed');
+    return { opened, inspected };
+  };
+
+  for (const mode of ['registration', 'completion']) {
+    const run = spawnSync(process.execPath, ['--import', pathToFileURL(hook).href, checker, path.join(folder, 'task.md'), '--mode', mode], { cwd: folder, encoding: 'utf8', timeout: 10000 });
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert(!run.stdout.includes(marker));
+    // 검사기는 기록 경로의 구성요소(상위 폴더 포함)와 Task 폴더 안의 근거 경로만 상태를 본다.
+    const { opened } = classify(hookedCalls(run), checker, target => ancestorOf(target, folder) || ancestorOf(folder, target));
+    const allowed = mode === 'completion' ? ['task.md', 'review.md', 'commit.md'] : ['task.md'];
+    assert.deepEqual([...new Set(opened.map(target => path.relative(folder, target)))].sort(), allowed.toSorted());
+  }
+  // 도우미는 넘긴 규약 경로 하나만 상태를 보고 연다. 경로의 junction은 따라가 실제 파일을 읽는다.
+  const rules = path.join(root, 'rules', 'review.md');
+  write(rules, marker);
+  const linkedRules = path.join(root, 'linked rules');
+  fs.symlinkSync(path.dirname(rules), linkedRules, process.platform === 'win32' ? 'junction' : 'dir');
+  for (const given of [rules, path.join(linkedRules, 'review.md')]) {
+    const run = spawnSync(process.execPath, ['--import', pathToFileURL(hook).href, stamp, 'judgment', given], { cwd: root, encoding: 'utf8', timeout: 10000 });
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert(!run.stdout.includes(marker));
+    assert(run.stdout.includes(' · sha256: ' + hash(Buffer.from(marker)).slice(0, 12)), run.stdout);
+    const { opened, inspected } = classify(hookedCalls(run), stamp, target => same(target, given));
+    assert.deepEqual(opened, [given]);
+    assert(inspected.some(target => same(target, given)));
+  }
+  fs.unlinkSync(linkedRules);
+  assert.deepEqual(snapshot(path.join(root, 'records')), before);
+});
+
+test('installed review line stamp prints judgment and request prefixes that the record checker accepts', t => {
+  const { root, skill } = installedExecute(t);
+  const guide = path.join(skill, 'references/review.md');
+  assert.equal((read(guide).match(/\[도우미\]\(review-line-stamp\.mjs\)/g) ?? []).length, 2);
+  const stamp = path.join(skill, 'references/review-line-stamp.mjs');
+  assert.deepEqual(fs.readFileSync(stamp), fs.readFileSync(sourceAt(root, 'memory-execute/references/review-line-stamp.mjs')));
+  const rules = path.join(root, 'rules', 'review.md');
+  write(rules, '# Review Applicability\n');
+  const time = '(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}[+-]\\d{2}:\\d{2})';
+  const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const stampRun = (args, options = {}) => spawnSync(process.execPath, [stamp, ...args], { cwd: root, encoding: 'utf8', timeout: 5000, ...options });
+  const within = (at, start, end) => {
+    const value = Date.parse(at);
+    assert(value >= Math.floor(start / 1000) * 1000 - 1000 && value <= end + 1000, at);
+  };
+
+  let start = Date.now();
+  let run = stampRun(['judgment', rules]);
+  assert.equal(run.status, 0, run.stderr);
+  const judgment = run.stdout.match(new RegExp('^판정: ' + time + ' · 규약: ' + escape(rules) + '#review-applicability · sha256: ([0-9a-f]{12})\\n$'));
+  assert(judgment, run.stdout);
+  assert.equal(judgment[2], hash(fs.readFileSync(rules)).slice(0, 12));
+  within(judgment[1], start, Date.now());
+  const expectedOffset = (() => {
+    const minutes = -new Date(Date.parse(judgment[1])).getTimezoneOffset();
+    const abs = Math.abs(minutes);
+    return (minutes < 0 ? '-' : '+') + String(Math.floor(abs / 60)).padStart(2, '0') + ':' + String(abs % 60).padStart(2, '0');
+  })();
+  assert(judgment[1].endsWith(expectedOffset), judgment[1]);
+  // 경로는 넘긴 그대로 쓴다(상대 경로 포함). 경로의 링크·junction은 따라가 실제 파일을 해시한다.
+  run = stampRun(['judgment', 'rules/review.md']);
+  assert.match(run.stdout, /^판정: .* · 규약: rules\/review\.md#review-applicability · sha256: [0-9a-f]{12}\n$/);
+  const linked = path.join(root, 'linked rules');
+  fs.symlinkSync(path.dirname(rules), linked, process.platform === 'win32' ? 'junction' : 'dir');
+  run = stampRun(['judgment', path.join(linked, 'review.md')]);
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, new RegExp('^판정: ' + time + ' · 규약: ' + escape(path.join(linked, 'review.md')) + '#review-applicability · sha256: ' +
+    hash(fs.readFileSync(rules)).slice(0, 12) + '\\n$'));
+  start = Date.now();
+  run = stampRun(['request']);
+  assert.equal(run.status, 0, run.stderr);
+  const request = run.stdout.match(new RegExp('^1단계 요청: ' + time + ' · 보류: \\n$'));
+  assert(request, run.stdout);
+  within(request[1], start, Date.now());
+
+  // 출력의 키와 순서는 review.md 형식 줄의 앞부분과 같다.
+  const keysOf = line => line.split(' · ').map(part => part.slice(0, part.indexOf(': ')));
+  const judgmentFormat = read(guide).match(/^ *`(판정: <[^`]*)`$/m)?.[1];
+  const requestFormat = read(guide).match(/^ *`(1단계 요청: <[^`]*)`$/m)?.[1];
+  assert(judgmentFormat && requestFormat, 'review.md format lines');
+  assert.deepEqual(keysOf(judgment[0].trimEnd()), keysOf(judgmentFormat).slice(0, 3));
+  assert(judgmentFormat.split(' · ')[1].endsWith('#review-applicability') && judgment[0].split(' · ')[1].endsWith('#review-applicability'));
+  assert.deepEqual(keysOf(request[0].replace(/\n$/, '') + '없음'), keysOf(requestFormat));
+
+  // 도우미가 만든 판정 줄을 먼저, 요청 줄을 나중에 만들면 검사기가 받아들인다. 순서가 바뀌면 늦은 판정이다.
+  const checker = path.join(skill, 'references/check-task-record.mjs');
+  const check = recordRunner(root, checker);
+  const base = registeredTask(root);
+  const complete = keys => keys + ' · 통제·경로: 해당 없음(테스트) · 전담: 불필요 · 계획: 같음';
+  const early = complete(stampRun(['judgment', rules]).stdout.trimEnd());
+  const requested = stampRun(['request']).stdout.replace(/\n$/, '') + '없음';
+  const late = complete(stampRun(['judgment', rules]).stdout.trimEnd());
+  expectRecord(check(doneTask(base, early), 'completion', doneFiles({ 'review.md': reviewRecord(requested) })), 0);
+  const lateTask = doneTask(base, late);
+  expectRecord(check(lateTask, 'completion', doneFiles({ 'review.md': reviewRecord(requested) })), 1,
+    [['judgment-after-request', lineOf(lateTask, '| review |'), 'review.md:5']]);
+
+  // 입력 오류는 stdout을 비우고 원인 코드만 stderr에 낸다. 키 구분자는 앞뒤 글과 합쳐 생기는 경우도 본다.
+  write(path.join(root, 'rules', 'large.md'), 'a'.repeat(2 * 1024 * 1024 + 1));
+  write(path.join(root, 'rules', 'a · b.md'), 'a');
+  write(path.join(root, '· a.md'), 'a');
+  for (const [args, code] of [[[], 'usage'], [['other'], 'usage'], [['judgment'], 'usage'], [['judgment', ''], 'usage'],
+    [['judgment', rules, 'extra'], 'usage'], [['request', 'extra'], 'usage'], [['judgment', path.join(root, 'rules', 'missing.md')], 'ENOENT'],
+    [['judgment', path.dirname(rules)], 'not-regular-file'], [['judgment', path.join(linked, 'large.md')], 'too-large'],
+    [['judgment', path.join(root, 'rules', 'large.md')], 'too-large'], [['judgment', path.join(root, 'rules', 'a · b.md')], 'unsafe-path'],
+    [['judgment', '· a.md'], 'unsafe-path'], [['judgment', 'rules/review.md · '], 'unsafe-path'],
+    [['judgment', rules + '|x'], 'unsafe-path'], [['judgment', rules + '\nx'], 'unsafe-path'], [['judgment', rules + '\tx'], 'unsafe-path']]) {
+    run = stampRun(args);
+    assert.equal(run.status, 2, JSON.stringify(args) + run.stdout + run.stderr);
+    assert.equal(run.stdout, '');
+    assert.deepEqual(JSON.parse(run.stderr), { status: 'error', error: code });
+  }
+  fs.unlinkSync(linked);
+  // 가져오기만 하면 줄을 만들지 않는다.
+  const imported = spawnSync(process.execPath, ['--input-type=module', '-e', 'await import(' + JSON.stringify(pathToFileURL(stamp).href) + ')'],
+    { encoding: 'utf8', timeout: 5000 });
+  assert.deepEqual([imported.status, imported.stdout, imported.stderr], [0, '', '']);
 });
 
 test('public skills resolve independently and preserve canonical inputs, descriptions and provenance', t => {

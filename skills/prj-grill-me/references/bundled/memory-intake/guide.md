@@ -35,6 +35,7 @@ description: Register a clear change, bug, or issue as a .memory task without im
 3. 버그 Task는 조사 근거와 수정 전/후 검증 조건을 계획한다. 기존 테스트 수단으로 재현할 수 있으면 수정 전 실패 테스트를, 불가하면 그 사유를 계획에 적는다([Bug Investigation](../memory-execute/references/conventions.md#bug-investigation)). nonbug/과거 done에는 빈 버그 표를 소급 추가하지 않는다. 명령·조건부 단계·커밋 정책을 stub 없이 작성하되 실제 코드는 실행 단계에 둔다.
 4. [Planning Boundaries](../memory-execute/references/conventions.md#planning-boundaries)의 공유 계약/내부 재량 경계와 작업별 Constraints(Must / Must Not, 해당할 때만 Ask First)를 적용한다. 새 파일/추상화는 기존 소유 위치에서 처리할 수 없는 이유를 적고 과거 완료 기록에 새 형식을 소급 강제하지 않는다.
 5. 새 기능·화면을 직접 청사진으로 등록할 때도 같은 Planning Boundaries의 재사용 확인을 확정 전에 수행한다. 후보·실제 사용처와 재사용/확장/신규 작성의 판단 근거를 Implementation에 남기며, 후보 없음과 조사 실패·미확인을 구별한다.
+6. task.md를 쓴 뒤 [Task 기록 검사](../memory-execute/references/commit-check.md#task-기록-검사)를 registration 모드로 실행한다. 찾은 문제는 task.md를 고쳐 다시 실행하고, exit 0이 되기 전에는 등록 완료로 보고하지 않는다. exit 2이거나 실행하지 못하면 원인과 함께 등록 미완료로 보고한다.
 
 ## Activation
 

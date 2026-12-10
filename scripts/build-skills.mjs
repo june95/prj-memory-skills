@@ -66,7 +66,8 @@ function roots(repoRoot, outDir) {
 }
 
 /** 문서가 아니지만 그대로 배포하는 검사기다. 링크한 문서 옆에 bytes 그대로 둔다. */
-const bundledCheckers = new Set(['memory-execute/references/check-validation-map.mjs', 'memory-execute/references/check-review-snapshot.mjs']);
+const bundledCheckers = new Set(['memory-execute/references/check-validation-map.mjs', 'memory-execute/references/check-review-snapshot.mjs',
+  'memory-execute/references/check-task-record.mjs', 'memory-execute/references/review-line-stamp.mjs']);
 
 /** 기존 metadata의 명시 allowlist만 읽는다. source를 재귀 복사하지 않는다. */
 function inputs(repository) {

@@ -12,6 +12,7 @@
    - [리뷰 snapshot 대조](#리뷰-snapshot-대조)의 생성물·승인 예외로 넘긴 경로는 그 예외 근거가 이 확인을 대신한다.
 3. [증거·환경](conventions.md#evidence-and-completion)의 현재 Revision/snapshot·변경 영향을 대조한다. 파일 존재만으로 유효하다고 보지 않고 실패·stale를 생략으로 덮지 않는다.
    - Completion Check에 [Validation Map](templates.md#validation-map)을 기록한 뒤, ready를 쓰기 직전에 [Validation 대조 명령](#validation-대조)을 실행한다. 판정에 사용한 대상과 exit를 남긴다. map을 수정했다면 같은 Task에 다시 실행한다.
+   - 같은 때 [Task 기록 검사](#task-기록-검사)를 completion 모드로 실행하고 대상과 exit를 남긴다. exit 1이면 blocked다. exit 2이거나 실행하지 못하면 ready를 보류하고 원인을 기록한다. warnings는 Completion Check `Remaining Risks`에 코드와 줄 번호로 남긴다. task.md를 고쳤다면 다시 실행한다.
    - review가 적용됐고 커밋할 Task 변경이 있으면, ready를 쓰기 전에 [Staging](#staging)으로 명시 후보를 stage하고 [리뷰 snapshot 대조](#리뷰-snapshot-대조)를 실행한다. 예외로 넘기지 못한 차이가 있으면 blocked이고 review 단계로 돌아간다. 커밋할 변경이 없거나 review가 적용되지 않은 Task는 Completion Check에 `Review Snapshot Match: 해당 없음(<이유>)`을 적는다. 단독 commit-check는 그 절의 단독 실행 규칙을 따른다.
 4. Task diff에 테스트·검사를 약하게 만든 변경이 있는지 [검사 약화 기준](review.md#compliance)으로 확인한다. task.md Scope/Constraints의 명시 승인이 없는 약화는 High이므로 blocked다.
 5. 현재 산출물의 미해결 Critical/High·미승인 변경·AC 미달성이면 blocked다. 대상 결함과 조사 작업은 [Investigation Outcomes](conventions.md#investigation-outcomes)로 구분하되 후속 등록만으로 완료 차단을 해소하지 않는다. 다른 severity도 AC를 막으면 차단한다.
@@ -35,6 +36,58 @@ node "<이 문서가 있는 디렉터리>/check-validation-map.mjs" "<선택한 
   - `result-outside-map`: Completion Check에서 map 앞이나 map이 끝난 뒤에 있는 결과 줄이다. map이 끝난 뒤는 map을 끝낸 줄부터다. 목록형 map은 결과 줄 모양이 아닌 다른 맨 앞 글머리 줄이나 제목에서 끝나고, 제목형 map(`### Validation Map` 같은 제목 라벨)은 같거나 높은 단계의 제목에서 끝난다. 코드 펜스 속 줄도 본다. [결과 줄 모양](templates.md#validation-map)이면서 결과 키가 있는 줄만 해당한다. 결과 키는 바로 앞에 공백이 있는 `·` 뒤의 `결과:`다. 결과 줄 모양과 같은 정규화를 거친 뒤 보며, `·`·`결과`·`:` 사이의 공백과 강조·코드 표기(`*`·`_`·백틱)는 무시한다. `결`·`과` 사이는 `검`·`증` 사이처럼 공백과 빈칸 기호(U+2800·U+1D159)를 무시하고, `·` 앞의 공백에도 이 빈칸 기호를 넣는다. `- 검증 환경: …`처럼 결과 키가 없는 설명과, `·` 앞에 공백이 없는 `- 검증·결과: …` 같은 이음 표기 라벨은 알리지 않는다. 결과 줄이면 map 안으로 옮기고(같은 Criteria는 한 줄), 이전 판정 같은 기록이면 결과 줄로 쓰지 말고 단계 보고에 남긴 뒤 다시 실행한다.
   - `fence-in-map`: map 안에서 0~3칸 들여 연 코드 펜스(백틱 3개 이상 또는 `~~~`)의 여는 줄이다. 펜스 속 줄은 결과로 대조하지 않으므로 그 안의 fail이 숨을 수 있다. 펜스를 빼고, 결과 줄은 map 줄로 쓰고 설명은 4칸 이상 들여 쓴 뒤 다시 실행한다.
 - 조사 Task의 map은 사전에 정한 조사 목적을 충족했는지에 따라 판정한다. 조사 대상의 실패는 [Observed Result](conventions.md#investigation-outcomes)와 완료 요약에 실제 결과로 남긴다. 검사기는 Task 문서와 링크 내용을 명령으로 사용하거나 승인 여부를 판단하지 않는다.
+
+### Task 기록 검사
+
+이 문서 옆에 배포된 [검사기](check-task-record.mjs)로 task.md의 구조와 상태 값을 확인한다. 선택한 `task.md` 한 개에 모드를 정해 실행한다. 검사기와 Task 경로는 실제로 확인한 경로를 개별 인자로 넘긴다. 아래의 두 경로는 예시다.
+
+```text
+node "<이 문서가 있는 디렉터리>/check-task-record.mjs" "<선택한 Task의 절대 경로>/task.md" --mode <registration|completion>
+```
+
+- 실행 지점
+  - registration: [prj-memory-intake](../../memory-intake/guide.md#registration)·[prj-memory-plan](../../../../SKILL.md#artifacts)이 task.md를 쓴 뒤 실행한다. exit 0이 되기 전에는 등록·계획 완료로 보고하지 않는다.
+  - completion: [Quality Gate](#quality-gate) 3단계에서 Validation 대조와 함께, ready를 쓰기 직전에 실행한다. registration 점검을 포함한다.
+  - completion 재실행: done 조건(`incomplete-at-done`, `missing-cleanup-record`)은 `## Status: done`이나 Commit Status committed·skipped인 기록에서만 점검되므로, Task를 done으로 쓴 직후 한 번 더 실행한다([Commit Intent](#commit-intent), [No Commit](#no-commit)). exit 1이면 기록을 고쳐 다시 실행하고, 이미 만든 커밋은 되돌리지 않는다. exit 2이거나 실행하지 못하면 원인을 commit 보고(커밋 없는 완료는 Completion Check)에 남긴다.
+- 출력은 JSON 하나다: `{ status, mode, issues: [{ code, line, value? }], warnings: [{ code, line }] }`. `line`은 task.md의 줄 번호다. `value`에는 제목·키·칸 이름·단계 이름·링크 대상·다른 파일의 `파일:줄` 같은 짧은 값만 두고, 기록의 문단은 옮기지 않는다.
+  - exit 0(`passed`): 문제가 없다. warnings는 있을 수 있다.
+  - exit 1(`issues`): 아래 코드의 문제를 하나 이상 찾았다. registration이면 task.md를 고쳐 다시 실행한다. completion이면 blocked이고, 기록이나 해당 단계를 바로잡은 뒤 다시 실행한다.
+  - exit 2(`error`): 입력 오류다. 출력의 `error`는 `{ code, file?, line? }`이고, `file`은 `task.md`·`review.md`·`commit.md` 중 문제의 파일, `line`은 숨은 내용과 줄 구분 문자 오류에서 그 파일의 줄 번호다.
+    - `usage`: 인자가 빠졌거나 더 있거나 `--mode` 값이 다르다.
+    - 읽을 파일(task.md와, 필요할 때 같은 폴더의 review.md·commit.md): 파일 오류 코드(예: task.md가 없으면 `ENOENT`), `not-regular-file`, `link-in-path`(경로에 링크·junction), `too-large`(2 MiB 초과), `invalid-utf8`, `changed-during-read`.
+    - 읽은 파일의 숨은 내용과 줄 구분: `html-block`, `unclosed-block`(닫히지 않은 코드 펜스·HTML 주석, 줄은 연 줄), `line-separator`(줄 끝이 아닌 CR, U+2028·U+2029). `html-block`은 인라인 코드 밖에서 `<` 바로 뒤에 영문자·`/`·`!`·`?`가 오는 표기다. HTML 태그·주석·처리 명령·자동 링크를 열 수 있으므로 목록·인용 표시 뒤나 줄 중간도 해당한다. 줄 맨 앞에서 연 HTML 주석이 닫힌 뒤 같은 줄에 글이 있어도 해당한다.
+    - 줄 맨 앞에서 열어 닫은 HTML 주석 줄은 빈 줄로 보고, 인라인 코드 안의 표기는 글자로 본다. 인라인 코드는 같은 길이의 백틱 열로 닫힌 부분이다. 홀수 개의 백슬래시 바로 뒤 백틱은 코드를 열지 못하고, 코드를 닫는 백틱 앞의 백슬래시는 글자다. 코드 펜스는 정보 문자열에 백틱이 있는 백틱 줄로는 열리지 않고, 닫는 줄의 펜스 뒤에는 공백·탭만 올 수 있다(CommonMark).
+    - 이 점검은 렌더링과 다른 판정을 막는 보수적 근사이고 CommonMark 파서가 아니다. 링크 대상·제목 안의 백틱, 링크 참조 정의, 목록 항목 안의 코드 펜스처럼 일부러 만든 다른 구문은 구별하지 않는다.
+    - review.md·commit.md가 없는 것은 입력 오류가 아니라 아래 코드로 알린다. exit 2이거나 검사기를 실행하지 못하면 ready(registration이면 등록·계획 완료 보고)를 보류하고 원인을 기록한다.
+  - warnings는 exit를 바꾸지 않는다. completion의 warnings는 Completion Check `Remaining Risks`에 코드와 줄 번호로 남긴다.
+
+| 모드 | code | 찾는 문제 |
+| :--- | :--- | :--- |
+| registration | `missing-section` | 템플릿의 제목이 없다. 대상은 `# Task:`, `## Metadata`부터 `## Change Log`까지의 `##` 절, Constraints 아래 `### Must`·`### Must Not`이다. 값은 그 제목이고, 줄은 순서상 그다음에 있는 제목의 줄(없으면 마지막 줄)이다. 순서가 다르면 값 끝에 ` 순서`, 두 번 있으면 ` 중복`을 붙인다. `## Bug Investigation`·`### Ask First`는 있을 때만 순서와 중복을 본다. 템플릿에 없는 제목은 보지 않는다 |
+| registration | `invalid-metadata` | Metadata의 `Plan ID`·`Phase ID`·`Task ID`·`Type`·`Source`·`Blueprint Revision`·`Commit Policy` 줄이 없거나 두 번 있거나 값이 형식에 맞지 않는다(값: 키). 형식은 [Paths](conventions.md#paths)와 [Task Fields](conventions.md#task-fields)를 따른다. Plan ID는 `YYYY-MM-DD-{slug}`, Phase ID는 `P{2자리}-{slug}`, Task ID는 `P{2자리}-T{2자리}`, Revision은 1 이상의 정수, Commit Policy는 `auto / none / check_only`다. Type은 비지 않은 값이고, Source는 같은 줄의 값이나 바로 아래 들여쓴 목록이 있어야 한다 |
+| registration | `invalid-enum` | 상태 칸이 [Task Fields](conventions.md#task-fields)의 값 하나가 아니거나 그 칸이 없다(값: 칸 이름). `## Status:`, Workflow의 Applicability·Status 열, Progress의 `Commit Status`·`Resume Stage`를 본다. Resume Stage는 표준 단계, Workflow 표에 선언한 커스텀 단계, `없음` 중 하나다. `passed (…)`·`done(제한)`처럼 수식어나 괄호 설명을 붙인 값도 해당한다. Progress 필드가 두 번 있으면 둘째 줄에 값 끝 ` 중복`을 붙여 알린다 |
+| registration | `ac-id` | Acceptance Criteria의 최상위 목록 항목이 체크 상자(`- [ ] `·`- [x] `) 바로 뒤 `AC<번호>`로 시작하지 않거나, 같은 ID가 두 번 있거나, 항목이 하나도 없다(값: 중복 ID) |
+| registration | `ac-without-validation` | AC ID에 대응하는 Validation 표 행이 없다(값: AC ID). Criteria가 그 ID와 같거나 `AC4a`처럼 소문자 접미를 붙인 행이 대응한다. Validation 절에 `Criteria` 열이 있는 표가 없으면 모든 AC가 해당한다. 그런 표가 둘 이상이면 첫 표만 대조하고 둘째 표의 머리 행 줄에 값 `표 중복`을 알린다 |
+| registration | `workflow-row` | Workflow 표가 없거나 열이 `Stage \| Applicability \| Reason / Trigger \| Status \| Evidence`가 아니다. 표준 단계 행이 없거나 두 번 있거나 순서가 다르다. 커스텀 단계 이름이 표준 단계와 겹치지 않는 소문자 kebab-case가 아니다. skipped 행의 Reason / Trigger가 비었다(`없음`·`-`·`—`도 빈 것으로 본다). 값은 단계 이름이고, 순서가 다르거나 두 번 있으면 끝에 ` 순서`·` 중복`을 붙인다. 표가 없으면 `표`, 열이 다르면 `열`, Workflow 절에 표가 둘 이상이면 둘째 표의 머리 행 줄에 `표 중복`이다 |
+| completion | `invalid-enum` | 위에 더해 Completion Check의 `Verdict`가 `pending / ready / blocked` 하나가 아니거나 없다. 두 번 있으면 둘째 줄에 `Verdict 중복`을 알린다 |
+| completion | `incomplete-at-done` | `## Status: done`인데 Verdict가 ready가 아니거나, Commit Status가 committed·skipped가 아니거나, 필수 단계가 passed가 아니거나, 다른 단계가 passed·skipped가 아니다(값: `Verdict`·`Commit Status`·단계 이름) |
+| completion | `missing-evidence` | passed 행의 Evidence에 근거 위치가 없다(값: 단계 이름). 근거 위치는 이 Task 폴더 안의 있는 파일을 가리키는 상대 링크, task.md에 있는 제목을 가리키는 `#앵커` 링크, 칸 맨 앞에 쓴 task.md 제목(예: `Completion Check`)이다. 폴더 안 링크가 가리키는 파일이 없거나 `#앵커`에 맞는 제목이 없으면 그 링크 대상을 값으로 알린다. 폴더 밖 링크·URL·다른 파일의 앵커는 확인하지 않고 근거로 세지 않는다 |
+| completion | `missing-review-line` | review 행이 passed인데 그 행에 형식이 맞는 [판정 줄](review.md#review-applicability)이 없거나(값: `판정 줄`), 같은 폴더에 review.md가 없거나(값: `review.md`), review.md의 [1단계 요청 줄](review.md#request-and-result)이 없거나(값: `1단계 요청`) 둘 이상이거나(값: `review.md:<둘째 줄> 중복`) 형식이 틀리다(값: `review.md:<줄>`). 요청 시각이 `미확인(…)`이고 판정 줄 끝에 ` · 시점: 첫 리뷰 뒤`가 없으면 review.md의 인라인 코드 밖에 이유가 빈 칸이 아닌 `순서 미확인(<이유>)` 기록이 있어야 한다(값: `순서 미확인`) |
+| completion | `judgment-after-request` | 판정 시각이 review.md 1단계 요청 줄의 시각과 같거나 늦다(값: `review.md:<줄>`). offset을 반영하고 소수초 자릿수를 맞춰 비교한다. 판정 줄이 여럿이면 형식이 맞는 마지막 줄을 쓴다. ` · 시점: 첫 리뷰 뒤`가 붙은 판정 줄은 비교하지 않는다. Review Inputs의 `최초 실제 요청:` 보정 줄([차수 기록](review.md#review-round-history))은 보지 않으므로, 그 줄이 있으면 실행 담당이 그 시각으로 순서를 따로 판단한다 |
+| completion | `missing-cleanup-record` | Commit Status가 committed인데 Completion Check `Staging`이 없거나 초기 문구(`아직 수행하지 않음`)나 템플릿 안내(`{`로 시작)이거나, 같은 폴더 commit.md에 Working File Cleanup 기록(그 제목 아래 내용이나 `- Working File Cleanup:` 값. 템플릿 안내만 있으면 기록이 아니다)이 없다. skipped인데 Completion Check `Working File Cleanup`이 없거나 초기 문구·템플릿 안내다(값: 필드 이름). 필드가 두 번 있으면 둘째 줄에 값 끝 ` 중복`을 붙인다 |
+| completion(경고) | `encoding-suspect` | U+FFFD가 있거나 한글 음절 사이에 `?`가 있는 줄이다. 정상 문장일 수 있어 경고로만 낸다 |
+
+- 판정 줄과 요청 줄의 형식은 [Review Applicability](review.md#review-applicability)와 [Request and Result](review.md#request-and-result)를 따른다. 판정 줄은 review 행 Reason / Trigger 칸의 `판정: <시각> · 규약: `에서 시작해 키 여섯 개(`시점`이 있으면 일곱 개)를 차례로 가진 부분이다. sha256 앞 12자는 대소문자를 가리지 않는다.
+- 요청 줄은 review.md의 코드 펜스·HTML 주석 밖에서 `1단계 요청:`으로 시작하는 줄이다. 목록·인용 표시 뒤에 둔 줄도 센다. 이런 줄은 하나뿐이어야 하고, 줄 전체가 `1단계 요청: <시각 또는 미확인(<이유>)> · 보류: <비지 않은 값>`이어야 한다. 형식이 틀린 줄을 건너뛰고 다른 줄로 대신 비교하지 않는다. 재리뷰 요청은 [차수 기록](review.md#review-round-history)에 남기고 이 형식의 줄을 더하지 않는다.
+- 두 줄의 시각은 실제 날짜·시각이어야 한다. 월·일(윤년 반영)·시·분·초와 offset이 범위를 벗어나면 형식이 틀린 줄이다.
+- 검사기가 보는 필드 줄(`- 키: 값`. Metadata 키, Progress의 Commit Status·Resume Stage, Completion Check의 Verdict·Staging·Working File Cleanup)은 절마다 하나다. 다른 글머리표(`*`·`+`)나 1~3칸 들여쓴 같은 키 줄도 같은 필드로 센다. 둘 이상이면 둘째 줄을 알리고 어느 값도 판정에 쓰지 않는다. 그런 변형 줄 하나뿐이면 값이 형식에 맞지 않는 것으로 본다.
+- 표 칸은 GFM처럼 나눈다. 바로 앞이 백슬래시인 파이프는 칸 구분자가 아니다. 탭을 4칸 단위로 펼쳐 4칸 이상 들여쓴 줄은 표 행이 아니다.
+- 읽기 경계: 검사기는 선택한 task.md와 같은 폴더의 review.md·commit.md만 읽는다. review.md는 review 행이 passed일 때, commit.md는 Commit Status가 committed일 때만 연다. passed 행이 가리키는 Task 폴더 안의 파일은 있는지만 확인하고 내용을 읽지 않는다. 기록 속 링크나 명령을 실행하지 않으며, 파일을 쓰지 않는다.
+  - 파일을 열기 전에 경로를 위에서부터 구성요소마다 상태만 확인하고, 링크·junction이 있으면 열지 않고 `link-in-path`로 멈춘다. 하드 링크는 구별하지 않는다.
+  - Windows의 8.3 짧은 이름이나 subst 드라이브를 거친 경로는 실제 경로와 달라 `link-in-path`가 된다. 실제 긴 경로를 넘긴다.
+  - 판정 줄 [도우미](review.md#review-applicability)는 인자로 받은 규약 파일 하나만 읽는다. 그 경로의 링크는 따라가 실제 파일을 해시한다.
+- 값 목록은 [Task Fields](conventions.md#task-fields)와 [Workflow](conventions.md#workflow) 정본, Verdict는 [템플릿](templates.md#task)과 위 Quality Gate 7단계와 같다. 정본의 값이 바뀌면 검사기와 그 테스트를 함께 고친다.
+- 검사기는 형식 이탈을 고치거나 추측해 해석하지 않는다. 실행 담당이 [템플릿](templates.md#task) 형식으로 고친 뒤 다시 실행한다. 과거 완료 기록은 이 검사를 통과시키려고 고치지 않는다.
 
 ### 리뷰 snapshot 대조
 
@@ -137,7 +190,7 @@ ready 판정과 staged 내용 확인 후, 커밋하기 전에 다음 두 가지�
   1. `work/commit-intent.json`에 `status: committed`와 `commitHash`
   2. commit 보고(`commit.md`): SHA·parent·메시지·trailer·tree 대조·Secret Check·정리 결과
   3. task.md Commit Status `committed`
-  4. [작업 파일 정리](#working-file-cleanup)에서 `work/`와 함께 의도 파일을 지운다. 이어 Task done, Phase 집계, Plan 상태, current를 동기화한다.
+  4. [작업 파일 정리](#working-file-cleanup)에서 `work/`와 함께 의도 파일을 지운다. 이어 Task를 done으로 쓰고, 바로 [Task 기록 검사](#task-기록-검사)를 completion 모드로 다시 실행한다. exit 1이면 기록을 고쳐 다시 실행하며 커밋은 되돌리지 않는다. 그다음 Phase 집계, Plan 상태, current를 동기화한다.
 - 실패하면 `work/commit-intent.json`에 `status: failed`와 `failure`를, task.md Commit Status에 `failed`를 기록한다. 실제 오류·재개 행동을 남기고 Task는 미완료로 둔다. `work/`를 지우지 않고, current를 다음 Task로 옮기지 않는다.
 - 성공 후 상태 기록이 끊겼다면 [메시지 호환 규칙](resume.md#commit-message-identity)으로 대상 식별자를 확인하고 commit 파일·내용을 함께 검증해 복구한다. 과거 본문 중간 식별자와 Task 폴더명은 복구에만 허용한다. hash 또는 메시지 식별자만 보고 성공을 추측하지 않는다.
 - stage-only commit은 유효한 선행 점검을 요구하며 성공하더라도 포인터 finalize는 별도 전체 실행에서 수행한다.
@@ -145,6 +198,7 @@ ready 판정과 staged 내용 확인 후, 커밋하기 전에 다음 두 가지�
 ## No Commit
 
 - 의미는 [Evidence and Completion](conventions.md#evidence-and-completion)을 따른다. none이면 사용자 지시·남은 변경, Task 변경 없음이면 실제 후보 확인·생략 근거를 Completion Check와 workflow에 기록한다. 빈 commit/가상 commit.md는 만들지 않는다.
+- 커밋 없는 완료도 Task를 done으로 쓴 직후 [Task 기록 검사](#task-기록-검사)를 completion 모드로 다시 실행한다. exit 1이면 기록을 고쳐 다시 실행한다.
 - check_only는 판정만 남기고 staging·commit·done·전진하지 않는다. unrelated working/index는 생략 판정을 위해 정리하지 않는다.
 - 이미 성공한 동일 Task 커밋이 있으면 변경 없음을 새 skipped 결과로 덮지 않는다. 성공 증거를 보존하고 [재개 규약](resume.md)대로 상태만 복구한다.
 - 실행하지 않은 commit.md를 생성하지 않는다. 공통 점검과 정책 생략 근거는 Task 표·Completion Check에 기록할 수 있다.

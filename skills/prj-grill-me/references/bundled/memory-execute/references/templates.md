@@ -113,8 +113,8 @@ Implementation에는 적용 작업을 적는다. 분석 전용이면 조사 절�
 
 ## Acceptance Criteria
 
-- [ ] {관찰 가능한 완료 조건}
-- [ ] {검증으로 확인할 조건}
+- [ ] AC1. {관찰 가능한 완료 조건}
+- [ ] AC2. {검증으로 확인할 조건}
 
 ## Workflow
 
@@ -139,7 +139,7 @@ Implementation에는 적용 작업을 적는다. 분석 전용이면 조사 절�
 | :--- | :--- | :--- | :--- |
 | {완료 조건(예: AC1)} | {정확한 명령 또는 수동 확인} | {실제 실행 위치} | {기대 결과} |
 
-{Criteria 값은 Task 안에서 행마다 다르게 둔다. 이 값이 Completion Check [Validation Map](templates.md#validation-map) 줄의 식별자다. 실행 시 실제 exit/result, Checked At, Revision, Covered Files와 Source Snapshot을 기록한다.}
+{Criteria 값은 Task 안에서 행마다 다르게 둔다. AC마다 Criteria가 그 AC ID와 같거나 `AC4a`처럼 소문자 접미를 붙인 행을 하나 이상 둔다. 이 값이 Completion Check [Validation Map](templates.md#validation-map) 줄의 식별자다. 실행 시 실제 exit/result, Checked At, Revision, Covered Files와 Source Snapshot을 기록한다.}
 
 ## Commit Message
 
@@ -184,6 +184,8 @@ Implementation에는 적용 작업을 적는다. 분석 전용이면 조사 절�
 ```
 
 단계 상태는 공통 Workflow로 정하고 미평가 `{판단}`을 실행 청사진에 남기지 않는다. 작은 작업도 적용 계약을 실행 가능한 상세로 채운다. [계획 경계](conventions.md#planning-boundaries)에 따라 공유 계약은 정확히 적고, 동등한 내부 구현은 실행자에게 맡긴다. Constraints는 해당 작업의 제약만 적고 Ask First는 해당할 때만 두며, 과거 완료 기록에 소급하여 강제하지 않는다.
+
+등록 뒤, ready 판정 직전, Task를 done으로 쓴 직후에는 [Task 기록 검사](commit-check.md#task-기록-검사)가 이 형식을 확인한다. 제목과 순서, Metadata 키와 값, AC ID와 대응하는 Validation 행, Workflow 표, 상태 값, 완료 기록이 대상이다. `{…}` 안내 문구는 실제 값으로 바꾸고 상태 칸에 남기지 않는다.
 
 실제 메시지는 [Commit Intent](commit-check.md#commit-intent)의 마지막 metadata trailer 형식/파싱을 적용한다. 커밋 없는 Task에는 이유만 기록하고 가상 메시지/빈 커밋을 만들지 않는다. 공통 완료 의미는 [Evidence and Completion](conventions.md#evidence-and-completion)을 따르며 과거 문서를 새 형식으로 재작성하지 않는다.
 
