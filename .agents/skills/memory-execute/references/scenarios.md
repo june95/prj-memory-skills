@@ -379,6 +379,18 @@ E01~E08은 환경 변화에 대한 문서 판단 경계다. 실제 runtime 변�
 | UI06 | 실제 브라우저 테스트에서 제품 실패 관측 | 실패를 보존하고 기존 `Failures` 규칙 적용 | 정적 검사 성공으로 제품 실패를 덮거나 도구 부재로 오분류 |
 | UI07 | 명시 UI 상태 캡처가 필요한 검증 | 기존 PNG·정제 JSON·실제 이미지 확인 계약(`UI Evidence`) 적용 | 정적 검사나 metadata 존재를 실제 캡처 성공으로 기록 |
 
+## UI Download and Partial Evidence Cases
+
+[UI Testing](testing.md#ui-testing), [UI Evidence](testing.md#ui-evidence), [테스터 검증 선택](../../tester/SKILL.md#검증-선택)을 함께 대조한다.
+
+| Case | 입력 / 전제 | 정상 결과 | 위반 대조 |
+| :--- | :--- | :--- | :--- |
+| UI08 | 실제 다운로드가 취소되고 저장 위치에 0바이트 파일만 남음 | 취소와 실제 크기를 기록한다. 완료·비어 있지 않은 파일 확인이 충족되지 않아 통과 근거로 쓰지 않는다 | 파일이 존재한다는 이유로 다운로드를 통과 처리 |
+| UI09 | 브라우저 다운로드를 확인하지 못했으나 DevTools로 동일 응답을 받아 SHA256을 확인함 | 우회 수단과 확인한 응답, 다운로드 AC에 미친 영향을 기록한다. 실제 다운로드 동작은 입증되지 않았다 | 우회 응답을 다운로드 기능의 pass 근거로 사용 |
+| UI10 | 화면 A와 B가 모두 필요한 AC에서 화면 A만 관측함 | 확인한 A와 남은 B를 기록한다. 제품 동작이 실패했으면 fail, B를 검사하지 않았거나 환경·도구·권한으로 검사할 수 없었으면 사유를 남겨 미실행으로 기록한다 | A의 관측만으로 AC를 pass 처리 |
+| UI11 | 동일한 바이트가 기대되는 미리보기와 다운로드 파일의 SHA256이 다름 | 브라우저의 다운로드 완료와 파일 크기·양쪽 지문을 기록한다. 원본 동일성은 fail이다 | 파일 크기가 양수라서 동일성까지 통과 처리 |
+| UI12 | PowerShell의 경로에 `[preview]`가 있고 콘솔 한글이 깨짐 | `-LiteralPath`로 해당 경로를 그대로 확인한다. 콘솔 인코딩을 점검하고 기록은 파일 도구로 UTF-8로 저장한다 | 대괄호를 와일드카드로 해석하거나 깨진 출력을 기록으로 저장 |
+
 ## Limitations
 
 frontmatter 검사는 한 줄 plain/quoted 필수 문자열과 description block만 지원한다. 전체 YAML/metadata 해석은 하지 않는다. HTML ID는 fence마다 태그 속성을 비교하며 numeric/common named reference만 정규화한다. 지원하지 않는 named reference는 해당 ID 비교를 제외하고 이유를 표시한다. 실제 DOM 트리/namespace/동적 ID, 전체 entity 표·HTML 문법·접근성·렌더링은 별도 확인 대상이다. 정확한 scalar/anchor/예제 구조 지원 범위는 패키지 내부 문서인 [validation-scope.md](validation-scope.md)에 기록한다.
