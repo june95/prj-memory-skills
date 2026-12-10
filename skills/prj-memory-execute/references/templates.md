@@ -358,6 +358,7 @@ current에는 위 절만 두고 150줄 이하로 유지한다.
 | 블록 | 쓰는 때 | 위치 |
 | :--- | :--- | :--- |
 | Source Snapshot | 이 보고가 검증·판정·변경한 파일 내용이 있을 때. review·test 보고는 항상 해당한다 | Evidence 다음 |
+| Executor | implementation 보고. 직접 구현도 기록 | Details 안 |
 | Review | review 보고. 검토 snapshot의 위치(Reviewed Snapshot·Review Inputs)가 이 블록에 있다 | Details 안 |
 | Actions | review-action 보고 | Details 안 |
 | Working File Cleanup | commit 보고 | Details 안 |
@@ -395,6 +396,12 @@ current에는 위 절만 두고 150줄 이하로 유지한다.
 ## Details
 
 {필수. 무엇을 왜 변경/판단했는지, source와 실제 확인 수준, 조건·예외·실패를 포함한 command/cwd/result. 예정·미실행은 구분하고 필요한 경우에만 표를 사용한다.}
+
+{조건부 Executor 블록: 직접 수행과 [위임 구현](implementation.md#implementation-delegation)의 implementation 보고에 아래 고정 키 줄을 쓴다. 키를 이 순서로 ` · `로 잇고 값 안에 ` · `를 쓰지 않는다. 위임이 여럿이면 식별자와 호출 ID를 나열하고 호출 기록으로 대응을 확인할 수 있게 한다.}
+
+- Executor: <실행 담당 또는 worker 식별자> · 모델: <모델 또는 미확인> · 호출: <호출 ID 목록 또는 없음>
+
+{위임을 호출했으면 호출마다 ID·실제 모델·시작/완료 시각·지시문과 반환의 SHA256을 기록한다. 원본은 작업 파일에 두고 보고에는 사용자 언어로 요약한다.}
 
 {조건부 Review 블록: review 보고에만 아래 항목을 실제 시도 근거로 작성한다. 재리뷰도 해당 시도와 검토 snapshot을 구분해 추가한다.}
 
