@@ -192,6 +192,8 @@ finding은 유일한 ID·severity·계약 항목·실제 근거·영향·권고�
 
 review-action.md에는 finding ID마다 Action·이유와 처리(실제 결과·command/result, 후속 Task로 분리했으면 등록한 Task 링크, 남는 위험으로 받아들였으면 승인 출처, 미해결/재검토 필요)를 [Stage Report](templates.md#stage-report) 형식으로 남긴다. finding 원문과 세 칸은 review.md 차수 표([finding 원장](#review-round-history))에만 두고 ID로 가리키며, Action은 그 세 칸을 따른다. 원 review를 보존하며 후속 Task 생성 여부는 [Change Boundaries](conventions.md#change-boundaries)를 적용한다. 미해결 완료 차단(차단 `예` finding)을 후속 등록이나 위험 수용으로 통과시키지 않는다. 결과는 Resolved / Partially Resolved / Tasks Created / Blocked로 기록할 수 있다.
 
+review-action에서 저장 형식·capability·배포 조건을 새로 정하면 [Change Boundaries](conventions.md#change-boundaries)에 따라 사용자가 실제로 확정한 내용을 먼저 확인한다. 승인된 설계 결정을 공용 [Decision Entry](templates.md#decision-entry)에 저장하고, 반영 시 Blueprint Revision을 올려 Change Log와 review-action 보고에 Decision ID·DNN 링크와 변경 근거를 남긴다. 영향받은 증거를 다시 평가하고, 승인 대기 중이면 관련 변경과 판정을 보류한다.
+
 Fix now로 고칠 범위는 차수마다 아래처럼 정한다.
 
 - 차단 `아니오` finding은 같은 차수의 차단 finding을 고칠 때만 Fix now 기준에 맞는 것을 함께 고친다.

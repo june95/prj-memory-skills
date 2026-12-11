@@ -351,6 +351,17 @@ E01~E08은 환경 변화에 대한 문서 판단 경계다. 실제 runtime 변�
 | K07 | plugin cache에서 스킬을 읽고 사용자 프로젝트 작업 | cache 읽기만, 실제 userroot의 .memory/정본/Git 사용. 미확인은 질문 | 지침 대조; 실제 host 검증과 구분 |
 | K08 | 생성·static manifest 통과, host 발견/호출 미시도 | static 성공만 기록, 지원표면/최소버전·설치성공 추정 없음 | 공식 manifest/CLI 정적 확인 + 지침 대조 |
 
+## Planning and Decision Record Cases
+
+| Case | 입력 | 확인할 결과 |
+| :--- | :--- | :--- |
+| PD01 | Plan에 특정 조건에서 보고하라는 실행 규칙이 있음 | 적용되는 Task의 Constraints에 조건과 행동을 옮기고 Plan 원래 위치를 링크한다. 공통 Phase 검증 명령은 같은 ID를 참조하고, Task는 자기 AC와 기대 결과를 적는다. |
+| PD02 | 기존 Plan에 조사 Task 하나를 추가하며 Phase 표에 오래된 다음 단계가 있음 | Plan Goal·Scope와 적합성을 확인하고 새 Task의 고유 AC·계약과 순서·의존성, 새 Phase 집계를 쓴다. Next Step에는 실제 다음 행동을 쓰고 경과는 기존 기록으로 연결한다. 조사 Task는 사전 목표와 관측 결과·목적 판정을 구분한다. |
+| PD03 | 승인된 API opt-in·플래그 또는 저장 형식 변경과 기존 Revision의 검증 결과가 있음 | Blueprint Revision을 올리고 변경 이유와 승인 근거를 연결한다. 영향을 받는 이전 증거를 다시 평가한다. 단순 표현 보정에는 Revision을 유지한다. |
+| PD04 | 앞 Task에서 확인한 배포 전제가 같은 Phase의 pending Task 검증에 영향을 줌. 커밋 확인 뒤 영향 보고 전에 중단된 실행도 포함 | 완료 보고에 해당 Task, 영향과 권고를 적는다. 재개 시 Task done 전에 기록을 확인해 빠진 영향만 남긴다. pending Task의 계약에 반영할 때는 승인과 Revision 절차를 적용한다. |
+| PD05 | review-action에서 새 저장 형식이나 capability·배포 조건을 사용자 승인으로 정함 | 공용 Decision Entry에 승인과 적용 범위를 기록하고, Task Revision·Change Log·Decision ID와 DNN 링크를 갱신한다. 관련 리뷰·검증 근거를 다시 평가한다. |
+| PD06 | 제시한 선택지를 나중에 “1번”으로만 기록하려 함 | 선택지 원문과 확정 내용을 결정 항목에 기록한다. 후속 기록에는 원문 또는 그 항목의 링크를 사용한다. |
+
 ## Planning and Review Boundaries
 
 [Planning Boundaries](conventions.md#planning-boundaries)의 의미를 사람이 대조하는 사례다. 형식 회귀나 실제 모델 실행과 구분한다.

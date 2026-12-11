@@ -191,7 +191,7 @@ ready 판정과 staged 내용 확인 후, 커밋하기 전에 다음 두 가지�
   1. `work/commit-intent.json`에 `status: committed`와 `commitHash`
   2. commit 보고(`commit.md`): SHA·parent·메시지·trailer·tree 대조·Secret Check·정리 결과
   3. task.md Commit Status `committed`
-  4. [작업 파일 정리](#working-file-cleanup)에서 `work/`와 함께 의도 파일을 지운다. 이어 Task를 done으로 쓰고, 바로 [Task 기록 검사](#task-기록-검사)를 completion 모드로 다시 실행한다. exit 1이면 기록을 고쳐 다시 실행하며 커밋은 되돌리지 않는다. 그다음 history에 [완료 기록](conventions.md#history)(`task-done`, 확인한 커밋 SHA)을 남기고 마지막 Task인 경우 [Phase 종료 정리](resume.md#completion)를 한 뒤 Phase 집계, Plan 상태, current를 동기화한다. 완료 기록을 남기지 못하면 [done 뒤 완료 처리 중단](resume.md#done-뒤-완료-처리-중단) 5번대로 멈춘다.
+  4. [작업 파일 정리](#working-file-cleanup)에서 `work/`와 함께 의도 파일을 지운다. [완료 절차](resume.md#completion)의 같은 Phase 영향이 있으면 커밋 보고에 남긴다. 이어 Task를 done으로 쓰고, 바로 [Task 기록 검사](#task-기록-검사)를 completion 모드로 다시 실행한다. exit 1이면 기록을 고쳐 다시 실행하며 커밋은 되돌리지 않는다. 그다음 history에 [완료 기록](conventions.md#history)(`task-done`, 확인한 커밋 SHA)을 남기고 마지막 Task인 경우 [Phase 종료 정리](resume.md#completion)를 한 뒤 Phase 집계, Plan 상태, current를 동기화한다. 완료 기록을 남기지 못하면 [done 뒤 완료 처리 중단](resume.md#done-뒤-완료-처리-중단) 5번대로 멈춘다.
 - 실패하면 `work/commit-intent.json`에 `status: failed`와 `failure`를, task.md Commit Status에 `failed`를 기록한다. 실제 오류·재개 행동을 남기고 Task는 미완료로 둔다. `work/`를 지우지 않고, current를 다음 Task로 옮기지 않는다.
 - 성공 후 상태 기록이 끊겼다면 [메시지 호환 규칙](resume.md#commit-message-identity)으로 대상 식별자를 확인하고 commit 파일·내용을 함께 검증해 복구한다. 과거 본문 중간 식별자와 Task 폴더명은 복구에만 허용한다. hash 또는 메시지 식별자만 보고 성공을 추측하지 않는다.
 - stage-only commit은 유효한 선행 점검을 요구하며 성공하더라도 포인터 finalize는 별도 전체 실행에서 수행한다.
@@ -199,7 +199,7 @@ ready 판정과 staged 내용 확인 후, 커밋하기 전에 다음 두 가지�
 ## No Commit
 
 - 의미는 [Evidence and Completion](conventions.md#evidence-and-completion)을 따른다. none이면 사용자 지시·남은 변경, Task 변경 없음이면 실제 후보 확인·생략 근거를 Completion Check와 workflow에 기록한다. 빈 commit/가상 commit.md는 만들지 않는다.
-- 커밋 없는 완료도 Task를 done으로 쓴 직후 [Task 기록 검사](#task-기록-검사)를 completion 모드로 다시 실행한다. exit 1이면 기록을 고쳐 다시 실행한다. 그다음 history에 [완료 기록](conventions.md#history)(`task-done`, 커밋 없는 완료의 사유)을 남기고 마지막 Task인 경우 [Phase 종료 정리](resume.md#completion)를 한 뒤 Phase 집계, Plan 상태, current를 동기화한다. 완료 기록을 남기지 못하면 [done 뒤 완료 처리 중단](resume.md#done-뒤-완료-처리-중단) 5번대로 멈춘다.
+- 커밋 없는 완료도 [완료 절차](resume.md#completion)에 따라 같은 Phase의 영향을 Completion Check에 기록한다(해당할 때). Task를 done으로 쓴 직후 [Task 기록 검사](#task-기록-검사)를 completion 모드로 다시 실행한다. exit 1이면 기록을 고쳐 다시 실행한다. 그다음 history에 [완료 기록](conventions.md#history)(`task-done`, 커밋 없는 완료의 사유)을 남기고 마지막 Task인 경우 [Phase 종료 정리](resume.md#completion)를 한 뒤 Phase 집계, Plan 상태, current를 동기화한다. 완료 기록을 남기지 못하면 [done 뒤 완료 처리 중단](resume.md#done-뒤-완료-처리-중단) 5번대로 멈춘다.
 - check_only는 판정만 남기고 staging·commit·done·전진하지 않는다. unrelated working/index는 생략 판정을 위해 정리하지 않는다.
 - 이미 성공한 동일 Task 커밋이 있으면 변경 없음을 새 skipped 결과로 덮지 않는다. 성공 증거를 보존하고 [재개 규약](resume.md)대로 상태만 복구한다.
 - 실행하지 않은 commit.md를 생성하지 않는다. 공통 점검과 정책 생략 근거는 Task 표·Completion Check에 기록할 수 있다.

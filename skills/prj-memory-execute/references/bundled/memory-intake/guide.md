@@ -28,14 +28,17 @@ description: Register a clear change, bug, or issue as a .memory task without im
 
 공통 등록 규칙에 따라 관련 목표는 기존 Phase의 새 T, 독립 목표는 새 Plan으로 둔다. 동일 pending은 재사용하고 완료 뒤 새 수정은 과거 증거를 보존해 새 T로 기록한다. 실제 배치가 완료/순서를 바꾸고 모호할 때만 필요한 선택 하나를 묻는다.
 
+기존 Plan에 추가할 때는 Plan Goal·Scope와의 적합성, Phase Tasks 표·실제 상태 집계, 실행 순서·의존 링크, Plan Next Step의 현재 값을 대조한다. 적용되는 Plan 실행 규칙은 해당 Task의 `Must`·`Must Not`·`Ask First`로 옮기고 원래 Plan 위치를 Source 또는 Constraints에서 링크한다.
+
 ## Registration
 
 1. [prj-memory-plan](../memory-plan/guide.md#task-contract)의 계약으로 Plan/Phase/folder/task.md를 작성한다. 기존 Phase 최대 T 다음 번호와 [Paths](../../conventions.md#paths)의 실제 ID/링크를 사용한다.
-2. 조사 근거가 충분하면 Task와 결정 링크로 재사용하며 reference.md는 상세 기록이 필요한 경우만 만든다. 독립 분석/테스트도 사전 조사 목표·산출물을 명시한 Task로 등록 가능하다.
+2. 조사 근거가 충분하면 Task와 결정 링크로 재사용하며 reference.md는 상세 기록이 필요한 경우만 만든다. 독립 분석/테스트는 [조사 Task 양식](../../templates.md#investigation-task)을 사용해 목표·절차·산출물을 적을 수 있다.
 3. 버그 Task는 조사 근거와 수정 전/후 검증 조건을 계획한다. 기존 테스트 수단으로 재현할 수 있으면 수정 전 실패 테스트를, 불가하면 그 사유를 계획에 적는다([Bug Investigation](../../conventions.md#bug-investigation)). nonbug/과거 done에는 빈 버그 표를 소급 추가하지 않는다. 명령·조건부 단계·커밋 정책을 stub 없이 작성하되 실제 코드는 실행 단계에 둔다.
 4. [Planning Boundaries](../../conventions.md#planning-boundaries)의 공유 계약/내부 재량 경계와 작업별 Constraints(Must / Must Not, 해당할 때만 Ask First)를 적용한다. 새 파일/추상화는 기존 소유 위치에서 처리할 수 없는 이유를 적고 과거 완료 기록에 새 형식을 소급 강제하지 않는다.
 5. 새 기능·화면을 직접 청사진으로 등록할 때도 같은 Planning Boundaries의 재사용 확인을 확정 전에 수행한다. 후보·실제 사용처와 재사용/확장/신규 작성의 판단 근거를 Implementation에 남기며, 후보 없음과 조사 실패·미확인을 구별한다.
-6. task.md를 쓴 뒤 [Task 기록 검사](../../commit-check.md#task-기록-검사)를 registration 모드로 실행한다. 찾은 문제는 task.md를 고쳐 다시 실행하고, exit 0이 되기 전에는 등록 완료로 보고하지 않는다. exit 2이거나 실행하지 못하면 원인과 함께 등록 미완료로 보고한다.
+6. Task 안의 AC ID가 서로 다르고 조건·기대 결과가 해당 Task에 맞는지 확인한다. 공통 command/cwd는 [Phase Common Validation](../../templates.md#common-validation)을 참조한다. 명령을 확인할 때는 [계획·등록 규약](../../conventions.md#registration-and-planning)의 읽기 전용 확인 방식을 쓰고, 확인할 수 없으면 Validation에 이유를 적는다. 커밋 제목 첫 줄은 72자 이하인지 확인한다.
+7. task.md를 쓴 뒤 [Task 기록 검사](../../commit-check.md#task-기록-검사)를 registration 모드로 실행한다. 찾은 문제는 task.md를 고쳐 다시 실행하고, exit 0이 되기 전에는 등록 완료로 보고하지 않는다. exit 2이거나 실행하지 못하면 원인과 함께 등록 미완료로 보고한다.
 
 ## Activation
 

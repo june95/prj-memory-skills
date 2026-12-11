@@ -141,6 +141,8 @@ Implementation에는 적용 작업을 적는다. 분석 전용이면 조사 절�
 
 {기준선 대비 새 실패를 검사할 때는 계획 또는 승인된 Revision의 해당 행에 Expected Result를 `기준선 <기준 커밋 또는 기준 정하는 방법> 대비 새 실패 0`으로 적는다. Plan의 기준선 정책은 적용할 각 AC 행에 옮긴다. 실제 비교는 [기준선 비교](testing.md#baseline-comparison)를 따른다.}
 
+{같은 Phase의 여러 Task가 실제로 함께 쓰는 command/cwd는 [Common Validation](templates.md#common-validation)에 한 번 적는다. Task의 Command / Method에 해당 Phase의 공통 검증 ID 링크를 두고 Cwd에 같은 ID의 위치를 참조한다. Criteria와 각 Task의 Expected Result는 이 표에 남긴다.}
+
 {Criteria 값은 Task 안에서 행마다 다르게 둔다. AC마다 Criteria가 그 AC ID와 같거나 `AC4a`처럼 소문자 접미를 붙인 행을 하나 이상 둔다. 이 값이 Completion Check [Validation Map](templates.md#validation-map) 줄의 식별자다. 실행 시 실제 exit/result, Checked At, Revision, Covered Files와 Source Snapshot을 기록한다.}
 
 ## Commit Message
@@ -189,7 +191,7 @@ Implementation에는 적용 작업을 적는다. 분석 전용이면 조사 절�
 
 등록 뒤, ready 판정 직전, Task를 done으로 쓴 직후에는 [Task 기록 검사](commit-check.md#task-기록-검사)가 이 형식을 확인한다. 제목과 순서, Metadata 키와 값, AC ID와 대응하는 Validation 행, Workflow 표, 상태 값, 완료 기록이 대상이다. `{…}` 안내 문구는 실제 값으로 바꾸고 상태 칸에 남기지 않는다.
 
-실제 메시지는 [Commit Intent](commit-check.md#commit-intent)의 마지막 metadata trailer 형식/파싱을 적용한다. 커밋 없는 Task에는 이유만 기록하고 가상 메시지/빈 커밋을 만들지 않는다. 공통 완료 의미는 [Evidence and Completion](conventions.md#evidence-and-completion)을 따르며 과거 문서를 새 형식으로 재작성하지 않는다.
+실제 메시지는 첫 줄 커밋 제목을 72자 이하로 쓰고 [Commit Intent](commit-check.md#commit-intent)의 마지막 metadata trailer 형식/파싱을 적용한다. 커밋 없는 Task에는 이유만 기록하고 가상 메시지/빈 커밋을 만들지 않는다. 공통 완료 의미는 [Evidence and Completion](conventions.md#evidence-and-completion)을 따르며 과거 문서를 새 형식으로 재작성하지 않는다.
 
 ### Validation Map
 
@@ -233,6 +235,18 @@ AC가 `fail`로 남은 Task를 [Failed Criteria Closure](conventions.md#failed-c
 - 후속 Task 링크는 실제로 있는 task.md만 적는다. 아직 등록하지 않았으면 다시 판정하지 않는다.
 - Completion Check의 `실패·승인 범위`는 이 항목과 실패 근거 절을 링크한다.
 
+## Investigation Task
+
+조사 Task에는 공통 Task 양식을 사용하고, 목적과 판정을 아래와 같이 채운다. 실행한 명령의 종료 상태는 실제 관측값으로 남긴다. 조사 목적과 관측 결과의 구분은 [Investigation Outcomes](conventions.md#investigation-outcomes)를 따른다.
+
+| 절 | 조사 Task 예시 |
+| :--- | :--- |
+| Goal | 기존 검사의 실패를 분류하고 근거·한계·추가 확인을 정리한다. |
+| Acceptance Criteria | AC1. 실제 검사 결과와 관찰된 실패를 보존하고, 원인 후보별 근거·미확인 범위·재개 조건을 기록한다. |
+| Implementation | 대상과 확인 순서를 명시한다. 예를 들어 현재 버전의 지정 검사를 실행하고, 관측한 로그와 관련 코드의 근거를 대조해 조사 보고에 정리한다. |
+| Validation | AC1을 조사 절차·산출물 확인에 대응한다. 정확한 command/cwd와 실제 결과 기록 요건을 명시한다. |
+| 단계 보고 | `Observed Result`에는 실제 command/cwd/exit와 관측 실패를, `Objective Assessment`에는 AC1에 따른 조사 목적 판정과 남은 한계를 적는다. |
+
 ## Plan
 
 ```markdown
@@ -268,8 +282,10 @@ AC가 `fail`로 남은 Task를 [Failed Criteria Closure](conventions.md#failed-c
 
 ## Next Step
 
-{대기 등록 또는 활성화한 첫 Task}
+{대기 등록 또는 활성화한 첫 Task와 현재 다음 행동}
 ```
+
+Plan `Next Step`, Phase `Progress`, Task `Progress`와 current의 진행 필드는 현재 상태·차단 사항·다음 행동만 담는다. Task 사건 이력은 [History](conventions.md#history)에, 단계별 실제 결과는 해당 단계 보고에 둔다. 승인된 계약 변경의 근거는 Task `Change Log`에 남긴다.
 
 ## Phase
 
@@ -300,6 +316,16 @@ Phase에 승인받은 공유 실행 환경이 있을 때만 `phase.md`에 `## Sh
 | 용도·사용 Task | 승인 출처 | 경로 | nonce | 파일 식별자 | 정리 상태·근거 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | {용도·범위} | {사용자 승인 위치} | {절대 경로 또는 생성 전} | {실제 nonce 또는 생성 전} | {fileId 또는 생성 전} | {생성·폐기 상태, 정리 기록 위치} |
+
+### Common Validation
+
+여러 Task에 실제로 동일하게 적용되는 명령과 실행 위치가 있을 때만 `phase.md`에 `## Common Validation`을 둔다. ID를 Task Validation 행에서 직접 참조할 수 있게 정한다. 이미 Task가 참조한 행의 명령이나 위치를 바꾸려면 각 영향 Task의 계약·승인·Revision과 기존 증거의 영향을 [Task Fields](conventions.md#task-fields)에 따라 확인한다.
+
+| ID | Command / Method | Cwd |
+| :--- | :--- | :--- |
+| CV1 | {공통 명령 또는 수동 방법} | {실제 실행 위치} |
+
+예를 들어 Task의 Command / Method에는 `[CV1](../phase.md#common-validation)`, Cwd에는 `CV1의 Cwd`를 쓰고 Criteria와 Expected Result는 Task마다 정한다.
 
 ## Current
 
@@ -485,6 +511,30 @@ current에는 위 절만 두고 150줄 이하로 유지한다.
 위 Stage Report의 조건부 블록이다. [Validation Map](#validation-map)에서 실제 test 보고의 같은 이름의 절을 링크한다.
 
 `.memory` 기본 로컬 관리에서 성공 commit hash는 커밋 후 Task·의도 파일·report에 기록할 수 있다. 공유 예외로 커밋에 포함되는 audit 문서에는 자기 커밋 hash를 미리 넣거나 이를 위해 계속 amend하지 않는다.
+
+## Decision Entry
+
+계획 전에 확정한 결정과 실행 중 승인된 설계 결정에 같은 양식을 쓴다. 적용 범위와 확인 근거, 조건부 필드는 [Decision Fields](conventions.md#decision-fields)를 따른다. 과거 문서는 저장 형식을 맞추기 위해 바꾸지 않는다.
+
+~~~markdown
+# Decisions: {기능명}
+
+- Date: YYYY-MM-DD
+- Decision ID: YYYY-MM-DD-topic
+- Status: Confirmed
+- Source: {사용자 지시·연결 Plan·조사 근거}
+
+## D01. {결정 주제}
+- Chosen: {확정 선택의 내용}
+- Options Presented: {선택지를 제시했다면 순서와 원문. 목록으로 기록 가능}
+- Rationale: {이유와 관련 제약}
+- Confirmation: {사용자 선택 / 사용자 명시 요청 / 코드 확인 사실 / 사용자 위임과 실제 근거}
+- Applies to: {이 결정의 기능·모듈·상황과 필요한 조건}
+- Alternatives: {선택지를 제시했다면 미선택 대안과 실제 근거}
+- Supersedes: {대체되는 결정이 있을 때 해당 Decision ID·DNN 링크}
+~~~
+
+실제 재검토 조건이 있을 때만 `Revisit When`을 쓴다. 대체하는 경우 옛 항목에는 새 Decision ID·DNN으로 연결하는 `Superseded by`를 추가한다. Task와 보고에서 결정 전체를 복사할 필요가 없으면 상대 링크의 표시 이름에 Decision ID·DNN을 쓰고 해당 항목 앵커로 연결한다. 예시는 `[2026-12-01-example D01](상대경로/2026-12-01-example.md#d01-결정-제목)`이다. 선택지 번호만 남기는 대신 선택지의 원문 또는 그 원문을 보존한 결정 항목의 실제 링크를 남긴다.
 
 ## History Record
 

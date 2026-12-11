@@ -147,7 +147,7 @@ Project Memory의 인터뷰, 등록, 계획, 실행이 공유하는 계약이다
 
 ## Decision Fields
 
-결정 문서는 [Paths](#paths)의 독립 Decision ID와 문서 안의 안정적인 `DNN`으로 식별한다. 새 항목은 `## D01. 제목` 형식으로 쓰며 기존 DNN·파일명·링크를 재번호하거나 다른 문서의 같은 DNN을 하나로 합치지 않는다. 선택·이유·확인 근거와 변경 이력을 보존한다.
+결정 문서는 [Paths](#paths)의 독립 Decision ID와 문서 안의 안정적인 `DNN`으로 식별한다. 새 항목은 `## D01. 제목` 형식으로 쓰며 기존 DNN·파일명·링크를 재번호하거나 다른 문서의 같은 DNN을 하나로 합치지 않는다. 선택·이유·확인 근거와 변경 이력을 보존한다. 새 작성은 [Decision Entry](templates.md#decision-entry)를 사용하고, 제시한 선택지의 원문과 순서를 기록한다. 다른 기록에서 선택을 참조할 때도 선택지 번호만 쓰지 않고 원문 또는 그 원문이 있는 Decision ID·DNN 링크를 남긴다.
 
 | Field | 새 결정 작성 계약 |
 | :--- | :--- |
@@ -206,7 +206,7 @@ Wiki는 명시한 로컬 Markdown·텍스트의 출처 보존·누적 주제·�
 
 상태 값을 담는 칸에는 정해진 enum 값 하나만 쓴다. Plan·Phase·Task Status와 Phase·Plan 표의 Status 열은 Task Status와 같은 `pending / in_progress / blocked / done`, Workflow의 Status 열은 Execution Status, Commit Status는 위 표의 값이다. `done(제한)`·`done (부분)`처럼 수식어나 괄호 설명을 붙이지 않는다. 실패를 남긴 채 마무리한 사실과 범위는 [Failed Criteria Closure](#failed-criteria-closure)에 따라 Change Log와 Completion Check의 `실패·승인 범위`에 적는다.
 
-Revision은 계약의 버전이다. 단순 문구 정리, stage 상태·보고 기록·커밋 해시 갱신은 계약 변경이 아니면 증가시키지 않는다. scope 또는 검증 의무를 바꿨다면 Revision을 증가시키고 영향을 받는 증거를 다시 확인한다.
+Revision은 계약의 버전이다. 단순 문구 정리, stage 상태·보고 기록·커밋 해시 갱신은 계약 변경이 아니면 증가시키지 않는다. scope 또는 검증 의무를 바꿨다면 Revision을 증가시키고 영향을 받는 증거를 다시 확인한다. 공개 API를 opt-in으로 바꾸거나 사용자가 제어하는 플래그를 추가하거나 저장 형식을 변경하는 승인된 결정이 해당한다. 실제 승인과 이유, 인용할 결정은 Change Log에 남긴다.
 
 ## Registration and Planning
 
@@ -214,7 +214,9 @@ Revision은 계약의 버전이다. 단순 문구 정리, stage 상태·보고 �
 - 명확함은 Source·동작·scope·완료 조건·검증 경로로 판단하며 decisions 문서를 형식상 강제하지 않는다. 중요한 동작/권한/API/데이터 결정만 인터뷰로 연결한다. 버그 원인 미확정·재현 불가 자체는 등록 차단이 아니지만 실제 조사/수정 조건이 불충분하면 그 부족분을 남긴다.
 - 기본은 P01 하나와 독립 완료·검증 가능한 Task다. 서로 다른 도메인/마일스톤일 때만 Phase를 늘리고 단독 완료할 수 없는 미세 단위는 한 Task의 I01/I02로 묶는다. 후속 Task를 기다리는 aggregate gate나 의도적으로 깨진 구현을 다음 Task로 넘기지 않는다.
 - 상세 정본은 task.md 하나다. 실제 path::symbol/문서 절·적용 타입/필드/흐름·AC·Dependencies·command/cwd·workflow·커밋 정책을 실행 가능한 수준으로 적는다. 조사/검증 절차도 Implementation에 쓸 수 있으며 적용되지 않는 API/DTO·버그 표를 강제하지 않는다.
-- 분석·테스트 실행의 사전 Goal/AC는 조사·분류인지 원인 확정/검사 통과인지 구분한다. Type만으로 완료나 커밋 생략을 정하지 않는다. 계획/등록에서는 제품·테스트 코드·공유 정본·staging·commit을 변경하지 않는다.
+- Plan에만 적힌 실행 규칙은 해당하는 Task를 등록·계획할 때 실행 조건과 범위를 `Must`·`Must Not`·`Ask First` 중 맞는 항목으로 옮긴다. 원래 Plan 위치를 Task Source나 Constraints에서 링크한다. 상세 실행 계약은 Task에 두고, 재개할 때 Plan을 추가 필독으로 만들지 않는다.
+- 계획·등록 시 명령은 `--help`, 테스트 목록, dry-run처럼 저장소·index·설정을 변경하지 않는 것으로 확인한 형태가 있을 때만 실행해 문법과 필요한 옵션을 대조한다. 읽기 전용 형태를 확인할 수 없으면 실행하지 않은 사실과 사유를 Task Validation에 기록한다. 새 커밋 제목 첫 줄은 72자 이하인지 확인한다.
+- 분석·테스트 실행의 사전 Goal/AC는 조사·분류인지 원인 확정/검사 통과인지 구분한다. [조사 Task 양식](templates.md#investigation-task)을 적용할 수 있다. Type만으로 완료나 커밋 생략을 정하지 않는다. 계획/등록에서는 제품·테스트 코드·공유 정본·staging·commit을 변경하지 않는다.
 - 등록만으로 기존 활성 위치를 바꾸지 않는다. 활성 없음이면 첫 실행 가능한 Task를 연결하고, 우선 처리 전환은 [Switch](resume.md#switch)의 기존 위치/의도 보존 절차를 따른다. 실제 시작 전 새 Task는 pending이다.
 
 ### Planning Boundaries
@@ -445,6 +447,7 @@ AC가 `fail`로 남은 Task를 그 상태로 마무리하는 길은 하나다. �
 - 사용자 선택이 확인된 제약·근거와 충돌하면 그 근거와 구체적인 단점을 한 번 짚는다. 사용자가 선택을 유지하면 따르고 위험을 결정·보고에 남기며, 같은 반박을 반복하지 않는다.
 - 목표·동작을 유지하는 파일 위치·기존 심볼 차이는 청사진과 변경 기록을 갱신하며 진행한다. 사용자의 동작, 완료 조건, API, 권한, 데이터 계약의 새로운 결정은 승인 근거를 확인하고 필요한 부분만 질문한다.
 - 조사에서 발견한 인접 문제를 임의로 scope에 포함하지 않는다. 근거·영향·권장 조치를 보고하고 추가 등록·구현은 사용자의 지시를 따른다.
+- 실행 중 공유 계약의 설계 결정이 확정되면 [Decision Entry](templates.md#decision-entry)에 원문·확인 근거·적용 범위를 기록한다. 영향을 받는 승인된 계약을 바꾸면 Blueprint Revision 증가, Change Log와 Decision ID·DNN 링크, 영향받은 증거 재확인을 함께 처리한다. 승인 근거가 확보될 때까지 수정과 판정을 보류한다.
 - 상위 사용자 지시와 적용 가능한 프로젝트 지침을 존중한다. 프로필·외부 문서·현재 코드의 drift가 확정 정본을 자동으로 덮어쓰지 않는다.
 - 계획과 등록은 구현하지 않는다. 스킬 지침만으로 미래 에이전트 행동이 자동 보장된다고 주장하지 않는다.
 

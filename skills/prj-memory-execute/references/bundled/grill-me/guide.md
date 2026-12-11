@@ -29,24 +29,9 @@ description: Resolve material requirements and design choices one question at a 
 
 중요한 분기가 해소되면 종료하며 불필요한 질문을 만들지 않는다. 저장 전에는 확정 선택, 제외 범위, 계획으로 넘기는 미결정을 한 번에 정리해 보여 주고 사용자의 명시 확인을 받는다. 확인 전에는 Confirmed로 저장하지 않는다. 확정 결정은 [Paths](../../conventions.md#paths)의 독립 Decision ID 문서에 저장하고 기존 연결 문서에는 선택·이유·날짜를 추가한다. 과거 파일/링크는 유지한다.
 
-[Decision Fields](../../conventions.md#decision-fields)에 따라 새 결정에는 적용 기능·모듈·상황을 `Applies to`로 반드시 적는다. 선택지를 제시해 확정한 결정에는 `Alternatives`로 미선택 대안과 사용자가 말한 이유 또는 제시한 장단점을 적고, 말하지 않은 기각 이유를 만들지 않는다. 예전 결정을 대체하면 새 결정에 `Supersedes`를, 옛 결정의 해당 DNN에 `Superseded by` 한 줄을 남긴다. 아래 예시는 재검토 조건이 없는 경우다. 실제 조건이 있을 때만 `Revisit When`을 추가하고 빈 항목이나 가상의 조건을 만들지 않는다. 기존 결정의 명시 수정은 그 범위에 한정하며 과거 기록을 일괄 변환하지 않는다.
+[Decision Fields](../../conventions.md#decision-fields)에 따라 새 결정에는 적용 기능·모듈·상황을 `Applies to`로 반드시 적는다. 선택지를 제시해 확정한 결정에는 `Alternatives`로 미선택 대안과 사용자가 말한 이유 또는 제시한 장단점을 적고, 말하지 않은 기각 이유를 만들지 않는다. 예전 결정을 대체하면 새 결정에 `Supersedes`를, 옛 결정의 해당 DNN에 `Superseded by` 한 줄을 남긴다. 실제 조건이 있을 때만 `Revisit When`을 추가하고 빈 항목이나 가상의 조건을 만들지 않는다. 기존 결정의 명시 수정은 그 범위에 한정하며 과거 기록을 일괄 변환하지 않는다.
 
-~~~markdown
-# Decisions: {기능명}
-
-- Date: YYYY-MM-DD
-- Decision ID: YYYY-MM-DD-topic
-- Status: Confirmed
-- Source: {사용자 지시·연결 Plan·조사 근거}
-
-## D01. {결정 주제}
-- Chosen: {확정 선택}
-- Rationale: {이유와 관련 제약}
-- Confirmation: 사용자 선택 / 사용자 명시 요청 / 코드 확인 사실 / 사용자 위임
-- Applies to: {이 결정이 적용되는 기능·모듈·상황과 필요한 조건}
-- Alternatives: {선택지를 제시한 경우: 대안 — 미선택(사용자가 말한 이유 또는 제시한 장단점)}
-- Supersedes: {예전 결정을 대체하는 경우만: 대체되는 Decision ID DNN 상대 링크}
-~~~
+저장 양식은 공용 [Decision Entry](../../templates.md#decision-entry)를 사용한다.
 
 미해결 중요한 결정은 Confirmed로 저장하지 않는다. 제품/공유 정본·staging·commit·active 전환은 하지 않으며 다음은 [prj-memory-plan](../memory-plan/guide.md) 또는 기존 등록 맥락의 [prj-memory-intake](../memory-intake/guide.md)로 안내한다.
 

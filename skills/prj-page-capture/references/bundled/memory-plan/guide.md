@@ -37,16 +37,20 @@ description: Create or extend a .memory Plan with Phase and independently execut
 | Dependencies | 선행 ID·실제 링크·필요 결과 |
 | Implementation | path::symbol/문서 heading, 목적·new/modify/read-only, 독립 I01/I02; 새 기능·화면은 공통 계획 규약의 재사용 조사·판단 근거 |
 | Signatures / Data / Flow | 공유 경계의 정확 타입·필드·기본값·nullable·관계·중요 흐름·오류·반환; 계약에 필수인 내부 선택만 고정 |
-| Acceptance Criteria | 사전에 정한 관찰 가능한 완료 기준 |
+| Acceptance Criteria | Task 안에서 고유한 AC ID와 그 Task의 관찰 가능한 완료 기준. 다른 Task의 계약을 목적·범위 대조 없이 복제하지 않음 |
 | Workflow | 단계 적용 이유/조건과 초기 상태 |
 | Validation | 실제 command/수동 방법, cwd·기대 결과·criterion, 관련 환경 확인 범위; Criteria 값은 Task 안에서 유일하게 두며 실행 때 [Validation Map](../memory-execute/references/templates.md#validation-map) 줄의 식별자가 된다; 검사를 추가·변경하는 Task는 위반에서 실패·정상에서 통과하는 대조([Evidence and Completion](../memory-execute/references/conventions.md#evidence-and-completion)) |
-| Commit Message | 커밋 대상이면 실제 메시지/trailer, 없으면 해당 없음과 이유 |
+| Commit Message | 커밋 대상이면 실제 메시지/trailer와 72자 이하 첫 줄 제목, 없으면 해당 없음과 이유 |
 | Completion Check / Progress | 초기 pending 판정·commit 상태·첫 미수행 단계·blocker·다음 행동 |
 | Change Log | 의미 있는 계약 변경·이유·날짜 |
 
 기준선과 비교할 AC는 계획 또는 승인된 Revision의 Validation 표에서 Expected Result를 `기준선 <기준 커밋 또는 기준 정하는 방법> 대비 새 실패 0`으로 선언한다. Plan에 기준선 정책이 있으면 적용할 각 AC의 Expected Result에 옮긴다. 실행 근거와 판정은 [기준선 비교](../memory-execute/references/testing.md#baseline-comparison)를 따른다.
 
-조사/테스트 실행 자체도 Implementation 절차로 쓸 수 있다. 관측 실패와 조사 목적은 [Investigation Outcomes](../memory-execute/references/conventions.md#investigation-outcomes)로 구분하며, 원인 미확정 버그는 첫 실행 단위의 원인 확인·검증 조건·수정 범위와 중요 계약 변경 경계를 적는다.
+여러 Task의 공통 검증 명령과 실행 위치는 [Phase Common Validation](../memory-execute/references/templates.md#common-validation)에 한 번 쓰고 Task별 Validation에서 ID를 참조한다. Criteria와 기대 결과는 각 Task의 계약에 둔다. Plan 실행 규칙은 적용되는 Task의 `Must`·`Must Not`·`Ask First`로 옮기고 원래 Plan 위치를 Source 또는 Constraints에서 링크한다. 적용되지 않는 Task로 규칙을 복제하지 않는다.
+
+확정 전에 [Registration and Planning](../memory-execute/references/conventions.md#registration-and-planning)에 따라 읽기 전용으로 확인 가능한 방식에서 계획 명령의 문법과 옵션을 확인하고 커밋 제목 길이를 대조한다. 안전한 확인 방법이 없으면 실제 명령을 실행하지 않고 Validation에 미확인 사유를 적는다.
+
+[조사 Task 양식](../memory-execute/references/templates.md#investigation-task)처럼 조사/테스트 실행 자체도 Implementation 절차로 쓸 수 있다. 관측 실패와 조사 목적은 [Investigation Outcomes](../memory-execute/references/conventions.md#investigation-outcomes)로 구분하며, 원인 미확정 버그는 첫 실행 단위의 원인 확인·검증 조건·수정 범위와 중요 계약 변경 경계를 적는다.
 
 [Planning Boundaries](../memory-execute/references/conventions.md#planning-boundaries)에 따라 공유 계약·AC·검증은 고정하고 private helper 이름·분할·동등한 알고리즘은 실행 재량으로 둔다. 새 파일/추상화에는 기존 소유 위치에 둘 수 없는 구체적인 이유를 적는다.
 
@@ -64,7 +68,7 @@ review 적용·생략과 보안 전담 리뷰 추가는 [Review Applicability](.
 2. 초기 Task는 pending/Revision 1이며 첫 적용 단계로 재개 위치를 지정한다. reference를 새 결론이 대체하면 원 근거를 보존하며 의미 변경의 Revision/증거 영향은 공통 규약을 적용한다.
 3. task.md마다 쓴 뒤 [Task 기록 검사](../memory-execute/references/commit-check.md#task-기록-검사)를 registration 모드로 실행한다. 찾은 문제는 task.md를 고쳐 다시 실행하고, 모든 새 task.md가 exit 0이 되기 전에는 계획 완료로 보고하지 않는다. exit 2이거나 실행하지 못하면 원인과 함께 계획 미완료로 보고한다.
 4. 여러 Task에 무거운 실행 환경을 공유할 필요가 있으면 계획 단계에서 대상 Phase·사용 목적·사용할 Task 범위를 정하고 사용자 승인을 받는다. [Phase](../memory-execute/references/templates.md#phase)의 `Shared Environments`에 승인 출처를 기록한다. 아직 만들지 않은 환경의 경로·지문은 실제 생성 때 채운다. 실행 중 새 공유가 필요하면 [Working Files](../memory-execute/references/conventions.md#working-files)를 따른다.
-5. 아래 Pointer로 current를 필요할 때만 갱신한다. Plan별 state는 만들지 않는다.
+5. Phase 표와 집계를 실제 Task와 맞추고, 순서와 의존 관계를 확인한다. Plan Next Step과 진행 필드는 [템플릿](../memory-execute/references/templates.md#plan)의 현재 값만 유지한다. 아래 Pointer로 current를 필요할 때만 갱신한다. Plan별 state는 만들지 않는다.
 
 ## Pointer
 
