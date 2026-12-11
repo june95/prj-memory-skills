@@ -36,6 +36,8 @@ description: Audit an existing .memory for nonstandard or unreferenced files, li
   - 이전 정리가 이름을 옮긴 뒤 끝나지 않은 흔적을 찾는다. 대상은 `.memory` 안과 OS 임시 폴더 바로 아래의 `*.memory-tidy-*` 이름 항목, 그리고 history 정리 기록의 이동 전 기록에 적힌 새 경로 중 아직 남아 있는 항목이다.
   - history에서 `Status` 줄이 없는 정리 기록(제목 `activity-tidy-memory`, 옛 제목 `activity-memory-tidy`)을 찾는다. 다른 세션이 정리 중이거나 정리가 중단된 것일 수 있다.
 
+완료 정리 보고에 소유 미확인으로 남긴 항목이 있으면 대상 경로와 보존 이유를 읽기 전용으로 확인한다. 위치·미인용 여부·완료 Task 상태만으로 정리 가능으로 표시하지 않는다. 보고에 있는 정확한 경로와 현재 항목을 대조하고, 사용자가 둔 파일인지 불명확하면 확인 필요로 표시한다. 새 작업 기록이나 삭제 승인을 만들지 않는다.
+
 점검은 확인한 worktree의 `.memory`에 한정한다. 현재 root가 linked worktree이며 그 안에 기록이 있으면, worktree 삭제 시 기록도 사라지므로 [보존 여부 확인](references/bundled/memory-execute/references/project-profile.md#skill-installation-and-workspace)을 점검 보고에 덧붙인다. 추적 파일과 공유 예외는 [추적 메모리 보호](references/bundled/memory-execute/references/conventions.md#tracked-memory-guard)에 따라 읽기 전용으로 확인한다. 미선언 경로는 정리 대상에서 제외하고 선택지와 영향을 보고한다.
 
 Task의 done 판정은 task.md Status 값이 정확히 `done`인 경우다. 2·9·10번의 완료 조건과 7번의 미해결 여부에도 이 판정을 적용한다. 코드 표기로 감싼 enum을 읽는 아래 규칙은 8번 상태 칸 점검에 적용한다.
@@ -52,7 +54,7 @@ Task의 done 판정은 task.md Status 값이 정확히 `done`인 경우다. 2·9
 | 6 | current 크기·템플릿 밖 내용 | 150줄 초과, 또는 [Current 템플릿](references/bundled/memory-execute/references/templates.md#current) 밖 절·항목 |
 | 7 | 미해결 Task | task.md Status가 정확히 `done`이 아닌 Task를 Plan·Phase별로 묶는다. 8번 상태 칸 점검에 올린 Task는 다시 넣지 않는다. 8번에서 제외한 과거 형식 Task의 enum 밖 Status는 이 항목에서 원래 값을 보고한다 |
 | 8 | 상태 불일치 | Phase·Plan 집계와 Task 실제 상태의 차이, done Plan 안의 미완료 Task, current가 가리키는 위치와 Task 상태의 차이, `done` Task를 가리키는 current Status의 보류 줄(줄·Task 링크), 같은 번호 범위의 history 기록 번호 중복(번호·각 제목의 파일·줄, [동시 쓰기 감지](references/bundled/memory-execute/references/conventions.md#같은-memory에-대한-동시-쓰기-감지)), task.md Commit Status와 `work/commit-intent.json`의 불일치(prepared·failed인데 파일이 없거나 status가 다름), 남아 있는 옛 state가 가리키는 위치와 그 안의 prepared·failed commit intent, Verdict·Validation Map·상태 칸 불일치([아래 상태 불일치 세부](#상태-불일치-세부)). 이 점검에서 값을 수정하지 않는다 |
-| 9 | 인용됨(지우면 링크 끊김) | Status가 정확히 `done`인 Task에서 기록 md가 아닌데 인용된 항목: Task 폴더 바로 아래의 증거, `evidence/`·`captures/` 파일, 기록 md가 아닌 md, 인용된 파일이 든 비표준 폴더 묶음. 항목마다 그것을 인용한 기록 md·옛 state의 경로(지우면 끊길 링크)를 적는다. done이 아닌 Task의 인용 항목은 후보가 아니다 |
+| 9 | 인용됨(지우면 링크 끊김) | Status가 정확히 `done`인 Task에서 기록 md가 아닌데 인용된 항목: Task 폴더 바로 아래의 증거, `evidence/`·`captures/` 파일, 기록 md가 아닌 md, 아래 상위 폴더 보존 우선 기준을 통과한 비표준 폴더 묶음. 항목마다 그것을 인용한 기록 md·옛 state의 경로(지우면 끊길 링크)를 적는다. done이 아닌 Task의 인용 항목은 후보가 아니다 |
 | 10 | 옛 Plan state | `.memory/state/` 아래 항목([Paths](references/bundled/memory-execute/references/conventions.md#paths) 아래의 옛 Plan state 설명). 항목 하나가 한 번호다. 정리 가능: 같은 ID의 `plans/{plan-id}.md` Status가 done이고, 그 Plan의 모든 Task가 Status 정확히 `done`이며, state에 미해결 의도가 없는 파일. state의 Commit Intent Status가 prepared·failed여도, 그 의도의 Task(Commit Intent Task)가 이 Plan 안에서 done이고 task.md Commit Status가 committed·skipped이면 해결된 의도다([Legacy Plan State](references/bundled/memory-execute/references/resume.md#legacy-plan-state)와 같은 기준). Task는 done인데 Commit Status가 prepared·failed면 기록 충돌로 정리 불가다. Commit Status 필드가 없는 과거 형식 Task는, history에 그 state·Task에 대한 resume의 확인 기록(해결 판정과 근거)이 있을 때만 해결된 의도로 본다. 없으면 확인 필요다. Commit Intent Task를 특정할 수 없으면 확인 필요다. 그 밖은 정리 불가와 이유(진행 중 Plan, 미해결 의도, Plan 없음·확인 필요)를 적는다. Status 값을 읽을 수 없으면 확인 필요다. md가 아닌 파일·하위 폴더도 같은 기준으로 한 항목씩 보고, Plan ID를 알 수 없으면 확인 필요다. 정리 가능 항목에는 그 state를 가리키는 `.memory` 안 기록 md의 경로(지우면 끊길 링크)를 같은 줄에 적는다 |
 | 11 | 완료 기록 누락 | 새 history 규칙 적용 뒤 done이 된 Task 중, 제목이 `task-done-`으로 시작하고 본문의 Task 링크가 그 Task를 가리키는 기록([History](references/bundled/memory-execute/references/conventions.md#history))이 없는 것. 적용 시점은 history에서 가장 이른 새 형식 기록(제목이 그 절의 `task-<event>-`·`activity-<kind>-` 값으로 시작하는 기록)의 Checked At이다. 그런 기록이 없으면 이 점검을 하지 않고 "해당 없음(새 형식 기록 없음)"으로 적는다. Task가 done이 된 시각은 commit 보고의 Evidence Checked At이고, commit 보고가 없으면 단계 보고들의 Evidence Checked At 중 가장 늦은 값이다. 그 시각이 적용 시점보다 앞서면 대상이 아니다. 시각을 읽을 수 없으면 "확인 필요"로 적는다. 사실만 적고 기록을 채우지 않는다 |
 | 12 | 증거 위생 | `evidence/`에서 소스·설정·lock 파일 이름이나 확장자, `.git` 표시가 있는 저장소 사본을 찾는다. 예를 들어 `.js`·`.ts`·`.py`·`.ps1`·`.sh`·`.toml`·`.yml`·`.yaml`·`.lock`, `package.json`·`tsconfig*.json`·`*.config.json`이다. `captures/` 밖의 `.png`·`.jpg`·`.jpeg`·`.gif`·`.webp`·`.svg` 등 이미지, 그리고 5MB(5,000,000바이트)를 넘는 파일도 표시한다. 이름·종류·크기와 기존 인용 여부로 점검하며 파일 형식이나 원본 내용을 열어 분류하지 않는다. 이 항목은 점검이며, 정리 가능 판정과 승인 절차는 아래 Clean을 따른다 |
@@ -66,12 +68,13 @@ Task의 done 판정은 task.md Status 값이 정확히 `done`인 경우다. 2·9
 ### 후보 묶음
 
 - OS 임시 폴더의 `scope: phase` 표시는 [Working Files](references/bundled/memory-execute/references/conventions.md#working-files)의 `task: null` 및 이름·경로·프로젝트·Phase ID, 해당 `phase.md`에 기록된 nonce·파일 식별자와 함께 판정한다. `Status: done`과 모든 Task의 완료가 확인된 Phase의 잔존 공유 폴더만 2번 후보에 올린다. 옮기고 남은 공유 폴더는 `Shared Environments`에 기록된 원래 경로·새 경로와 파일 식별자로 대조한다. 진행 중이거나 근거가 다른 공유 폴더는 보존하고, 소유를 확인할 수 없으면 확인 필요로 표시한다.
+- Task 내부의 상위 폴더에 사용자 파일·보호 대상·소유 미확인 항목이 섞였거나 혼합 여부를 확정할 수 없으면 보존한다. 이 판단을 아래 번호 우선순위와 9번 인용 묶음보다 먼저 적용한다. 상위 폴더에는 정리 번호를 붙이지 않는다. 사용자가 확인한 개별 경로만 다시 점검하여 보호 대상이 아니고 대조값을 확인할 수 있으면 번호를 붙인다.
 - 경로마다 대표 번호는 하나다. 여러 항목에 해당하면 9 > 1 > 2 순서로 하나만 붙인다. 4·5번은 사실 보고라 정리 번호를 새로 만들지 않는다. 해당 후보가 있으면 그 번호를 가리키고, 없으면 정리 불가로 적는다.
-- Task 폴더와 `.memory` 루트에서, 기록이 아니고 허용 폴더(`evidence/`·`captures/`·`work/`)도 아닌 가장 위의 폴더는 한 번호로 묶는다. 그 안의 하위 항목에 따로 번호를 붙이지 않는다. 같은 폴더의 일부만 지워지는 일을 막기 위해서다.
-- 그 폴더 안에 인용된 파일이 하나라도 있으면:
+- Task 폴더와 `.memory` 루트에서, 기록이 아니고 허용 폴더(`evidence/`·`captures/`·`work/`)가 아닌 가장 위의 폴더는 일반적으로 한 번호로 묶는다. 완료 정리에서 남긴 Task 내부 후보에 사용자 파일·소유 미확인·보호 항목이 섞였거나 혼합 여부를 확인할 수 없으면 아래 개별 경로 점검을 적용한다.
+- 상위 폴더 보존 조건에 해당하지 않고 그 폴더 안에 인용된 파일이 하나라도 있으면:
   - done Task면 묶음 전체가 9번이다.
   - done이 아닌 Task면 보호할 인용 파일이 있으므로 묶음 전체를 정리 불가로 표시한다. 안의 인용되지 않은 항목에도 따로 번호를 붙이지 않는다.
-- `evidence/`·`captures/` 안의 후보는 파일 단위로 번호를 붙인다. done Task의 `work/`는 폴더 하나가 한 번호다.
+- `evidence/`·`captures/` 안의 후보는 파일 단위로 번호를 붙인다. done Task의 `work/`도 완료 정리에서 남긴 항목에 대한 위 혼합 여부를 먼저 확인한다. 혼합되었거나 확인할 수 없으면 상위 폴더는 보존 사유만 보고한다. 사용자가 정확히 확인한 개별 경로만 다시 읽기 전용으로 점검하고, 보호 조건과 현재 대조값을 확인할 수 있는 항목에만 기존 형식의 번호를 붙인다. 이미 보호되는 경로와 새로 생긴 이웃 항목은 그 번호에 포함하지 않는다.
 - `.memory/state/` 아래 항목은 10번이고 1·2·9번과 겹치지 않는다. 위의 "가장 위 폴더 한 번호" 규칙을 `state/`에 적용하지 않고 항목마다 번호를 붙인다. Plan마다 판정이 다르기 때문이다.
 
 ### 점검 보고
@@ -86,7 +89,7 @@ Task의 done 판정은 task.md Status 값이 정확히 `done`인 경우다. 2·9
   - 하위 목록 요약값: 링크를 따라가지 않고 모은 모든 하위 항목을 한 줄씩 `상대경로<TAB>종류<TAB>크기<TAB>수정시각<TAB>식별자`(식별자를 모으지 않았으면 마지막 칸 비움)로 적는다. 경로 구분자는 `/`로 통일하고, 상대 경로 순으로 정렬해 UTF-8·`\n` 줄바꿈으로 이은 목록의 SHA256이다. 경로에 탭이나 줄바꿈이 있으면 요약값을 만들지 않고 그 폴더를 "확인 필요"로 둔다.
   - 정리 가능: 아래 Clean의 지울 수 있는 대상이다.
   - 정리 불가: 기록이거나 지울 수 없는 대상이다. 이유를 적는다(예: "진행 중 Task가 인용함", "진행 중 Task의 재개 상태").
-  - 9번 항목은 정리 가능이되, 지우면 끊길 링크(인용한 기록 md·옛 state 경로)를 같은 줄에 적는다. 10번 정리 가능 항목도 같다(그 state를 가리키는 기록 md 경로).
+  - 9번 항목은 상위 폴더 보존 기준을 통과했을 때 정리 가능이다. 지우면 끊길 링크(인용한 기록 md·옛 state 경로)를 같은 줄에 적는다. 10번 정리 가능 항목도 같다(그 state를 가리키는 기록 md 경로).
   - 확인 필요: 인용·소유·종류가 애매하다.
 - 8번에서 뺀 과거 형식 Task는 상태 칸, Verdict, Validation Map의 점검마다 제외 건수를 한 줄로 남긴다. 제외된 Task의 목록은 다시 올리지 않는다.
 - 항목이 많으면 상위 몇 개와 나머지 개수, 묶음 경로로 줄인다. 생략한 범위를 밝힌다.
@@ -106,16 +109,17 @@ Task의 done 판정은 task.md Status 값이 정확히 `done`인 경우다. 2·9
   - 정리 전에 current와 진행 중 Task(`task.md`·`work/`)의 마지막 수정 시각을 보여 준다.
   - 다른 세션이 같은 `.memory`를 쓰는 중이라고 사용자가 확인하거나, 그 여부가 분명하지 않으면 정리하지 않는다([State Ownership](references/bundled/memory-execute/references/conventions.md#state-ownership)).
   - history에 `Status` 줄이 없는 정리 기록(옛 제목 `activity-memory-tidy` 포함)이 있으면 정리하지 않는다. 사용자가 그 실행이 끝났거나 중단됐다고 확인하면 진행한다.
+- 소유 미확인으로 남은 Task 항목은 사용자가 현재 대상과 정리할 이유를 확인한 뒤 최신 점검에서 별도 번호와 대조값으로 식별된 경로를 사용자가 명시 승인한 경우에만 처리한다. 같은 `work/`나 증거 폴더 전체에 승인이나 소유를 확대하지 않는다.
 - 지울 수 있는 대상(승인한 것만):
-  - 작업 파일, 인용되지 않은 기록 외 파일, 비표준 루트 항목, Status가 정확히 `done`인 Task의 `work/`, 이 프로젝트 소유 표시가 맞는 OS 임시 `prj-memory-*` 폴더(1·2번). Phase 공유 폴더는 끝난 Phase의 소유가 대조된 경우만 해당
-  - done Task의 인용 항목(9번). 승인 전에 지우면 끊길 링크를 보여 주고, 기록 md 본문은 고치지 않는다.
+  - 작업 파일, 인용되지 않은 기록 외 파일, 비표준 루트 항목, Status가 정확히 `done`이고 상위 폴더 보존 기준에 해당하지 않는 Task의 `work/`, 이 프로젝트 소유 표시가 맞는 OS 임시 `prj-memory-*` 폴더(1·2번). Phase 공유 폴더는 끝난 Phase의 소유가 대조된 경우만 해당
+  - 상위 폴더 보존 기준에 해당하지 않는 done Task의 인용 항목(9번). 승인 전에 지우면 끊길 링크를 보여 주고, 기록 md 본문은 고치지 않는다.
   - "중단 복구 가능"으로 표시한 `*.memory-tidy-*` 항목(1번)
   - 10번에서 정리 가능으로 표시한 옛 Plan state. 승인 전에 끊길 링크를 보여 주고, 그 링크가 있는 기록 md 본문은 고치지 않는다. 승인으로 `state/` 안이 모두 지워지면 빈 `state/` 폴더도 같은 승인으로 지운다. 하나라도 남으면 폴더도 남긴다.
 - 지울 수 없는 대상(승인해도 지우지 않고 이유를 알린다):
   - 기록: `current.md`, `project.md`, `decisions/`, `plans/`, `history/`, `phase.md`, 각 Task의 기록 md([Working Files](references/bundled/memory-execute/references/conventions.md#working-files) 정의).
   - done이 아닌 Task가 인용한 증거(snapshot·commit intent·메시지 파일·`evidence/`·`captures/`).
   - `wiki/`(prj-memory-wiki 소유)와 `.memory/captures/`의 단독 캡처 최종본.
-  - 진행 중·차단된 Task의 `work/`.
+  - 진행 중·차단된 Task의 `work/` 및 Task 상태와 관계없이 미해결 의도(읽을 수 없거나 Task·실제 커밋 SHA·성공 보고의 대조가 불가능하거나 충돌하는 경우 포함)와 그 파일을 포함한 승인 폴더 범위.
   - 10번에서 정리 불가로 표시한 옛 state(진행 중 Plan, 미해결 의도, Plan 확인 불가).
   - "확인 필요"로 표시한 `*.memory-tidy-*` 항목. 기록과 맞지 않는 흔적의 대상을 추정하지 않는다.
   - 시스템 임시 폴더의 `prj-memory-*`(2번 "확인 필요(시스템 임시 폴더)"). OS 임시 폴더가 아니므로 소유 표시가 맞아도 지우지 않는다. 사용자가 직접 지우도록 안내한다.
@@ -132,7 +136,7 @@ Task의 done 판정은 task.md Status 값이 정확히 `done`인 경우다. 2·9
   - 한계: 파일 내용은 읽지 않으므로, 크기·수정 시각·식별자를 모두 그대로 둔 내용 변경은 이 대조로 거르지 못한다. 내용 동일성까지 보장하려면 내용 해시와 읽기 범위를 바꾸는 별도 결정이 필요하다.
   - 대조 뒤 같은 사용자의 다른 프로세스가 바꾸는 경우는 [작업 파일 정리](references/bundled/memory-execute/references/commit-check.md#working-file-cleanup)의 위협 범위에서 받아들인 잔여 위험이다. 이 확인이 그것까지 막는다고 주장하지 않는다.
 - 시작 기록: 첫 삭제나 이동 전에 오늘 history에 `activity-tidy-memory` 기록을 시작한다. [History](references/bundled/memory-execute/references/conventions.md#history)의 도우미로 새 기록을 만들고, 이후 줄은 같은 기록 끝에 덧붙인다. 승인 근거와 승인 번호·경로·개수·용량을 적고 `Status` 줄은 아직 적지 않는다. 낱개 파일만 지우는 정리도 같다. 중간에 끊기면 이 기록이 `Status` 없는 기록으로 남아 다음 점검이 찾는다.
-- 지우는 방식: [작업 파일 정리](references/bundled/memory-execute/references/commit-check.md#working-file-cleanup)의 방식을 그대로 쓴다(강제 옵션 금지 포함).
+- 지우는 방식: tidy에서 위에서 확인하고 승인받은 대상에 [공통 안전 절차](references/bundled/memory-execute/references/commit-check.md#os-임시-소유-폴더와-공통-안전-절차)의 이름 옮기기·재확인·강제 옵션 금지를 적용한다. 완료 정리의 자동 소유 판정을 tidy의 승인 대신 쓰지 않는다.
   - 그 절의 "정리 기록" 위치는 tidy에서 위 시작 기록이다.
   - 폴더의 새 이름은 `{원래 이름}.memory-tidy-{예측할 수 없는 값}`으로 정한다. 같은 상위 폴더 안에 그 이름이 이미 있으면 다른 값을 쓴다. 감지 패턴과 맞추기 위한 tidy의 이름 규칙이다.
   - 폴더는 옮기기 전에 원래 경로와 새 경로를 시작 기록에 먼저 적고, 새 이름으로 옮긴 뒤 재확인하고 지운다.

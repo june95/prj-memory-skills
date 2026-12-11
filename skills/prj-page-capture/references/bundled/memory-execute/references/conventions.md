@@ -9,7 +9,7 @@ Project Memory의 인터뷰, 등록, 계획, 실행이 공유하는 계약이다
 | 공통 규칙 | 상세 소유자 | 소비자가 남길 요약 |
 | :--- | :--- | :--- |
 | ID·로컬 경로·상태·활성 위치 | [Paths](#paths), [Task Fields](#task-fields), [State Ownership](#state-ownership) | 실제 대상과 현재/마지막 완료를 구분, 사용자 위치 보존 |
-| 작업 파일·증거 예산·완료 시 정리 | [Working Files](#working-files), [Working File Cleanup](commit-check.md#working-file-cleanup) | 작업 파일은 `.memory` 밖 OS 임시 폴더, 재개 상태만 `work/`, 인용 증거는 `evidence/`·`captures/`와 그 합계 예산, `.memory` 안 코드 실행·링크·인증 정보 금지, 완료 때 기록 md와 인용 증거 외에는 묻지 않고 삭제, 링크 미추적 |
+| 작업 파일·증거 예산·완료 시 정리 | [Working Files](#working-files), [Working File Cleanup](commit-check.md#working-file-cleanup) | 작업 파일은 `.memory` 밖 OS 임시 폴더, 재개 상태만 `work/`, 인용 증거는 `evidence/`·`captures/`와 그 합계 예산, `.memory` 안 코드 실행·링크·인증 정보 금지, 완료 때 소유 확인된 작업 항목만 정리, 기록·인용 증거·미확인 항목 보존, 링크 미추적 |
 | 등록·분할·확정 선택 | [Registration and Planning](#registration-and-planning), [Change Boundaries](#change-boundaries) | 계획/등록 구현 금지, 미결정만 질문, 충돌 선택은 한 번 지적 |
 | 단계 선택·단독 실행 경계 | [Workflow](#workflow), [Stage Isolation](#stage-isolation) | 요청한 단계만 수행, 자동 완료/전진 금지 |
 | 증거·완료·조사 결과·환경 영향 | [Evidence and Completion](#evidence-and-completion), [Investigation Outcomes](#investigation-outcomes), [Failed Criteria Closure](#failed-criteria-closure), [Environment Evidence](#environment-evidence) | 실패/stale 보존, 실행하지 못한 검사는 통과 아님, 검사 추가·변경은 위반·정상 대조, 검사 결과와 목적 판정 구분, 실패한 AC는 승인된 Revision과 재판정으로만 마무리 |
@@ -75,8 +75,8 @@ Project Memory의 인터뷰, 등록, 계획, 실행이 공유하는 계약이다
 | 대상 | 위치 | 처리 |
 | :--- | :--- | :--- |
 | 작업 파일 | OS 임시 폴더 바로 아래의 Task 소유 폴더. 호스트가 세션 전용 scratch를 주면 그곳도 쓸 수 있다(소유 표시와 자동 정리는 OS 임시 소유 폴더에만 적용) | 만든 경로를 그 Task의 단계 보고에 적고, Task 완료 때 [작업 파일 정리](commit-check.md#working-file-cleanup)로 묻지 않고 지운다(소유 인정 조건이 맞을 때) |
-| 세션을 넘겨 이어야 하는 작은 재개 상태 | 해당 Task 폴더의 `work/` 하나 | 진행 표시·남은 항목 목록처럼 재개에 필요한 것만 둔다. 코드·원본 출력·사본은 두지 않고, Task 완료 때 [작업 파일 정리](commit-check.md#working-file-cleanup)로 묻지 않고 통째로 지운다 |
-| 보고서가 인용하는 증거 | 해당 Task 폴더의 `evidence/`. Task 안에서 찍은 UI 캡처는 `captures/` | 처음부터 여기에 쓰고 보고서는 `evidence/…`로 링크한다. 요약·건수·지표·SHA256과 대표 표본 몇 개만 둔다. 아래 증거 예산을 지킨다. 완료 때 인용되지 않은 파일은 지운다 |
+| 세션을 넘겨 이어야 하는 작은 재개 상태 | 해당 Task 폴더의 `work/` 하나 | 진행 표시·남은 항목 목록처럼 재개에 필요한 것만 둔다. 코드·원본 출력·사본은 두지 않고, Task 완료 때 [항목별 소유 확인](commit-check.md#task-폴더의-소유-확인)과 보호 기준을 통과한 파일만 정리한다 |
+| 보고서가 인용하는 증거 | 해당 Task 폴더의 `evidence/`. Task 안에서 찍은 UI 캡처는 `captures/` | 처음부터 여기에 쓰고 보고서는 `evidence/…`로 링크한다. 요약·건수·지표·SHA256과 대표 표본 몇 개만 둔다. 아래 증거 예산을 지킨다. 완료 때 인용되지 않은 항목도 소유가 확인된 작업 파일만 정리한다 |
 | Phase 공유 실행 환경 | 승인받은 Phase 소유 폴더 | `phase.md`의 `Shared Environments`에 승인 출처, 범위·용도, 경로·nonce·파일 식별자를 기록한다. Phase 종료 때 정리한다 |
 | 계속 보관해야 하는 원본 | 사용자가 정한 위치 | 위치를 사용자에게 묻고 보고서에 승인 출처, 경로와 SHA256을 남긴다 |
 
@@ -131,7 +131,7 @@ Project Memory의 인터뷰, 등록, 계획, 실행이 공유하는 계약이다
   - 리뷰·모델 위임의 지시문·응답 원문: 작업 파일(OS 임시 또는 세션 scratch)이다.
   - 재개 상태: `work/`에 둔다.
   - commit-check 결과: `task.md`의 Completion Check에 적는다.
-- Task 완료 때 기록 md와 인용된 `evidence/`·`captures/` 파일 외에는 묻지 않고 지운다([작업 파일 정리](commit-check.md#working-file-cleanup)). 인용 파일을 `evidence/`·`captures/` 밖에 두면 완료 때 지워지고 그 링크는 끊긴다.
+- Task 완료 때 [작업 파일 정리](commit-check.md#working-file-cleanup)에 따라 소유가 확인된 작업 항목만 정리한다. 기록 md·인용 증거·미해결 의도·사용자 파일·소유 미확인·Git 보호 대상은 남긴다. 정식 증거는 `evidence/`·`captures/`에 둔다. 기록이 Task 폴더 안에서 그 밖의 파일을 인용하면 위치가 어긋난 증거로 보고 완료 정리에서는 보존한다. 위치와 보존 이유를 값 없이 적고 tidy 점검으로 연결한다.
 - 증거 예산:
   - `evidence/`와 `captures/`의 파일은 합계 100개·20MB 안에 둔다.
   - 넘을 것 같으면 요약으로 바꾸거나, 원본을 보관할 위치를 사용자에게 묻는다.
