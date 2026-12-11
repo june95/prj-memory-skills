@@ -512,7 +512,7 @@ memory-execute 실행 시작(재개 포함)에 한 번, 그리고 tidy 삭제·c
 | 검사를 끄거나 skip하면 green이 된다 | 승인 없는 검사 약화는 High이며 완료를 막는다 | [Compliance](review.md#compliance) |
 | 원인이 뻔하니 테스트 없이 바로 고친다 | 재현할 수 있으면 수정 전 실패 테스트를 먼저 남기고, 불가하면 사유를 기록한다 | [Bug Investigation](#bug-investigation) |
 | 새 검사를 넣었으니 동작할 것이다 | 위반에서 실패하고 정상에서 통과하는지 확인해야 근거가 된다 | [Evidence and Completion](#evidence-and-completion) |
-| secret 검사에 걸린 파일은 대개 단어라서 넘어간다 | 걸린 줄을 직접 읽어 실제 값과 단어 언급을 구분하고, 근거를 값 없이 남긴다 | [Secret Check](commit-check.md#secret-check) |
+| secret 검사에 걸린 파일은 대개 단어라서 넘어간다 | 값 없는 판정에서 매칭마다 무해한 참조임을 확인한다. 실제 비밀, 판정 불가 또는 검사 실패면 커밋을 보류한다 | [Secret Check](commit-check.md#secret-check) |
 | Low만 남았으니 고치고 한 번 더 본다 | Pass with Issues 차수의 차단 아닌 finding은 고치지 않고 기록한 뒤 그 차수로 리뷰를 끝낸다 | [Triage](review.md#triage) |
 | 한 차수만 더 보면 끝난다 | 2차부터 다음 요청 전에 신호와 4차 상한을 점검하고, 걸리면 멈춰 사용자에게 묻는다. 계속은 승인한 차수만큼이다 | [Review Round History](review.md#review-round-history) |
 | 고치는 김에 원래 있던 결함도 같이 고친다 | Fix now는 이번 Task 변경·직전 수정의 작은 범위 안 수정이다. 원래 결함·범위 밖은 Ask나 Create task로 보낸다 | [Triage](review.md#triage) |
