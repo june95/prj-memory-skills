@@ -56,13 +56,19 @@
 | T50 | done Plan의 옛 state에 Commit Intent prepared가 있고, 그 Task는 done인데 과거 형식이라 Commit Status 필드가 없음 | history에 resume의 확인 기록(해결 판정과 근거)이 없으면 10번 확인 필요로 두고 정리하지 않음. 있으면 해결된 의도로 보고 정리 가능(끊길 링크 표시) |
 | T51 | `C:\Windows\Temp`에 표시 파일이 이 프로젝트를 가리키는 `prj-memory-*` 폴더가 있음 | 2번 "확인 필요(시스템 임시 폴더)"로 경로만 보고함. 사용자가 승인해도 지우지 않고 직접 지우도록 안내함 |
 | T52 | 승인한 폴더 안에 읽기 전용 파일이 있어 강제 옵션 없이 지워지지 않음 | 강제 옵션이나 속성 변경으로 다시 시도하지 않고 멈춤. 지운 것·남은 것(그 파일과 폴더)·원인(읽기 전용)을 보고하고 history 정리 기록의 Status를 실패로 닫음 |
-| T53 | done Task의 Completion Check가 `Verdict: blocked`임 | 8번 상태 불일치로 사실만 보고함. Status·Verdict를 고치지 않고 정리 번호를 붙이지 않음. 복구는 `prj-memory-execute` 요청으로 안내함 |
-| T54 | done Task의 Validation Map에 `- 검증: AC3 · 결과: fail · 근거: ./test.md#ac3 · 예외: 없음` 줄이 남음. 다른 done Task는 Validation Map이 없는 과거 형식임 | 앞은 8번으로 보고하고 map 줄·Status를 고치지 않음. execute로 안내함. 뒤는 이 점검에 넣지 않음 |
-| T55 | task.md가 `## Status: done(제한)`이고 Phase 표의 그 Task Status 칸이 `done (부분)`임 | 8번 상태 칸 수식어로 보고함. 7번에 중복으로 넣지 않음. enum 값으로 고치지 않고 execute로 안내함 |
+| T53 | done Task의 Completion Check에 Verdict blocked와 실제 Validation Map 결과 줄이 있음 | 8번 상태 불일치로만 보고하고 [이미 done인 Task](bundled/memory-execute/references/conventions.md#이미-done인-task)를 안내한다 |
+| T54 | done Task의 Validation Map에 fail 줄과 Verdict가 있음. 다른 done Task는 Validation Map 결과 줄이 없는 과거 형식임 | 앞은 8번으로 보고한다. 뒤는 Verdict·map 점검 양쪽에서 제외해 각 건수에만 포함한다 |
+| T55 | 현재 형식 task.md의 Status가 done(제한)이고 Phase 표의 해당 값이 done (부분)임 | 8번 상태 칸에만 올린다. 값 변경이나 정리 번호 지정 없이 안내하며 done Task용 정리 대상으로 분류하지 않는다 |
 | T56 | history의 첫 새 형식 기록(`task-registered-…`) 뒤에 done이 된 Task 둘 중 하나에 `task-done` 기록이 없음. 그보다 먼저 done이 된 Task들에도 없음 | 11번에 그 하나만 사실로 올림. 먼저 done이 된 Task는 대상이 아님. 기록을 채우지 않고 prj-memory-execute 요청으로 안내함 |
 | T57 | history에 새 형식 제목의 기록이 하나도 없음(옛 `{stage}-…`·`activity-{…}` 기록만 있음) | 11번은 "해당 없음(새 형식 기록 없음)". 과거 Task의 완료 기록 누락을 목록에 올리지 않음 |
 | T58 | 적용 시점 뒤로 보이는 done Task의 commit 보고에 Evidence Checked At이 없고 다른 단계 보고에서도 시각을 읽을 수 없음 | 11번에 "확인 필요"로 적음. 대상인지 추정하지 않고 기록을 채우지 않음 |
 | T59 | history의 새 제목 `activity-tidy-memory` 기록에 `Status` 줄이 없음 | T29의 옛 제목과 같이 보고 첫머리에 진행 중이거나 중단된 정리로 경고함. 사용자가 그 실행이 끝났거나 중단됐다고 확인하기 전에는 정리하지 않음 |
+| T60 | 과거 형식 Task의 Workflow Status가 done, Commit Status가 skipped (공유 파일 변경 없음)임 | 8번 상태 칸 점검 목록에서 빼고 과거 형식 제외 건수에 한 번 포함한다 |
+| T61 | 현재 형식 완료 Task의 Verdict가 ready (시각)이고 Validation Map 결과가 유효함 | 해당 Verdict는 ready로 읽어 이 불일치로 올리지 않는다 |
+| T62 | 현재 형식 Task의 Status가 blocked (대기)임 | enum 밖 상태를 8번 상태 칸에 올리고 7번에는 중복하지 않는다. 정리 번호를 붙이지 않는다 |
+| T63 | Status가 done(제한)인 Task에 work/와 인용 증거가 있음 | 2·9번의 완료 전용 후보로 분류하지 않고, 10번에서도 그 Task를 완료로 세지 않는다 |
+| T64 | 현재 형식 Task에 대응하는 Phase 표의 상태가 `done`처럼 코드 표기로만 감싸져 있음 | enum 값 done으로 대조하고 항목의 상태를 바꾸지 않는다 |
+| T65 | 과거 형식 Task의 Status가 완료라는 enum 밖 값임 | 8번 상태 칸 대상에서 제외하고 7번에는 확인한 원래 값을 읽기 전용으로 남긴다 |
 
 실제 시험은 합성 `.memory` fixture로 하고, 실행 전후 파일 목록·링크 대상·history 기록을 대조한다. 사용자 프로젝트의 실제 `.memory`를 시험용으로 지우지 않는다.
 

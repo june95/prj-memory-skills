@@ -18,7 +18,7 @@
 4. Task diff에 테스트·검사를 약하게 만든 변경이 있는지 [검사 약화 기준](review.md#compliance)으로 확인한다. task.md Scope/Constraints의 명시 승인이 없는 약화는 High이므로 blocked다.
 5. 현재 산출물의 미해결 Critical/High·미승인 변경·AC 미달성이면 blocked다. 대상 결함과 조사 작업은 [Investigation Outcomes](conventions.md#investigation-outcomes)로 구분하되 후속 등록만으로 완료 차단을 해소하지 않는다. 다른 severity도 AC를 막으면 차단한다.
 6. 필요한 정본은 승인된 계약 및 현재 구현·검증과 일치해야 한다. 정본 갱신이 해당 없음이면 그 근거를 읽고 빈 guide-update.md를 요구하지 않는다.
-7. Task Completion Check에 `Verdict: ready / blocked`, Revision·snapshot, 완료 조건별 근거와 Validation Map, 단계 적용·판정, blocking finding, 남은 검증 한계를 적는다. 실패나 제한된 반영 승인이 있다면 실패한 Criteria와 결과 근거, 승인 권한자·출처·허용 범위, 남은 검증 조건을 완료 요약에 함께 남긴다. AC가 `fail`로 남은 채 사용자가 마무리를 승인해도, 그 승인은 실패한 AC를 pass로 바꾸지 않는다. [Failed Criteria Closure](conventions.md#failed-criteria-closure)에 따라 승인된 Revision으로 AC를 고친 뒤 1~6을 다시 적용하고, `실패·승인 범위`에 그 Change Log 항목과 실패 근거가 있는 test 보고 절을 링크한다. 승인과 Revision이 없으면 blocked다. 제한된 작업의 승인과 전체 Task의 ready 판정은 각각의 근거를 따른다.
+7. Task Completion Check에 `Verdict: ready / blocked`, Revision·snapshot, 완료 조건별 근거와 Validation Map, 단계 적용·판정, blocking finding, 남은 검증 한계를 적는다. 실패나 제한된 반영 승인이 있다면 실패한 Criteria와 결과 근거, 승인 권한자·출처·허용 범위, 남은 검증 조건을 완료 요약에 함께 남긴다. AC가 `fail`로 남은 채 사용자가 마무리를 승인해도, 그 승인은 실패한 AC를 pass로 바꾸지 않는다. [Failed Criteria Closure](conventions.md#failed-criteria-closure)에 따라 승인된 Revision으로 AC를 고친 뒤 1~6을 다시 적용하고, `실패·승인 범위`에 그 Change Log 항목과 실패 근거가 있는 판정 단계 보고 절을 링크한다. 승인과 Revision이 없으면 blocked다. 제한된 작업의 승인과 전체 Task의 ready 판정은 각각의 근거를 따른다.
 
 공통 점검 자체가 코드 리팩토링을 수행하지 않는다. 수정이 필요하면 적절한 구현·review-action 단계로 반환한다. 수정 후 영향받은 증거를 갱신하고 다시 판정한다. 단계 단독 commit-check 요청이면 발견 사항만 기록하며 다른 단계·staging·commit·포인터 전진을 수행하지 않는다.
 

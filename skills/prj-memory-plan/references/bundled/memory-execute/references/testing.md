@@ -67,7 +67,7 @@ test가 적용되거나 요청됐을 때만 읽는다. [공통 규약](conventio
 - 파괴적 setup·production 변경·불명확한 credential은 평범한 로컬 검증으로 실행하지 않는다. 실제 승인/안전한 입력을 확인하고 비밀을 노출하지 않는다.
 - 필수 검증이 불가하면 한계·AC 영향·가까운 대체 확인을 기록한다. 완료 판정 때 원인이 실행 환경·도구·권한이면 이 기록을 그 행의 [Validation Map](templates.md#validation-map) 줄에 `미실행`과 `대체` 예외로 남긴다. 그 근거가 없는 오류·timeout은 같은 규칙대로 `fail`이다. 대체로 AC를 충족하지 못하면 blocked를 유지한다. 실패 후 승인된 Revision 없이 목표를 완화해 완료하지 않는다.
 - `기준선 대비 새 실패 0`을 사전 선언한 AC의 실패는 [기준선 비교](#baseline-comparison) 절차로 판정한다. 해당 AC에 기준선 비교 선언이 없으면 관측된 검사 실패는 `fail`로 기록한다.
-- 실패를 남긴 채 사용자가 마무리를 승인하면 [Failed Criteria Closure](conventions.md#failed-criteria-closure)를 따른다. test.md의 실패한 Criteria·command/cwd/exit·원인 기록은 그대로 둔다. 고친 AC로 다시 확인한 결과는 같은 보고에 새 Revision의 결과로 더한다. Change Log의 [AC 조정 기록](templates.md#ac-조정-기록)이 이 실패 절을 링크한다.
+- 실패를 남긴 채 사용자가 마무리를 승인하면 [Failed Criteria Closure](conventions.md#failed-criteria-closure)를 따른다. 실패한 Criteria·command/cwd/exit·원인은 그 AC를 판정한 단계 보고 절에 보존한다. 고친 AC를 다시 판정한 단계 보고에 새 Revision 결과를 더한다. Change Log의 [AC 조정 기록](templates.md#ac-조정-기록)은 원래 실패 절을 링크한다.
 
 ## Baseline Comparison
 
