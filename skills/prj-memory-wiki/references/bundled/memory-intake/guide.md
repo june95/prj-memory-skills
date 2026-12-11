@@ -40,6 +40,8 @@ description: Register a clear change, bug, or issue as a .memory task without im
 6. Task 안의 AC ID가 서로 다르고 조건·기대 결과가 해당 Task에 맞는지 확인한다. 공통 command/cwd는 [Phase Common Validation](../memory-execute/references/templates.md#common-validation)을 참조한다. 명령을 확인할 때는 [계획·등록 규약](../memory-execute/references/conventions.md#registration-and-planning)의 읽기 전용 확인 방식을 쓰고, 확인할 수 없으면 Validation에 이유를 적는다. 커밋 제목 첫 줄은 72자 이하인지 확인한다.
 7. task.md를 쓴 뒤 [Task 기록 검사](../memory-execute/references/commit-check.md#task-기록-검사)를 registration 모드로 실행한다. 찾은 문제는 task.md를 고쳐 다시 실행하고, exit 0이 되기 전에는 등록 완료로 보고하지 않는다. exit 2이거나 실행하지 못하면 원인과 함께 등록 미완료로 보고한다.
 
+운영 반영 요청이나 기존 Plan에서 운영 반영이 필요한 변경을 등록할 때는 [반영 Task 계약](../memory-plan/guide.md#deployment-task-contract)을 적용한다. 프로젝트 지침·프로필·배포 문서에서 확인된 대상 환경과 반영 필요를 근거로 별도 반영 Task를 두고, 해당 구현 Task 뒤에 실제 의존 링크를 둔다. 이미 준비된 커밋을 직접 반영하는 요청이라면 실제 확인한 커밋 출처를 적고 없는 선행 Task를 만들지 않는다. 반영 필요나 환경이 미확인이면 확인할 내용을 보고한다. 등록은 반영 실행 승인이 아니다.
+
 ## Activation
 
 [State Ownership](../memory-execute/references/conventions.md#state-ownership)과 [Switch](../memory-execute/references/resume.md#switch)를 적용한다. 기존 active와 미해결 커밋 의도(task.md Commit Status·`work/commit-intent.json`)를 보호하고 활성 없음이면 선행 조건을 충족한 첫 Task만 연결한다.

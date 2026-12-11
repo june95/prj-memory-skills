@@ -56,9 +56,23 @@ metadata:
 
 [Planning Boundaries](../memory-execute/references/conventions.md#planning-boundaries)에 따라 공유 계약·AC·검증은 고정하고 private helper 이름·분할·동등한 알고리즘은 실행 재량으로 둔다. 새 파일/추상화에는 기존 소유 위치에 둘 수 없는 구체적인 이유를 적는다.
 
+### Deployment Task Contract
+
+Plan의 변경이 닿는 환경과 운영 반영 필요 여부를 프로젝트 지침·프로필·배포 문서에서 확인한다. 근거로 운영 반영이 필요함을 확인했으면 해당 구현 Task가 끝난 뒤 실행하도록 별도 반영 Task와 실제 의존 링크를 둔다. 반영 필요나 대상이 미확인이면 운영 반영 Task는 만들지 않고 계획 보고에 확인하지 못한 근거를 적는다.
+
+반영 Task의 해당 AC에는 다음 다섯 항목을 구체화한다.
+
+- 대상 환경: 실제 서비스와 반영 환경.
+- 승인 범위: 환경·작업·대상 변경의 허용 범위와 사용자 메시지 또는 확인한 프로젝트 지침의 승인 출처.
+- 반영할 커밋: 구현 커밋 SHA 또는 대응되는 산출물 식별자. 계획 시점에 커밋이 아직 없다면 어떤 완료 증거에서 식별자를 확인할지 적는다.
+- 반영 뒤 smoke: 확인할 동작·방법과 기대 결과.
+- 롤백 경계: 실행할 조건과 허용 범위, 적용할 대상, 필요한 추가 승인.
+
+[반영 Task 규약](../memory-execute/references/conventions.md#deployment-task)을 적용한다. 해당 프로젝트의 배포 스킬과 release-tester는 필요한 선행 확인과 실행 방법·판정의 근거로 연결한다. 운영 반영 중 코드가 필요해지면 승인된 반영 Task의 Revision 또는 새 Task로 다룬다.
+
 ## Workflow Selection
 
-AI가 [Workflow](../memory-execute/references/conventions.md#workflow)의 필수/필요 시/해당 없음과 이유를 선택한다. 표준 단계로 담을 수 없는 Task 고유 실행(예: 배포)만 같은 표에 커스텀 단계 행으로 선언하고, Reason / Trigger에 표준 단계로 담을 수 없는 이유를 적는다. 선언하지 않은 단계의 보고는 기록이 아니어서 완료 때 지워진다. 승인된 공유 계약 변경은 design-guide-update를 의존 구현 전에 배치한다. 위험·AC에 맞는 review/test와 실제 영향의 guide/refactor만 적용하며 단순 문구 변경은 필요한 대체 근거로 검증할 수 있다.
+AI가 [Workflow](../memory-execute/references/conventions.md#workflow)의 필수/필요 시/해당 없음과 이유를 선택한다. 표준 단계로 담을 수 없는 Task 고유 실행(예: 배포)만 같은 표에 커스텀 단계 행으로 선언하고, Reason / Trigger에 표준 단계로 담을 수 없는 이유를 적는다. 선언하지 않은 단계의 보고는 기록이 아니어서 완료 때 지워진다. 반영 Task에서는 실제 반영을 필수 커스텀 단계 `deploy`와 [`deploy.md`](../memory-execute/references/templates.md#deployment-report)로 선언하고 뒤에 smoke 확인용 필수 `test` 행을 둔다. 프로젝트 지침의 반영 선행 근거와 실행 승인을 그 단계의 조건에 적는다. 승인된 공유 계약 변경은 design-guide-update를 의존 구현 전에 배치한다. 위험·AC에 맞는 review/test와 실제 영향의 guide/refactor만 적용하며 단순 문구 변경은 필요한 대체 근거로 검증할 수 있다.
 
 생략으로 AC를 입증할 수 없으면 필요한 검증을 유지한다. 아직 실행할 버전/hash/결과를 미리 채우지 않고 [Environment Evidence](../memory-execute/references/conventions.md#environment-evidence)의 관련 확인 범위만 계획한다. 공유 변경에는 commit-check가 필요하며, 커밋 유무와 무관하게 전체 완료의 공통 품질·정책 판정을 남긴다.
 

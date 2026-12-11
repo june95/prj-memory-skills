@@ -128,6 +128,7 @@ node "<이 문서가 있는 디렉터리>/check-review-snapshot.mjs" "<마지막
 
 - 시작 시 [Change Inventory](project-profile.md#change-inventory)의 NUL 집계와 `git --no-optional-locks diff --cached --name-status`로 기존 사용자 변경·index를 확인한다. tracked working·staged·untracked와 Task 관련 후보를 구분하며 디렉터리 축약을 파일 수로 세지 않는다. 집계 결과만으로 무관 untracked를 stage/삭제/ignore하지 않는다.
 - Task에 포함되는 명시적 파일 목록을 만든다. 코드·테스트·공유 가이드·설정 등 관련 변경만 포함하며 기본 로컬 `.memory`, 다른 작업, 임시 파일, 비밀 파일, 생성 노이즈는 제외한다.
+- 에이전트가 Task 밖에서 수행한 제품 변경의 커밋 후보는 Task의 명시 후보와 섞지 않는다. 실제 수행과 커밋이 승인된 범위에서만 서로 다른 커밋으로 처리하고, Task 밖 결과는 [History](conventions.md#history)의 기존 `activity-change`로 남긴다. 같은 파일이나 index의 변경을 안전하게 분리할 수 없으면 커밋을 보류하며 다른 변경을 임의로 unstage하지 않는다. 사용자가 직접 한 커밋은 기록하거나 다시 만들지 않는다.
 - 후보마다 `git check-ignore -v --no-index -- <명시적 경로>`를 확인한다. tracked 파일도 검사한다. verbose 출력은 부정 패턴에도 exit 0을 반환하므로 종료 코드만으로 ignored를 판정하지 않는다. 아래 Ignore Result 규칙으로 실제 적용 패턴을 읽는다.
 - `git add -- <명시적 파일 목록>`만 사용한다. `git add .`, `git add -A`, `git add -f`, `git add --force`를 사용하지 않는다.
 - staging 후 `git diff --cached --name-status`와 각 staged 경로의 ignore 상태를 다시 확인한다. 전환 예외 외에 ignored 내용 추가·수정은 허용하지 않는다.

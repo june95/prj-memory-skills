@@ -193,6 +193,12 @@ Implementation에는 적용 작업을 적는다. 분석 전용이면 조사 절�
 
 실제 메시지는 첫 줄 커밋 제목을 72자 이하로 쓰고 [Commit Intent](commit-check.md#commit-intent)의 마지막 metadata trailer 형식/파싱을 적용한다. 커밋 없는 Task에는 이유만 기록하고 가상 메시지/빈 커밋을 만들지 않는다. 공통 완료 의미는 [Evidence and Completion](conventions.md#evidence-and-completion)을 따르며 과거 문서를 새 형식으로 재작성하지 않는다.
 
+### Waiting for User Action
+
+실제 사용자 행동이 단계의 선행 조건일 때 Task Progress의 Blocker에 다음 한 줄을 사용한다. 해당 행동이 완료됐다는 근거를 확인해 실제 Resume Stage를 재개한다.
+
+`Blocker: 사용자 행동 대기 — <필요한 행동> · 확인 방법: <확인할 근거>`
+
 ### Validation Map
 
 완료 판정 때 Completion Check의 `- Validation Map:` 아래에 Validation 표의 행마다 다음 줄을 하나씩 둔다. 이 라벨은 다른 필드와 합치지 않고 그대로 단독 줄로 둔다. 결과 줄은 들여쓰지 않거나 3칸까지만 들여쓰고 아래 형식을 그대로 쓴다. 결과 줄 모양은 앞쪽의 공백·문장 부호·기호·숫자와 체크 상자(`[x]`)를 벗긴 텍스트가 `검증`으로 시작하고 바로 뒤가 한글 음절이 아닌 줄이다. `검`과 `증` 사이의 공백과 빈칸으로 그려지는 기호(U+2800·U+1D159)는 무시한다. 글머리·번호·인용·강조·코드 표기를 겹쳐 쓴 줄뿐 아니라 `(검증 …)`, `→ 검증 …`, 날짜로 시작하는 줄, `- 검증/승인: …`도 결과 줄 모양이다(`검증하지 않은`·`검증은`은 아니다). 판별 전에 폭 없는 문자, 탭·줄바꿈(U+0009~U+000D)이 아닌 제어 문자, 결합 부호를 지우고, 전각 문자·유니코드 공백 같은 호환 문자는 기본 문자로 바꾼다. 4칸 이상이나 탭으로 들여쓴 결과 줄 모양과, `- Validation Map:` 아래 맨 앞 글머리 줄 중 아래 형식이 아닌 결과 줄 모양은 숨은 결과로 보고 검사기가 형식 오류(`invalid-result`)로 알린다. 글자 목록 표기(`가.`·`ⓐ`)로 시작하거나 `검증결과`처럼 붙여 쓰거나 `검-증`처럼 단어 안에 보이는 기호를 넣은 줄은 결과 줄 모양이 아니어서 검사되지 않으므로, 결과 줄을 이렇게 쓰지 않는다. `- Validation Map:` 아래의 다른 맨 앞 글머리 줄(예: `- 남은 검증:`)은 map을 끝낸다. 결과 줄은 map 안에만 둔다. Completion Check에서 map 앞이나 map이 끝난 뒤의 줄이 결과 줄 모양이면서 결과 키(바로 앞에 공백이 있는 `·` 뒤의 `결과:`)를 가지면, 코드 펜스 속이어도 검사기가 형식 오류(`result-outside-map`)로 알리고 결과로 대조하지 않는다. map 안에는 코드 펜스를 두지 않는다. 0~3칸 들여 연 펜스는 형식 오류(`fence-in-map`)이고 펜스 속 줄은 결과로 대조하지 않는다([Validation 대조](commit-check.md#validation-대조)). map 안에 설명을 둘 때는 4칸 이상 들여쓰고 앞쪽을 벗겨도 `검증`으로 시작하지 않게 쓴다. 1~3칸 들여쓰거나 글머리 없이 이어 쓴 설명은 검사기가 해석할 수 없는 기록(exit 2)으로 멈춘다. commit-check 단계가 해당 없음인 Task도 같다. ready·blocked 판정은 [Quality Gate](commit-check.md#quality-gate)가 한다.
@@ -396,6 +402,7 @@ current에는 위 절만 두고 150줄 이하로 유지한다.
 | Review | review 보고. 검토 snapshot의 위치(Reviewed Snapshot·Review Inputs)가 이 블록에 있다 | Details 안 |
 | Actions | review-action 보고 | Details 안 |
 | Working File Cleanup | commit 보고 | Details 안 |
+| Deployment Report | `deploy`를 실행한 반영 Task의 `deploy.md` | Details 안 |
 | Baseline Comparison | 기준선 대비 새 실패를 검증하는 test 보고. 비교 근거가 부족하면 빠진 항목과 실제 판정을 기록 | Details 안 |
 | 조사 판정(Observed Result·Objective Assessment) | 조사 목적 Task에서 검사 결과와 목표 달성이 다를 수 있을 때 | Details 안 |
 | Environment Evidence | 결과가 도구·runtime·설정에 따라 달라질 수 있을 때 | Details 다음 |
@@ -511,6 +518,21 @@ current에는 위 절만 두고 150줄 이하로 유지한다.
 위 Stage Report의 조건부 블록이다. [Validation Map](#validation-map)에서 실제 test 보고의 같은 이름의 절을 링크한다.
 
 `.memory` 기본 로컬 관리에서 성공 commit hash는 커밋 후 Task·의도 파일·report에 기록할 수 있다. 공유 예외로 커밋에 포함되는 audit 문서에는 자기 커밋 hash를 미리 넣거나 이를 위해 계속 amend하지 않는다.
+
+## Deployment Report
+
+`deploy.md`는 [Stage Report](#stage-report)의 공통 항목을 사용한다. Evidence의 `Checked At`은 반영 결과를 확인한 시각이다. Details에 실제 명령·cwd·결과와 다음 필드를 둔다.
+
+| 필드 | 기록값 |
+| :--- | :--- |
+| 대상 환경 | 실제 반영한 서비스와 환경 식별자 |
+| 승인 범위 | 허용한 대상과 행동 및 사용자 메시지나 확인한 프로젝트 지침의 승인 위치 |
+| 반영 대상 식별자 | 승인된 구현 커밋 SHA 또는 산출물 식별자, 대상 환경에서 확인한 실제 식별자와 대조 근거 |
+| 운영 커밋 | 운영 반영 과정에서 만든 커밋의 SHA가 있으면 구현 커밋과 구분해 기록 |
+| smoke 결과 | 실제 적용 식별자를 확인한 뒤 `test`에서 판정한다. 반영 직후 아직 실행하지 않았다면 test 예정으로 기록한다. 불일치·미확인일 때는 차단 근거를 적고 완료 판정을 보류한다. test 수행 후 실제 결과를 `test.md`에 적고 이 항목에서 링크 |
+| 롤백 경계 | 승인된 조건과 범위, 실행했으면 실제 결과와 확인 근거 |
+
+정상 반영 명령 결과와 smoke 결과의 근거는 각각 보존한다. smoke가 대기·실패·차단이면 해당 상태를 그대로 기록한다. 프로젝트 배포 스킬 또는 release-tester 판정을 사용한 경우 원래 대상과 결과를 연결한다.
 
 ## Decision Entry
 

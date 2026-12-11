@@ -42,7 +42,7 @@ T01부터 T03까지 순서대로 진행해줘
 | refactor | [review.md](references/review.md#refactor) | 현재 변경의 동작 보존 |
 | commit-check / commit | [commit-check.md](references/commit-check.md) | 최종 품질·명시 후보·실제 결과 확인 |
 
-적용/상태는 [Workflow](references/conventions.md#workflow), 증거 최신성은 [Evidence and Completion](references/conventions.md#evidence-and-completion)을 따른다. 필수 실패·blocked·stale를 skipped로 덮지 않고, 실행하지 않은 빈 보고서는 만들지 않는다. 흔한 생략·완료 오판 핑계의 반론은 [Common Rationalizations](references/conventions.md#common-rationalizations)에 있다. 유효한 같은 결과는 재사용하되 관련 환경 영향도 확인한다.
+Workflow에서 운영 반영용 `deploy`를 선언했으면 [반영 Task](references/conventions.md#deployment-task)의 승인·대상 식별·보고·뒤따르는 smoke 기준을 적용한다. 적용/상태는 [Workflow](references/conventions.md#workflow), 증거 최신성은 [Evidence and Completion](references/conventions.md#evidence-and-completion)을 따른다. 필수 실패·blocked·stale를 skipped로 덮지 않고, 실행하지 않은 빈 보고서는 만들지 않는다. 흔한 생략·완료 오판 핑계의 반론은 [Common Rationalizations](references/conventions.md#common-rationalizations)에 있다. 유효한 같은 결과는 재사용하되 관련 환경 영향도 확인한다.
 
 ## Task Mode
 

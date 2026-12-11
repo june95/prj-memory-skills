@@ -312,6 +312,16 @@ workflow 표는 `Stage | Applicability | Reason / Trigger | Status | Evidence` �
 - final-review.md는 필수 공통 산출물이 아니다. 최종 품질 판정은 Task의 Completion Check에 기록한다. 의미 있는 리팩토링은 현재 Task 변경 표면과 동작 보존 범위에 한정한다.
 - 보고서 자체 verdict와 workflow Status는 다른 의미다. Pass with Issues 등의 보고가 있으면 finding 처리와 완료 조건을 확인해 단계 passed 여부를 판단한다. 수행한 작업 자체의 Needs Changes/Fail/Blocked 또는 현재 완료 조건을 막는 미해결 Critical/High를 통과로 바꾸지 않는다. 조사 대상에서 관측한 실패는 조사 목적 달성과 별도로 보존한다.
 
+### Deployment Task
+
+- 운영 반영이 필요한 변경은 계획·등록 때 해당 구현 Task 뒤에 의존하는 별도 반영 Task를 둔다. 커밋 대상 구현 Task는 구현·검증과 커밋으로 마무리한다. 반영 Task는 대상 환경, 승인 범위, 반영할 커밋 또는 산출물, 반영 뒤 smoke, 롤백 경계를 AC에 둔다.
+- 반영 Task는 변경을 실제 적용하는 `deploy`를 커스텀 단계로 선언하고, 바로 뒤 `test`에서 반영 뒤 smoke를 확인한다. 시작 전에 선행 근거·대상 환경·커밋 또는 산출물 식별자를 승인 범위와 대조한다. 사용자 메시지 또는 확인한 프로젝트 지침의 실제 승인을 근거로 쓰고, 환경이나 반영 대상이 기존 범위를 벗어나면 관련 동작을 보류한다. 롤백 실행에도 확인된 승인 범위를 적용한다.
+- 프로젝트 배포 스킬과 release-tester가 있으면 그 절차와 해당 환경·버전의 실제 판정을 적용 범위에 맞춰 근거로 연결한다. release-tester의 dev/test 판정은 실제로 확인한 환경과 버전의 선행 근거로 사용한다. 운영 반영에는 별도의 해당 승인 근거를 확인한다. 반영 뒤 smoke는 별도 `test`의 결과이며, 단계 이동이나 보고 문구로 그 스킬의 권한·실패·차단 판정을 바꾸지 않는다.
+- 결과는 [반영 보고](templates.md#deployment-report)에 적는다. 사용자 행동이 필요하면 [사용자 행동 대기](templates.md#waiting-for-user-action) 형식으로 원인과 확인 방법을 Task Progress에 적고, 확인한 근거로 해당 단계를 재개한다.
+- 반영 후에는 프로젝트의 읽기 전용 확인 방법으로 대상 환경에서 실제로 적용된 커밋·산출물 식별자를 승인된 대상과 대조한다. 요청 수락 여부와 실제 확인 결과는 각각 기록한다. 실제 식별자가 다르거나 미확인이면 `deploy.md`와 Task에 차단 근거를 남기고 smoke 완료 판정을 보류한다.
+- 반영 호출 뒤 중단됐거나 사용자 행동 대기 후 `deploy`를 재개할 때는 직전 기록과 같은 읽기 전용 방법으로 실제 반영 결과부터 확인한다. 승인된 대상이 이미 반영됐으면 관측 근거를 `deploy.md`와 Workflow에 남기고 smoke `test`로 진행한다. 미반영이 확인되고 재실행 승인과 선행 근거가 유효하면 정상 절차로 실행한다. 부분 반영이거나 실제 반영 여부·재실행 승인이 미확인이면 재호출을 보류하고 blocker와 필요한 확인을 기록한다.
+- 반영 중 코드 수정이 필요하면 기존 구현 Task의 done과 증거를 보존한다. 승인된 반영 Task의 Revision 또는 새 Task에서 변경을 처리하고, 새 커밋이나 산출물을 반영하기 전에 승인 범위와 검증 근거를 다시 대조한다.
+
 ### Stage Isolation
 
 명시한 단계 선택이 우선이다. 독립 분석/테스트 Task 전체 실행은 완료 정책까지 수행하지만 기존 Task의 해당 단계만 요청하면 그 단계에서 끝낸다. 실제 의도가 모호할 때만 질문한다.
@@ -515,6 +525,7 @@ AC가 `fail`로 남은 Task를 그 상태로 마무리하는 길은 하나다. �
 | 이관 | `activity-migration-<plan-id>` | [옛 Plan state](resume.md#legacy-plan-state)의 이관과 해결 확인. Plan ID는 그 state의 Plan이다 |
 | 제품 변경 | `activity-change-<짧은 이름>` | 에이전트가 Task 없이 제품 변경·커밋·배포·운영 작업을 한 뒤. 사용자가 직접 한 커밋은 남기지 않는다 |
 
+- 에이전트가 Task 밖에서 승인된 제품 변경·커밋·배포·운영 작업을 했다면 실제 조치와 확인 결과를 확보한 시점에 `activity-change`로 기록한다. 일부 실행 뒤 차단됐다면 관측된 결과와 차단 범위를 남긴다. 관련 Task가 동시에 활성 상태여도 그 밖의 변경은 별도 활동으로 취급한다. 에이전트의 Task 밖 변경을 커밋할 때는 [Staging](commit-check.md#staging)의 별도 후보만 쓰며 사용자가 직접 만든 커밋은 이력 추가의 대상에서 제외한다.
 - `<plan-id>`·`<task-id>`는 Plan ID와 metadata Task ID(`P01-T01`)다. 짧은 이름은 영문 소문자·숫자·하이픈이다. 제목 문자열만으로 대상을 식별하지 않으며 본문의 실제 링크·ID가 식별 근거다. Task가 없는 활동에 Task ID를 만들지 않는다.
 - 필드는 [History Record](templates.md#history-record) 양식을 따른다. Task 이벤트는 Task·Result·Evidence·Status, 활동은 Target·Result·Status가 필수이고, Task 차단 기록에는 Blocker / Next Action도 필수다. 활동 기록은 남은 조건이나 다음 행동이 있을 때 그 필드를 둔다. 제품 변경은 무엇·왜, 커밋 SHA, 환경, 검증 결과, 요청·승인 근거, 관련 Plan·Task 링크를 남긴다.
 - Status는 `완료` 또는 `차단`이다. Task 차단 기록과, 활동이 끝나지 못하고 멈춘 기록(예: push 거절)이 `차단`이다. 정리 기록만 tidy 스킬의 순서대로 Status 없이 시작하고, 끝날 때 `완료`·`중단`·`실패`를 덧붙인다.
