@@ -191,7 +191,7 @@ ready 판정과 staged 내용 확인 후, 커밋하기 전에 다음 두 가지�
   1. `work/commit-intent.json`에 `status: committed`와 `commitHash`
   2. commit 보고(`commit.md`): SHA·parent·메시지·trailer·tree 대조·Secret Check·정리 결과
   3. task.md Commit Status `committed`
-  4. [작업 파일 정리](#working-file-cleanup)에서 `work/`와 함께 의도 파일을 지운다. 이어 Task를 done으로 쓰고, 바로 [Task 기록 검사](#task-기록-검사)를 completion 모드로 다시 실행한다. exit 1이면 기록을 고쳐 다시 실행하며 커밋은 되돌리지 않는다. 그다음 history에 [완료 기록](conventions.md#history)(`task-done`, 확인한 커밋 SHA)을 남기고 Phase 집계, Plan 상태, current를 동기화한다. 완료 기록을 남기지 못하면 [done 뒤 완료 처리 중단](resume.md#done-뒤-완료-처리-중단) 5번대로 멈춘다.
+  4. [작업 파일 정리](#working-file-cleanup)에서 `work/`와 함께 의도 파일을 지운다. 이어 Task를 done으로 쓰고, 바로 [Task 기록 검사](#task-기록-검사)를 completion 모드로 다시 실행한다. exit 1이면 기록을 고쳐 다시 실행하며 커밋은 되돌리지 않는다. 그다음 history에 [완료 기록](conventions.md#history)(`task-done`, 확인한 커밋 SHA)을 남기고 마지막 Task인 경우 [Phase 종료 정리](resume.md#completion)를 한 뒤 Phase 집계, Plan 상태, current를 동기화한다. 완료 기록을 남기지 못하면 [done 뒤 완료 처리 중단](resume.md#done-뒤-완료-처리-중단) 5번대로 멈춘다.
 - 실패하면 `work/commit-intent.json`에 `status: failed`와 `failure`를, task.md Commit Status에 `failed`를 기록한다. 실제 오류·재개 행동을 남기고 Task는 미완료로 둔다. `work/`를 지우지 않고, current를 다음 Task로 옮기지 않는다.
 - 성공 후 상태 기록이 끊겼다면 [메시지 호환 규칙](resume.md#commit-message-identity)으로 대상 식별자를 확인하고 commit 파일·내용을 함께 검증해 복구한다. 과거 본문 중간 식별자와 Task 폴더명은 복구에만 허용한다. hash 또는 메시지 식별자만 보고 성공을 추측하지 않는다.
 - stage-only commit은 유효한 선행 점검을 요구하며 성공하더라도 포인터 finalize는 별도 전체 실행에서 수행한다.
@@ -199,7 +199,7 @@ ready 판정과 staged 내용 확인 후, 커밋하기 전에 다음 두 가지�
 ## No Commit
 
 - 의미는 [Evidence and Completion](conventions.md#evidence-and-completion)을 따른다. none이면 사용자 지시·남은 변경, Task 변경 없음이면 실제 후보 확인·생략 근거를 Completion Check와 workflow에 기록한다. 빈 commit/가상 commit.md는 만들지 않는다.
-- 커밋 없는 완료도 Task를 done으로 쓴 직후 [Task 기록 검사](#task-기록-검사)를 completion 모드로 다시 실행한다. exit 1이면 기록을 고쳐 다시 실행한다. 그다음 history에 [완료 기록](conventions.md#history)(`task-done`, 커밋 없는 완료의 사유)을 남기고 Phase 집계, Plan 상태, current를 동기화한다. 완료 기록을 남기지 못하면 [done 뒤 완료 처리 중단](resume.md#done-뒤-완료-처리-중단) 5번대로 멈춘다.
+- 커밋 없는 완료도 Task를 done으로 쓴 직후 [Task 기록 검사](#task-기록-검사)를 completion 모드로 다시 실행한다. exit 1이면 기록을 고쳐 다시 실행한다. 그다음 history에 [완료 기록](conventions.md#history)(`task-done`, 커밋 없는 완료의 사유)을 남기고 마지막 Task인 경우 [Phase 종료 정리](resume.md#completion)를 한 뒤 Phase 집계, Plan 상태, current를 동기화한다. 완료 기록을 남기지 못하면 [done 뒤 완료 처리 중단](resume.md#done-뒤-완료-처리-중단) 5번대로 멈춘다.
 - check_only는 판정만 남기고 staging·commit·done·전진하지 않는다. unrelated working/index는 생략 판정을 위해 정리하지 않는다.
 - 이미 성공한 동일 Task 커밋이 있으면 변경 없음을 새 skipped 결과로 덮지 않는다. 성공 증거를 보존하고 [재개 규약](resume.md)대로 상태만 복구한다.
 - 실행하지 않은 commit.md를 생성하지 않는다. 공통 점검과 정책 생략 근거는 Task 표·Completion Check에 기록할 수 있다.
@@ -221,7 +221,13 @@ Task를 완료 처리할 때 이 Task 폴더와 이 Task의 OS 임시 소유 폴
     - `evidence/`·`captures/` 밖의 md가 아닌 파일과 폴더
     - 그 결과 비게 된 `evidence/`·`captures/`
   - 이 Task의 OS 임시 소유 폴더. [Working Files](conventions.md#working-files)의 소유 인정 조건을 모두 만족하는 폴더만 해당한다.
-- 폴더를 지우는 방식(`work/`, OS 임시 소유 폴더, Task 폴더 안의 그 밖의 폴더):
+- Task 완료 정리에서 단계 보고에 있는 OS 임시 폴더는 `scope: task`와 해당 Task ID로만 다룬다. `scope: phase` 폴더는 [Phase 종료](resume.md#completion) 때만 다룬다.
+- OS 임시 소유 폴더의 생성·정리는 [작업 파일 도구](working-files.mjs)를 사용한다. 호출 형식은 `node <working-files.mjs 절대 경로> <create|cleanup-plan|cleanup-apply> <요청 JSON 파일 절대 경로>`다. 요청은 UTF-8 일반 파일로 작업 폴더 또는 호스트 scratch에 둔다.
+  - 공통 입력은 `project`(실제 절대 경로), `scope`, `plan`, `phase`, `task`다. Phase 정리는 `task: null`이다. `create`에는 `purpose`를 추가하고, 배타적으로 만든 폴더의 `path`·`nonce`·`fileId`를 보고에 기록한다.
+  - `cleanup-plan`에는 기록에서 확인한 `path`·`nonce`·`fileId`를 추가한다. 이 호출은 소유를 확인하고 `newPath`를 출력하며 파일을 옮기지 않는다. 기존 Task의 표시 파일에 `scope`가 없고 당시 식별자를 기록하지 않았다면, Task의 나머지 소유 근거를 확인한 뒤 이 호출이 확인한 `fileId`를 사용한다. 원래 경로·새 경로·식별자를 먼저 기록한다.
+  - `cleanup-apply`에는 동일한 값에 기록한 `newPath`와 필요한 경우 프로젝트 안의 `recordDir`(인용을 확인할 기록 폴더)을 추가한다. 옮기고 나서 소유를 다시 확인하고, 지운 경로와 남은 항목·끊긴 링크를 반환한다. 중단 후에는 기록된 두 경로 중 정확히 하나만 남았는지 확인해 같은 요청으로 처리한다. 비슷한 이름의 경로를 찾아서 대체하지 않는다.
+  - 출력은 JSON 한 개다. `status`는 `ok`·`refused`·`error`, `action`은 명령 이름이다. 결과에 `path`·`newPath`·`nonce`·`fileId`, 정리 시 `removed`·`kept`(경로·사유)·`brokenLinks`(기록·대상)를 제공한다. exit 0은 정상 처리, 1은 소유 확인 거절, 2는 잘못된 입력 또는 실행 오류다. 개별 항목이 남으면 반환된 경로와 사유를 기록한다.
+- 폴더를 지우는 방식(`work/`와 Task 폴더 안의 그 밖의 폴더, Task 없는 활동의 소유 폴더):
   - 새 이름을 정한다. 같은 상위 폴더 안에서 원래 이름 뒤에 예측할 수 없는 값을 붙이고, 그 이름이 이미 있으면 다른 값을 쓴다.
   - 옮기기 전에 원래 경로, 정확한 새 경로, 확인할 수 있으면 파일 시스템 식별자를 정리 기록(commit 보고의 Working File Cleanup 항목, 커밋 없는 완료면 Task의 Completion Check)에 먼저 적는다. 중단되어도 다음 정리가 이 기록으로 대상을 찾게 하기 위해서다.
   - 그다음 새 이름으로 옮긴다. 이름 옮기기는 링크를 따라가지 않으므로, 확인 뒤 다른 항목으로 바뀌었다면 바뀐 그 항목이 옮겨진다. 옮기지 못하면 지우지 않는다.
@@ -229,6 +235,7 @@ Task를 완료 처리할 때 이 Task 폴더와 이 Task의 OS 임시 소유 폴
     - OS 임시 소유 폴더: 실제 디렉터리이고, 표시 파일이 일반 파일이며, 표시 파일의 path가 옮기기 전 경로와 같고, nonce와 기록한 식별자가 단계 보고의 값과 같다. 같은 상위 폴더 안에서 옮겼으므로 식별자는 바뀌지 않는다.
     - `work/`와 Task 폴더 안의 폴더: 링크·junction이 아닌 실제 폴더이고, 식별자를 기록했다면 그 값과 같다.
   - 하나라도 다르면 지우지 않고, 원래 경로와 옮긴 경로를 함께 보고한다. 같은 이름의 다른 폴더나, 확인과 옮기기 사이에 바뀐 항목을 지우지 않기 위해서다.
+- 도구는 POSIX의 마운트 경계를 이동 전후에 확인한다. 소유 폴더 안의 마운트가 있거나 호스트에서 그 경계를 확인할 수 없으면 보존한다. Windows는 파일·폴더의 reparse 속성과 시스템 임시 폴더 범위를 확인한다.
 - 항목을 지우는 방식:
   - 항목마다 링크인지 먼저 판별하고(링크 자체를 판별하는 방식), 하위 폴더에 들어가기 직전에도 다시 판별한다. 링크·junction은 대상으로 들어가지 않고 그 항목만 제거한다.
   - 낱개 파일은 링크인지 판별한 뒤 그 항목만 지운다. 폴더는 안이 비었을 때만 지운다.
@@ -251,13 +258,13 @@ Task를 완료 처리할 때 이 Task 폴더와 이 Task의 OS 임시 소유 폴
   - 다른 일반 사용자나 같은 사용자 계정의 다른 프로세스가 확인 뒤에 폴더나 하위 항목을 바꾸는 경우는 보호 범위 밖이다. 다른 사용자가 바꿀 수 있는 폴더도 지운다.
   - 이름 옮기기와 재확인은 우연한 충돌과 실수를 줄일 뿐 그런 교체를 막는다고 보장하지 않는다. 이 남는 위험은 받아들인 것이다.
 - 지우지 않는 것:
-  - 다른 Task와 사용자 파일
+  - 다른 Task와 사용자 파일, 현재 Task의 정리 범위에서 제외된 Phase 공유 폴더
   - 기록 md와 인용된 `evidence/`·`captures/` 파일
   - Task 없는 활동의 폴더. 그 활동이 스스로 지운다.
   - `.memory` 밖은 소유가 확인된 OS 임시 폴더만 다룬다.
 - 기록: commit 보고에 남긴다. 커밋 없는 완료이면 Task의 Completion Check에 남긴다.
   - 옮기기 전에 적은 원래 경로·새 경로(식별자), 지운 것(분류별 경로·개수·용량), 남긴 것과 이유, 끊긴 링크, 소유 폴더를 배타적 신규 생성으로 만들었는지 적는다.
-  - 비밀이 있을 수 있는 값은 적지 않는다.
+  - 비밀이 있을 수 있는 값은 적지 않는다. 소유 폴더를 정리하지 못했거나 소유가 확인되지 않은 잔존이 있으면 [prj-memory-tidy](../../memory-tidy/guide.md) 점검으로 안내한다.
 - 실패:
   - 삭제 실패는 Task 완료를 막지 않는다. 남은 경로와 원인을 기록해 다음 정리 때 다룰 수 있게 한다.
   - 이름을 옮긴 뒤 지우기 전에 완료 처리가 끊겼으면(삭제 실패가 아니라 중단), 재개한 완료 처리에서 정리 기록에 미리 적은 정확한 새 경로만 다룬다. 이름이 비슷한 폴더로 대상을 추정하지 않는다.

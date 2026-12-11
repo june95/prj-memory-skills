@@ -293,6 +293,14 @@ AC가 `fail`로 남은 Task를 [Failed Criteria Closure](conventions.md#failed-c
 
 active Plan/Phase는 in_progress로 표시할 수 있어도 Task가 실제 시작하지 않았다면 pending으로 유지한다. Phase 표는 Task의 실제 상태와 맞춘다.
 
+### Shared Environments
+
+Phase에 승인받은 공유 실행 환경이 있을 때만 `phase.md`에 `## Shared Environments` 절을 둔다([Working Files](conventions.md#working-files)). 종료 정리 전에는 원래 경로와 옮길 새 경로·파일 식별자를 먼저 기록하고, 정리 뒤 결과와 남은 항목·끊긴 링크를 남긴다.
+
+| 용도·사용 Task | 승인 출처 | 경로 | nonce | 파일 식별자 | 정리 상태·근거 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| {용도·범위} | {사용자 승인 위치} | {절대 경로 또는 생성 전} | {실제 nonce 또는 생성 전} | {fileId 또는 생성 전} | {생성·폐기 상태, 정리 기록 위치} |
+
 ## Current
 
 ```markdown
@@ -365,6 +373,7 @@ current에는 위 절만 두고 150줄 이하로 유지한다.
 | Baseline Comparison | 기준선 대비 새 실패를 검증하는 test 보고. 비교 근거가 부족하면 빠진 항목과 실제 판정을 기록 | Details 안 |
 | 조사 판정(Observed Result·Objective Assessment) | 조사 목적 Task에서 검사 결과와 목표 달성이 다를 수 있을 때 | Details 안 |
 | Environment Evidence | 결과가 도구·runtime·설정에 따라 달라질 수 있을 때 | Details 다음 |
+| Shared Environment | 승인된 Phase 공유 실행 환경을 사용한 단계 | Environment Evidence 안 |
 | Blockers and Risks | 차단이나 남는 위험이 있을 때. 단계가 blocked면 반드시 | Next Action 앞 |
 
 같은 내용은 한 곳에만 둔다.
@@ -457,6 +466,10 @@ current에는 위 절만 두고 150줄 이하로 유지한다.
 - Non-secret Settings: {확인한 비밀 아닌 동작 설정 요약 또는 해당 없음의 이유}
 - Scope / Reason: {검사와의 관계, 재사용 시 현재/기존 값 비교·변경 영향·재사용/재검증 판단과 한계}
 - Checked At: {실제 환경 확인 시각}
+
+{Phase 공유 환경을 실제 사용한 단계에서만 아래 고정 키 줄을 쓴다. 환경을 식별하는 경로나 `Shared Environments` 행을 가리킨다. 값 안에는 ` · `를 쓰지 않는다.}
+
+- Shared Environment: <경로 식별자> · 상태: <도구 버전과 lock 파일 SHA256> · 용도: <짧은 설명>
 
 ## Blockers and Risks
 

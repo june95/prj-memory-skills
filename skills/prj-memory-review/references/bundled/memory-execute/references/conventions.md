@@ -75,7 +75,8 @@ Project Memory의 인터뷰, 등록, 계획, 실행이 공유하는 계약이다
 | 작업 파일 | OS 임시 폴더 바로 아래의 Task 소유 폴더. 호스트가 세션 전용 scratch를 주면 그곳도 쓸 수 있다(소유 표시와 자동 정리는 OS 임시 소유 폴더에만 적용) | 만든 경로를 그 Task의 단계 보고에 적고, Task 완료 때 [작업 파일 정리](commit-check.md#working-file-cleanup)로 묻지 않고 지운다(소유 인정 조건이 맞을 때) |
 | 세션을 넘겨 이어야 하는 작은 재개 상태 | 해당 Task 폴더의 `work/` 하나 | 진행 표시·남은 항목 목록처럼 재개에 필요한 것만 둔다. 코드·원본 출력·사본은 두지 않고, Task 완료 때 [작업 파일 정리](commit-check.md#working-file-cleanup)로 묻지 않고 통째로 지운다 |
 | 보고서가 인용하는 증거 | 해당 Task 폴더의 `evidence/`. Task 안에서 찍은 UI 캡처는 `captures/` | 처음부터 여기에 쓰고 보고서는 `evidence/…`로 링크한다. 요약·건수·지표·SHA256과 대표 표본 몇 개만 둔다. 아래 증거 예산을 지킨다. 완료 때 인용되지 않은 파일은 지운다 |
-| 계속 보관해야 하는 원본 | 사용자가 정한 위치 | 위치를 사용자에게 묻고, 보고서에는 경로와 SHA256만 남긴다 |
+| Phase 공유 실행 환경 | 승인받은 Phase 소유 폴더 | `phase.md`의 `Shared Environments`에 승인 출처, 범위·용도, 경로·nonce·파일 식별자를 기록한다. Phase 종료 때 정리한다 |
+| 계속 보관해야 하는 원본 | 사용자가 정한 위치 | 위치를 사용자에게 묻고 보고서에 승인 출처, 경로와 SHA256을 남긴다 |
 
 - OS 임시 폴더: 현재 사용자의 임시 폴더다. 이 절과 다른 문서의 "OS 임시 폴더"는 모두 이 정의를 따른다.
   - Windows: `[System.IO.Path]::GetTempPath()`가 주는 폴더(`%TEMP%`, 보통 `%LOCALAPPDATA%\Temp`).
@@ -91,16 +92,19 @@ Project Memory의 인터뷰, 등록, 계획, 실행이 공유하는 계약이다
 - 비용이 드는 호출은 Ask First다. 실제 호출 없이 요청 생성·입력 검증을 먼저 리허설한다. 사용자 승인과 원본을 안전하게 저장할 수 있는 Task 소유 작업 폴더를 확인한 뒤 호출한다. 반환을 해석·변환·배치 후처리하기 전에 응답 원본부터 그 폴더에 저장한다. 저장에 실패하면 결과와 누락 범위를 보고하고 후처리를 보류한다. 추가 비용이 드는 재호출에도 Ask First를 적용한다.
 - 기록 Markdown은 파일 도구나 UTF-8을 명시한 쓰기로 저장한다. 셸 리디렉션을 쓰면 실제 인코딩을 확인해 UTF-8을 지정한다.
 - 소유 표시:
-  - 폴더는 OS 임시 폴더 바로 아래에 새로 만든다. 이미 있는 폴더를 재사용하지 않는다. 이름은 `prj-memory-{plan-id}-{task-id}-` 접두어와 임의 접미어다.
+  - Task 소유 폴더는 OS 임시 폴더 바로 아래에 새로 만들고 기존 폴더를 재사용하지 않는다. 이름은 `prj-memory-{plan-id}-{task-id}-` 접두어와 임의 접미어다. Phase 공유 폴더의 이름은 `prj-memory-{plan-id}-{phase-id}-shared-` 접두어와 임의 접미어다.
   - 폴더는 현재 사용자만 읽고 쓸 수 있게 만든다(POSIX는 0700, Windows는 위 정의의 사용자 임시 폴더처럼 사용자 전용 위치). 이를 보장할 수 없으면 위의 비밀 원본 규칙을 따른다.
-  - 그 안에 `.prj-memory-owner.json`을 둔다. 필드는 project(사용자 프로젝트 root의 실제 절대 경로), path(이 폴더의 실제 절대 경로), plan, phase, task, createdAt, purpose, nonce(예측할 수 없는 임의 값)다.
-  - 만든 경로와 nonce를 그 Task의 단계 보고에 기록한다. 만든 직후 확인할 수 있으면 파일 시스템 식별자(POSIX dev·inode, Windows 볼륨 일련번호·파일 ID)도 함께 기록한다.
+  - 그 안에 `.prj-memory-owner.json`을 둔다. 필드는 project(사용자 프로젝트 root의 실제 절대 경로), path(이 폴더의 실제 절대 경로), plan, phase, task, scope(`task` 또는 `phase`), createdAt, purpose, nonce(예측할 수 없는 임의 값)다. `scope: phase`는 `task: null`이다. 옛 표시에 `scope`가 없으면 나머지 Task 소유 조건을 충족할 때만 `task`로 읽는다.
+  - 만든 경로, nonce, 파일 시스템 식별자를 Task 단계 보고 또는 Phase의 `Shared Environments`에 기록한다. [작업 파일 도구](working-files.mjs)의 `fileId`는 파일 시스템에서 확인한 `dev:ino` 문자열이다.
   - 소유로 인정하는 조건은 모두 맞아야 한다:
     - 폴더가 위 정의의 OS 임시 폴더 바로 아래의 실제 디렉터리다. 링크·junction·reparse point가 아니다.
     - 표시 파일이 링크가 아닌 일반 파일이다.
-    - project·path·plan·phase·task가 현재 프로젝트, 폴더의 실제 경로, 이 Task와 같다.
-    - 경로와 nonce(기록했다면 식별자도)가 이 Task의 단계 보고에 기록된 값과 같다.
+    - project·path·plan·phase·scope·task가 실제 경로와 현재 정리 대상 Task 또는 Phase에 맞는다.
+    - 경로·nonce·파일 식별자가 해당 Task 단계 보고 또는 `Shared Environments`의 기록과 같다. 옛 Task에 식별자를 기록하지 않은 경우 [정리 계획](commit-check.md#working-file-cleanup)에서 실제 식별자를 확인하고 이동 전에 기록한다.
   - 하나라도 어긋나면 소유로 보지 않는다.
+- 여러 Task가 이어 쓸 실행 환경은 계획에서 사용할 Phase, 용도, 사용자 승인 출처를 정한다. 실행 중 공유 필요를 발견하면 사용자에게 묻고 승인되기 전에는 현재 Task 소유 환경을 사용한다. 실행 중 승인을 받으면 `phase.md`의 `Shared Environments`와 해당 Task의 Change Log에 출처를 남긴다.
+- 승인받은 Phase의 Task만 그 공유 폴더를 쓰며, 다른 Task 소유 폴더는 재사용하지 않는다. 공유 환경을 쓰는 단계에는 [Shared Environment](templates.md#stage-report) 줄에 경로 식별자, 관련 도구 버전과 lock 파일 SHA256, 용도를 기록한다. 버전이나 lock 지문이 달라지면 [Environment Evidence](#environment-evidence)로 기존 근거에 미치는 영향을 확인한다.
+- 프로젝트 도구가 저장소 안에 생성한 캐시·빌드 산출물은 이 규약의 Task 소유 폴더가 아니다. 생성한 도구나 프로젝트의 정리 규칙을 따른다.
 - Task 없는 활동: 인터뷰, 등록 전 조사, wiki 수집, 점검처럼 Task가 없는 활동은 Task ID를 만들지 않는다.
   - 접두어는 `prj-memory-{activity}-`이고, activity는 스킬 이름과 날짜다(예: `grill-me-20261104`).
   - 표시 파일에는 plan·phase·task 대신 activity를 적고, 경로와 nonce는 그 활동에 맞는 [History](#history) 기록이 있으면 그 기록에, 없으면 채팅 보고에 남긴다.

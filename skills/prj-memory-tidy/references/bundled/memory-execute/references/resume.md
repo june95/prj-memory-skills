@@ -112,7 +112,7 @@ Task Status가 done인데 그 뒤의 완료 처리가 끝나지 않았으면 적
 1. done 근거를 확인한다. 커밋한 Task는 [커밋 확인 뒤 완료 처리 중단](#커밋-확인-뒤-완료-처리-중단) 1번처럼 SHA와 trailer를, 커밋 없이 완료한 Task는 Completion Check와 Workflow commit 행의 사유를 본다. 근거가 맞지 않으면 Status·집계·기록을 바꾸지 않고 차이를 보고한다. 구현·검증·커밋은 다시 하지 않는다.
 2. `task-done`을 쓰기 전에 [Task 기록 검사](commit-check.md#task-기록-검사)를 completion 모드로 다시 실행한다. current가 그 Task를 가리키면 그 결과는 [Commit Intent](commit-check.md#commit-intent) 4단계·[No Commit](commit-check.md#no-commit)의 재실행 규칙으로 처리한다. current가 이미 다른 Task로 옮겨 갔으면 exit 0이 아닌 결과를 고치지 않고 보고한 뒤 멈춘다.
 3. 같은 Task의 `task-done` 기록이 없으면 [도우미](conventions.md#history)로 남긴다. Result에 확인한 커밋 SHA나 커밋 없는 완료의 사유를 적고, 늦게 남기는 기록이면 done 근거의 시각도 적는다. 이미 있으면 다시 쓰지 않는다.
-4. current가 그 Task를 가리키면 Phase 집계, Plan, current 중 그 done을 반영하지 않은 것만 [Completion](#completion) 순서로 이어서 갱신한다. current가 이미 다른 Task로 옮겨 갔으면 current와 그 Last Completed Task를 바꾸지 않는다. Phase·Plan이 그 done을 반영하지 않았으면 고치지 않고 보고한다.
+4. current가 그 Task를 가리키면 Phase 종료 정리와 Phase 집계, Plan, current 중 그 done을 반영하지 않은 것만 [Completion](#completion) 순서로 이어서 갱신한다. Phase 공유 폴더가 옮겨진 뒤 중단됐으면 Phase 기록에 적은 원래 경로와 새 경로만 사용한다. 이미 정리 결과를 기록했으면 반복하지 않는다. current가 이미 다른 Task로 옮겨 갔으면 current와 그 Last Completed Task를 바꾸지 않는다. Phase·Plan이 그 done을 반영하지 않았으면 고치지 않고 보고한다.
 5. 도우미가 exit 2이거나, exit 1을 [History](conventions.md#history)대로 처리해도 기록하지 못하면 원인을 보고하고 Phase·Plan·current를 진행하지 않는다. current가 그 Task를 가리키면 그대로 두어 다음 실행이 이 절부터 다시 한다.
 
 ### Commit Message Identity
@@ -130,6 +130,7 @@ Task Status가 done인데 그 뒤의 완료 처리가 끝나지 않았으면 적
 - AC가 `fail`로 남아 마무리 승인을 받은 Task는 [Failed Criteria Closure](conventions.md#failed-criteria-closure)에 따라 승인된 Revision으로 AC를 고치고 원래 AC·실패 근거를 Change Log·test 기록에 남긴 뒤, 다시 판정해 ready가 됐을 때만 finalize한다. 후속 Task로 옮긴 AC가 있으면 그 task.md가 실제로 있는지 먼저 확인한다. 승인·Revision이 없거나 후속 Task가 없으면 blocked로 두고 done·전진하지 않는다.
 - 성공 commit 또는 커밋 없는 완료를 확인한 뒤 Task done을 기록하기 전에 [작업 파일 정리](commit-check.md#working-file-cleanup)를 한다. 정리 실패와 남긴 항목은 기록하고 done을 막지 않는다.
 - Task done을 기록한 뒤, Phase·Plan·current보다 먼저 history에 [완료 기록](conventions.md#history)(`task-done`)을 남긴다. 커밋한 Task는 확인한 커밋 SHA를, 커밋 없는 완료는 그 사유를 적는다. 같은 Task의 `task-done` 기록이 이미 있으면 다시 쓰지 않는다. 기록을 남기지 못했으면 원인을 보고하고 Phase·Plan·current를 진행하지 않는다. current는 그 Task에 두고, 다음 실행이 [done 뒤 완료 처리 중단](#done-뒤-완료-처리-중단)으로 남긴다.
+- Phase의 모든 Task가 done이고 마지막 Task의 완료 이력을 확인했으면, Phase·Plan·current 갱신 전에 `phase.md`의 `Shared Environments`에 기록한 Phase 소유 폴더를 [작업 파일 정리](commit-check.md#working-file-cleanup)의 `scope: phase`, `task: null`로 처리한다. Phase 기록에 이동 계획을 먼저 적고 정리 결과·실패·남은 경로를 같은 절에 남긴다. 확인할 기록이 없으면 범위를 추정하지 않는다. 공유 환경 정리 실패는 Phase 완료를 막지 않는다.
 - done Task를 근거로 Phase Tasks 표·done count를 갱신하고 Plan 요약을 갱신한 뒤 current를 다음 Task로 전진한다. 이전 Last Completed Task는 그 Task의 commit 보고·history에 남아 있으므로 current에 "이전 완료"로 쌓지 않는다. current를 쓸 때 [Current Compaction](#current-compaction) 조건을 확인한다.
 - 다음 Task는 같은 Plan의 순서와 실제 Dependencies를 확인한다. 완료되지 않은 선행 Task를 건너뛰어 검증 실패를 숨기지 않는다.
 - 마지막 Task 완료 시 Phase와 Plan done, current Active Task·Active Stage 없음. 다른 pending Plan을 임의로 시작하지 않는다.

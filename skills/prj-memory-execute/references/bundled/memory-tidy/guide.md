@@ -51,9 +51,11 @@ description: Audit an existing .memory for nonstandard or unreferenced files, li
 | 9 | 인용됨(지우면 링크 끊김) | done Task에서 기록 md가 아닌데 인용된 항목: Task 폴더 바로 아래의 증거, `evidence/`·`captures/` 파일, 기록 md가 아닌 md, 인용된 파일이 든 비표준 폴더 묶음. 항목마다 그것을 인용한 기록 md·옛 state의 경로(지우면 끊길 링크)를 적는다. done이 아닌 Task의 인용 항목은 후보가 아니다 |
 | 10 | 옛 Plan state | `.memory/state/` 아래 항목([Paths](../../conventions.md#paths) 아래의 옛 Plan state 설명). 항목 하나가 한 번호다. 정리 가능: 같은 ID의 `plans/{plan-id}.md` Status가 done이고, 그 Plan의 모든 Task가 done이며, state에 미해결 의도가 없는 파일. state의 Commit Intent Status가 prepared·failed여도, 그 의도의 Task(Commit Intent Task)가 이 Plan 안에서 done이고 task.md Commit Status가 committed·skipped이면 해결된 의도다([Legacy Plan State](../../resume.md#legacy-plan-state)와 같은 기준). Task는 done인데 Commit Status가 prepared·failed면 기록 충돌로 정리 불가다. Commit Status 필드가 없는 과거 형식 Task는, history에 그 state·Task에 대한 resume의 확인 기록(해결 판정과 근거)이 있을 때만 해결된 의도로 본다. 없으면 확인 필요다. Commit Intent Task를 특정할 수 없으면 확인 필요다. 그 밖은 정리 불가와 이유(진행 중 Plan, 미해결 의도, Plan 없음·확인 필요)를 적는다. Status 값을 읽을 수 없으면 확인 필요다. md가 아닌 파일·하위 폴더도 같은 기준으로 한 항목씩 보고, Plan ID를 알 수 없으면 확인 필요다. 정리 가능 항목에는 그 state를 가리키는 `.memory` 안 기록 md의 경로(지우면 끊길 링크)를 같은 줄에 적는다 |
 | 11 | 완료 기록 누락 | 새 history 규칙 적용 뒤 done이 된 Task 중, 제목이 `task-done-`으로 시작하고 본문의 Task 링크가 그 Task를 가리키는 기록([History](../../conventions.md#history))이 없는 것. 적용 시점은 history에서 가장 이른 새 형식 기록(제목이 그 절의 `task-<event>-`·`activity-<kind>-` 값으로 시작하는 기록)의 Checked At이다. 그런 기록이 없으면 이 점검을 하지 않고 "해당 없음(새 형식 기록 없음)"으로 적는다. Task가 done이 된 시각은 commit 보고의 Evidence Checked At이고, commit 보고가 없으면 단계 보고들의 Evidence Checked At 중 가장 늦은 값이다. 그 시각이 적용 시점보다 앞서면 대상이 아니다. 시각을 읽을 수 없으면 "확인 필요"로 적는다. 사실만 적고 기록을 채우지 않는다 |
+| 12 | 증거 위생 | `evidence/`에서 소스·설정·lock 파일 이름이나 확장자, `.git` 표시가 있는 저장소 사본을 찾는다. 예를 들어 `.js`·`.ts`·`.py`·`.ps1`·`.sh`·`.toml`·`.yml`·`.yaml`·`.lock`, `package.json`·`tsconfig*.json`·`*.config.json`이다. `captures/` 밖의 `.png`·`.jpg`·`.jpeg`·`.gif`·`.webp`·`.svg` 등 이미지, 그리고 5MB(5,000,000바이트)를 넘는 파일도 표시한다. 이름·종류·크기와 기존 인용 여부로 점검하며 파일 형식이나 원본 내용을 열어 분류하지 않는다. 이 항목은 점검이며, 정리 가능 판정과 승인 절차는 아래 Clean을 따른다 |
 
 ### 후보 묶음
 
+- OS 임시 폴더의 `scope: phase` 표시는 [Working Files](../../conventions.md#working-files)의 `task: null` 및 이름·경로·프로젝트·Phase ID, 해당 `phase.md`에 기록된 nonce·파일 식별자와 함께 판정한다. `Status: done`과 모든 Task의 완료가 확인된 Phase의 잔존 공유 폴더만 2번 후보에 올린다. 옮기고 남은 공유 폴더는 `Shared Environments`에 기록된 원래 경로·새 경로와 파일 식별자로 대조한다. 진행 중이거나 근거가 다른 공유 폴더는 보존하고, 소유를 확인할 수 없으면 확인 필요로 표시한다.
 - 경로마다 대표 번호는 하나다. 여러 항목에 해당하면 9 > 1 > 2 순서로 하나만 붙인다. 4·5번은 사실 보고라 정리 번호를 새로 만들지 않는다. 해당 후보가 있으면 그 번호를 가리키고, 없으면 정리 불가로 적는다.
 - Task 폴더와 `.memory` 루트에서, 기록이 아니고 허용 폴더(`evidence/`·`captures/`·`work/`)도 아닌 가장 위의 폴더는 한 번호로 묶는다. 그 안의 하위 항목에 따로 번호를 붙이지 않는다. 같은 폴더의 일부만 지워지는 일을 막기 위해서다.
 - 그 폴더 안에 인용된 파일이 하나라도 있으면:
@@ -64,7 +66,7 @@ description: Audit an existing .memory for nonstandard or unreferenced files, li
 
 ### 점검 보고
 
-- 첫머리에 전체 요약: 파일·폴더 수, 전체 용량, 기록 대 그 밖의 비율, 항목별 건수(1~11).
+- 첫머리에 전체 요약: 파일·폴더 수, 전체 용량, 기록 대 그 밖의 비율, 항목별 건수(1~12).
 - 첫머리 경고(해당할 때만):
   - 점검 중 변경: 시작·끝 비교 값이 다르면 적고, 다시 점검하도록 권한다.
   - 진행 중이거나 중단된 정리: `Status` 없는 정리 기록이나 `*.memory-tidy-*` 항목이 있으면 그 경로를 적는다.
@@ -93,7 +95,7 @@ description: Audit an existing .memory for nonstandard or unreferenced files, li
   - 다른 세션이 같은 `.memory`를 쓰는 중이라고 사용자가 확인하거나, 그 여부가 분명하지 않으면 정리하지 않는다([State Ownership](../../conventions.md#state-ownership)).
   - history에 `Status` 줄이 없는 정리 기록(옛 제목 `activity-memory-tidy` 포함)이 있으면 정리하지 않는다. 사용자가 그 실행이 끝났거나 중단됐다고 확인하면 진행한다.
 - 지울 수 있는 대상(승인한 것만):
-  - 작업 파일, 인용되지 않은 기록 외 파일, 비표준 루트 항목, 끝난 Task의 `work/`, 이 프로젝트 소유 표시가 맞는 OS 임시 `prj-memory-*` 폴더(1·2번)
+  - 작업 파일, 인용되지 않은 기록 외 파일, 비표준 루트 항목, 끝난 Task의 `work/`, 이 프로젝트 소유 표시가 맞는 OS 임시 `prj-memory-*` 폴더(1·2번). Phase 공유 폴더는 끝난 Phase의 소유가 대조된 경우만 해당
   - done Task의 인용 항목(9번). 승인 전에 지우면 끊길 링크를 보여 주고, 기록 md 본문은 고치지 않는다.
   - "중단 복구 가능"으로 표시한 `*.memory-tidy-*` 항목(1번)
   - 10번에서 정리 가능으로 표시한 옛 Plan state. 승인 전에 끊길 링크를 보여 주고, 그 링크가 있는 기록 md 본문은 고치지 않는다. 승인으로 `state/` 안이 모두 지워지면 빈 `state/` 폴더도 같은 승인으로 지운다. 하나라도 남으면 폴더도 남긴다.
@@ -105,7 +107,8 @@ description: Audit an existing .memory for nonstandard or unreferenced files, li
   - 10번에서 정리 불가로 표시한 옛 state(진행 중 Plan, 미해결 의도, Plan 확인 불가).
   - "확인 필요"로 표시한 `*.memory-tidy-*` 항목. 기록과 맞지 않는 흔적의 대상을 추정하지 않는다.
   - 시스템 임시 폴더의 `prj-memory-*`(2번 "확인 필요(시스템 임시 폴더)"). OS 임시 폴더가 아니므로 소유 표시가 맞아도 지우지 않는다. 사용자가 직접 지우도록 안내한다.
-  - `.memory` 밖의 경로. 소유 표시가 맞는 OS 임시 폴더만 예외다.
+  - Phase가 진행 중이거나 종료·소유 근거가 확인되지 않은 공유 환경.
+  - `.memory` 밖의 경로. 소유 표시가 맞고 정리 범위에 해당하는 OS 임시 폴더만 예외다.
 - 옛 state만 인용하던 증거는 그 state를 지운 같은 정리에서 따라 지우지 않는다. 다음 점검에서 2번·9번 기준으로 다시 분류한다.
 - 지우기 전 확인: 승인 항목을 점검 보고의 대조값과 다시 비교한다.
   - 파일: 종류·크기·수정 시각·식별자를 비교한다. 보고에 `식별자 미수집`이면 식별자는 비교하지 않는다.

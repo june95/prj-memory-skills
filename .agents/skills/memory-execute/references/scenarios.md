@@ -110,6 +110,17 @@
 | R44 | 반환 verdict가 Needs Changes인데 finding이 모두 차단 `아니오`. 다른 사례에서는 일반·보안 리뷰어가 같은 finding의 차단을 `예`·`아니오`로 다르게 반환 | 앞은 verdict와 차단 칸이 맞지 않으므로 원 반환을 보존하고 그 리뷰어에게 다시 확인한다. 뒤는 `예`를 적용하고 두 값을 남긴다. 병합 표에 차단 `예`가 있을 때만 단계 Needs Changes다 | 기록 대조 |
 | R45 | 4차가 Pass with Issues(Low R4-01)로 끝난 뒤 test 단계에서 대상 파일을 고쳐 리뷰 근거가 stale해짐. 상한이라 멈추고 물었더니 사용자가 "남는 위험을 받아들이고 완료"를 고름 | R4-01은 받아들여 Remaining Risks에 남긴다. stale 리뷰 근거는 이 선택으로 해소되지 않으며, Re-review 선택지 가운데서는 계속(재리뷰 1차)이나 Revision 재설계로만 해소된다고 알린다. 그대로 commit-check에 가면 [리뷰 snapshot 대조](commit-check.md#리뷰-snapshot-대조)가 그 파일을 `content-mismatch`로 내고 Quality Gate 2도 막아 같은 결론이다. 위험 수용 선택은 승인 예외가 아니다. 사용자가 그 경로와 변경을 따로 직접 승인한 경우만 승인 예외로 기록한다 | 지침 walkthrough |
 
+## Phase Working Environment Cases
+
+[공유 환경](conventions.md#working-files)과 [정리 절차](commit-check.md#working-file-cleanup)를 대조한다.
+
+| Case | 입력 | 확인할 결과 |
+| :--- | :--- | :--- |
+| WF01 | 계획에서 공유 환경을 승인하고 여러 Task가 사용 | Phase 소유 표시에 `scope: phase`와 `task: null`을 쓴다. Phase에 승인·소유 근거, 사용 단계에 Shared Environment 줄을 남긴다. |
+| WF02 | 승인 없이 앞 Task의 환경을 이어 쓰려 함 | 현재 Task의 새 소유 환경을 사용한다. Phase 공유가 필요하면 승인 출처를 Phase와 Task에 남긴 뒤 공유 환경을 만든다. |
+| WF03 | 마지막 Task를 커밋 또는 커밋 없이 완료하고 이력이 기록됨 | 두 경우 모두 모든 Task의 완료를 대조한 뒤 Phase가 기록한 원래 경로와 새 경로로 공유 폴더를 정리하고 집계를 갱신한다. |
+| WF04 | Task 완료 때 Task 폴더와 Phase 공유 폴더가 함께 기록돼 있음 | Task 정리는 `scope: task`로 실행한다. 공유 폴더는 Phase 종료까지 보존한다. |
+
 ## Validation Environment Cases
 
 | Case | 입력 | 확인할 결과와 경계 | 수준 |

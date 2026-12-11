@@ -1603,6 +1603,255 @@ test('history helper stops on other writes and failures and removes what it made
   assert.deepEqual(temporary(), []);
 });
 
+const workingFilesSource = sourceAt(repository, 'memory-execute/references/working-files.mjs');
+
+function workingFixture(t) {
+  const root = fixture(t);
+  const temp = path.join(root, 'user-temp');
+  const project = path.join(root, 'project');
+  const records = path.join(project, 'records');
+  fs.mkdirSync(records, { recursive: true });
+  fs.mkdirSync(temp);
+  const env = { ...process.env, TMPDIR: temp, TEMP: temp, TMP: temp };
+  const task = { project, scope: 'task', plan: '2026-01-01-fixture', phase: 'P01-check', task: 'P01-T01' };
+  let calls = 0;
+  const call = (action, request, hook) => {
+    const input = path.join(root, 'request-' + ++calls + '.json');
+    write(input, JSON.stringify(request));
+    const args = [...(hook ? ['--import', pathToFileURL(hook).href] : []), workingFilesSource, action, input];
+    const result = spawnSync(process.execPath, args, { cwd: project, env, encoding: 'utf8', windowsHide: true, timeout: 40000 });
+    assert.ifError(result.error);
+    assert(result.stdout.trim(), 'working-files must emit JSON: ' + result.stderr);
+    return { code: result.status, ...JSON.parse(result.stdout) };
+  };
+  const create = owner => {
+    const result = call('create', { ...owner, purpose: 'working-files test fixture' });
+    assert.equal(result.code, 0, JSON.stringify(result));
+    assert.equal(result.status, 'ok');
+    return { ...owner, path: result.path, nonce: result.nonce, fileId: result.fileId };
+  };
+  const prepare = identity => {
+    const result = call('cleanup-plan', identity);
+    assert.equal(result.code, 0, JSON.stringify(result));
+    assert.equal(result.status, 'ok');
+    assert.equal(fs.existsSync(result.newPath), false);
+    return { ...identity, newPath: result.newPath };
+  };
+  return { root, temp, project, records, task, create, prepare, call };
+}
+
+const ownerMarker = '.prj-memory-owner.json';
+
+test('working files recognize Windows system aliases and POSIX mount boundaries without mounting anything', async () => {
+  const mod = await import(pathToFileURL(workingFilesSource).href);
+  assert.equal(mod.isWindowsSystemLocation('C:\\Windows', 'c:\\WINDOWS'), true);
+  assert.equal(mod.isWindowsSystemLocation('C:\\WINDOWS\\Temp', 'c:\\Windows'), true);
+  assert.equal(mod.isWindowsSystemLocation('C:\\Windows-other\\Temp', 'c:\\WINDOWS'), false);
+
+  const info = [
+    '24 1 0:39 / / rw - ext4 /dev/root rw',
+    '25 24 0:39 /other /tmp/owned\\040area/payload rw - ext4 /dev/root rw',
+  ].join('\n');
+  const mounts = mod.mountPoints(info, 'linux');
+  assert.deepEqual(mounts, ['/', '/tmp/owned area/payload']);
+  assert.equal(mod.hasMountBoundary('/tmp/owned area', mounts), true);
+  assert.equal(mod.hasMountBoundary('/tmp/owned area/payload', mounts), true);
+  assert.equal(mod.hasMountBoundary('/tmp/owned', mounts), false);
+  assert.throws(() => mod.mountPoints('bad mount record', 'linux'), /mount/);
+
+  const listing = '/dev/disk1 on / (apfs, local)\n/dev/disk2 on /private/tmp/owned area/data (apfs, local)\n';
+  assert.equal(mod.hasMountBoundary('/private/tmp/owned area', mod.mountPoints(listing, 'darwin')), true);
+  assert.throws(() => mod.mountPoints('ambiguous listing', 'darwin'), /mount/);
+});
+
+test('working files create and remove owned task data, returning broken record links', t => {
+  const f = workingFixture(t);
+  const identity = f.create(f.task);
+  assert.equal(path.dirname(identity.path), f.temp);
+  const marker = JSON.parse(read(path.join(identity.path, ownerMarker)));
+  assert.equal(marker.scope, 'task');
+  assert.equal(marker.nonce, identity.nonce);
+  assert.match(identity.fileId, /^\d+:\d+$/);
+  const payload = path.join(identity.path, 'nested', 'input [kept].txt');
+  write(payload, '내용');
+  const grouped = path.join(identity.path, 'result(1).txt');
+  write(grouped, 'balanced path');
+  const outside = path.join(f.root, 'outside');
+  const sentinel = path.join(outside, 'keep');
+  write(sentinel, 'outside');
+  const link = path.join(identity.path, 'nested link');
+  fs.symlinkSync(outside, link, process.platform === 'win32' ? 'junction' : 'dir');
+  const record = path.join(f.records, 'test.md');
+  const url = pathToFileURL(payload).href;
+  const relative = path.relative(f.records, grouped).split(path.sep).join('/');
+  const text = '[증거](' + url + ')\n[괄호](' + relative + ')\n[유지](' + pathToFileURL(sentinel).href + ')\n';
+  write(record, text);
+
+  const plan = f.prepare(identity);
+  assert.equal(read(payload), '내용');
+  assert.equal(fs.lstatSync(link).isSymbolicLink(), true);
+  const result = f.call('cleanup-apply', { ...plan, recordDir: f.records });
+  assert.equal(result.code, 0, JSON.stringify(result));
+  assert.deepEqual(result.kept, []);
+  assert(result.removed.includes(payload));
+  assert(result.removed.includes(link));
+  assert.deepEqual(result.brokenLinks, [{ record, target: payload }, { record, target: grouped }]);
+  assert.equal(fs.existsSync(identity.path), false);
+  assert.equal(fs.existsSync(plan.newPath), false);
+  assert.equal(read(sentinel), 'outside');
+  assert.equal(read(record), text);
+});
+
+test('working files refuse path, marker and owner mismatches without moving or deleting', t => {
+  const f = workingFixture(t);
+  const identity = f.create(f.task);
+  const payload = path.join(identity.path, 'unchanged.txt');
+  write(payload, 'keep');
+  const plan = f.prepare(identity);
+  const markerPath = path.join(identity.path, ownerMarker);
+  const marked = read(markerPath);
+  function refused(action, request) {
+    const result = f.call(action, request);
+    assert([1, 2].includes(result.code), JSON.stringify(result));
+    assert.notEqual(result.status, 'ok');
+    assert.equal(read(payload), 'keep');
+    assert.equal(fs.existsSync(plan.newPath), false);
+  }
+
+  refused('cleanup-apply', { ...plan, nonce: crypto.randomUUID() });
+  refused('cleanup-apply', { ...plan, fileId: '0:0' });
+  refused('cleanup-apply', { ...plan, task: 'P01-T02' });
+  refused('cleanup-apply', { ...plan, newPath: path.join(f.project, path.basename(plan.newPath)) });
+  refused('cleanup-apply', { ...plan, recordDir: path.dirname(f.project) });
+
+  const outside = path.join(f.project, path.basename(identity.path));
+  write(path.join(outside, 'external.txt'), 'external');
+  write(path.join(outside, ownerMarker), JSON.stringify({ ...JSON.parse(marked), path: outside }));
+  refused('cleanup-plan', { ...identity, path: outside });
+  assert.equal(read(path.join(outside, 'external.txt')), 'external');
+
+  const alias = path.join(f.temp, path.basename(identity.path) + '-alias');
+  fs.symlinkSync(identity.path, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  refused('cleanup-plan', { ...identity, path: alias });
+  assert(fs.lstatSync(alias).isSymbolicLink());
+  for (const [field, value] of [['project', f.root], ['phase', 'P02-other'], ['path', outside], ['nonce', crypto.randomUUID()]]) {
+    write(markerPath, JSON.stringify({ ...JSON.parse(marked), [field]: value }));
+    refused('cleanup-apply', plan);
+  }
+  fs.unlinkSync(markerPath);
+  refused('cleanup-apply', plan);
+  fs.symlinkSync(outside, markerPath, process.platform === 'win32' ? 'junction' : 'dir');
+  refused('cleanup-apply', plan);
+  assert.equal(read(path.join(outside, 'external.txt')), 'external');
+});
+
+test('working files keep phase data out of task cleanup and resume a recorded move', t => {
+  const f = workingFixture(t);
+  const phase = f.create({ ...f.task, scope: 'phase', task: null });
+  assert.match(path.basename(phase.path), /^prj-memory-2026-01-01-fixture-P01-check-shared-/);
+  const marker = JSON.parse(read(path.join(phase.path, ownerMarker)));
+  assert.equal(marker.scope, 'phase');
+  assert.equal(marker.task, null);
+  const file = path.join(phase.path, 'venv.txt');
+  write(file, 'environment');
+  const taskAttempt = f.call('cleanup-plan', { ...phase, scope: 'task', task: f.task.task });
+  assert([1, 2].includes(taskAttempt.code), JSON.stringify(taskAttempt));
+  assert.equal(read(file), 'environment');
+
+  const plan = f.prepare(phase);
+  fs.renameSync(plan.path, plan.newPath);
+  const result = f.call('cleanup-apply', plan);
+  assert.equal(result.code, 0, JSON.stringify(result));
+  assert(result.removed.includes(file));
+  assert.equal(fs.existsSync(plan.newPath), false);
+
+  const legacy = f.create(f.task);
+  const legacyMarker = path.join(legacy.path, ownerMarker);
+  const { scope: omitted, ...legacyOwner } = JSON.parse(read(legacyMarker));
+  assert.equal(omitted, 'task');
+  write(legacyMarker, JSON.stringify(legacyOwner));
+  const { fileId: actualId, ...unrecordedId } = legacy;
+  const legacyPlan = f.call('cleanup-plan', unrecordedId);
+  assert.equal(legacyPlan.code, 0, JSON.stringify(legacyPlan));
+  assert.equal(legacyPlan.fileId, actualId);
+  const legacyResult = f.call('cleanup-apply', { ...legacy, newPath: legacyPlan.newPath });
+  assert.equal(legacyResult.code, 0, JSON.stringify(legacyResult));
+});
+
+test('working files recheck ownership after rename and preserve failed deletions', t => {
+  const f = workingFixture(t);
+  const first = f.create(f.task);
+  const owned = path.join(first.path, 'owned.txt');
+  write(owned, 'keep after marker drift');
+  const plan = f.prepare(first);
+  const hook = path.join(f.root, 'rename-hook.mjs');
+  write(hook, `
+import fs from 'node:fs';
+import path from 'node:path';
+const rename = fs.renameSync;
+fs.renameSync = (oldPath, newPath) => {
+  rename(oldPath, newPath);
+  if (newPath === ${JSON.stringify(plan.newPath)}) {
+    const marker = path.join(newPath, '.prj-memory-owner.json');
+    const value = JSON.parse(fs.readFileSync(marker, 'utf8'));
+    fs.writeFileSync(marker, JSON.stringify({ ...value, nonce: 'mutated' }));
+  }
+};`);
+  const refused = f.call('cleanup-apply', plan, hook);
+  assert.equal(refused.code, 1, JSON.stringify(refused));
+  assert.deepEqual(refused.removed, []);
+  assert.equal(read(path.join(plan.newPath, 'owned.txt')), 'keep after marker drift');
+
+  const second = f.create(f.task);
+  const kept = path.join(second.path, 'keep.txt');
+  const removed = path.join(second.path, 'remove.txt');
+  write(kept, 'access denied');
+  write(removed, 'remove');
+  const secondPlan = f.prepare(second);
+  const held = path.join(secondPlan.newPath, 'keep.txt');
+  const unlinkHook = path.join(f.root, 'unlink-hook.mjs');
+  write(unlinkHook, `
+import fs from 'node:fs';
+const unlink = fs.unlinkSync;
+fs.unlinkSync = (file) => {
+  if (file === ${JSON.stringify(held)}) throw Object.assign(new Error('denied'), { code: 'EACCES' });
+  return unlink(file);
+};`);
+  const result = f.call('cleanup-apply', secondPlan, unlinkHook);
+  assert.equal(result.code, 0, JSON.stringify(result));
+  assert(result.kept.some(item => item.path === held));
+  assert(result.removed.includes(removed));
+  assert.equal(read(held), 'access denied');
+  assert(fs.existsSync(path.join(secondPlan.newPath, ownerMarker)));
+
+  const empty = f.create(f.task);
+  const emptyPlan = f.prepare(empty);
+  const markerBytes = fs.readFileSync(path.join(empty.path, ownerMarker));
+  const rootHook = path.join(f.root, 'rmdir-hook.mjs');
+  write(rootHook, [
+    "import fs from 'node:fs';",
+    'const rmdir = fs.rmdirSync;',
+    'fs.rmdirSync = file => {',
+    '  if (file === ' + JSON.stringify(emptyPlan.newPath) + ") throw Object.assign(new Error('denied'), { code: 'EACCES' });",
+    '  return rmdir(file);',
+    '};',
+  ].join('\n'));
+  const stillOwned = f.call('cleanup-apply', emptyPlan, rootHook);
+  assert.equal(stillOwned.code, 0, JSON.stringify(stillOwned));
+  assert(stillOwned.kept.some(item => item.path === emptyPlan.newPath));
+  assert(!stillOwned.removed.includes(path.join(empty.path, ownerMarker)));
+  assert.deepEqual(fs.readFileSync(path.join(emptyPlan.newPath, ownerMarker)), markerBytes);
+});
+
+test('working files helper is included beside its installed guide', t => {
+  const root = fixture(t);
+  const { outputRoot } = buildSkills({ repoRoot: root });
+  const installed = path.join(outputRoot, 'prj-memory-execute/references/working-files.mjs');
+  assert.deepEqual(fs.readFileSync(installed), fs.readFileSync(workingFilesSource));
+  const guide = read(path.join(path.dirname(installed), 'commit-check.md'));
+  assert(guide.includes('[작업 파일 도구](working-files.mjs)'));
+});
+
 test('public skills resolve independently and preserve canonical inputs, descriptions and provenance', t => {
   const root = fixture(t), before = sourceSnapshot(root);
   const built = buildSkills({ repoRoot: root });
