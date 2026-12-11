@@ -118,7 +118,8 @@
 | WT03 | 실행 시작 때 ignore 상태와 별개로 미선언 추적 파일이 확인됨 | `git ls-files -z -- .memory`의 실제 경로를 기준으로 총수·최상위별 개수·미선언 경로를 보고한다. 공유 예외 선언 또는 로컬을 보존하는 추적 해제 두 선택지를 설명한다. |
 | WT04 | 무인 실행에서 미선언 추적 경로에 대한 선택과 파괴적 쓰기 확인이 필요함 | blocker에 두 선택의 결과와 필요한 결정을 남긴다. 그 경로의 삭제·이동·변환은 보류한다. |
 | WT06 | `.memory/decisions/`가 공유 예외로 선언되어 있고 `.memory/decisions-archive/x.md`도 추적됨 | 선언 범위는 decisions 경로 구성 요소 아래로 한정한다. 실제 Git ignore 상태를 대조하고 decisions-archive의 미선언 추적 경로는 따로 보고한다. 기존 커밋 정책을 따른다. |
-| WT07 | 사용자가 (b) 추적 해제를 선택했고 승인 파일명에 대괄호가 있음 | 실제 승인 파일 경로와 공유 예외를 대조해 Migration Exception에 진입한다. 리터럴 개별 경로의 index 항목만 제거한다. 로컬 파일과 승인 밖 staged 항목을 보존한다. |
+| WT07 | 사용자가 (b)를 선택한 뒤 대괄호가 든 개별 파일명을 승인함 | [공통 Migration Exception](commit-check.md#migration-exception)으로 실제 index 경로·공유 예외·승인 범위를 대조한다. 개별 파일 인자를 리터럴로 전달하고 새 staged D, 로컬 파일과 승인 밖 staged 및 index를 대조한다. |
+| WT08 | 일반 정책 전환을 요청하며 파일 두 개를 명시 승인함. 한 파일에 대괄호가 있고 기존 staged 항목과 유사한 이름이 있음 | WT07과 같은 [공통 절차](commit-check.md#migration-exception)를 쓴다. 승인 파일만 staged D가 되고 로컬 바이트와 승인 밖 staged가 일치해야 한다. 방향이나 Plan 승인만 있거나, 파일 대신 패턴·폴더를 지정하거나, 기존 staged 차이가 승인 경로에 겹치면 실행을 보류한다. |
 
 ## Current and Plan State Cases
 

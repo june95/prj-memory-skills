@@ -477,7 +477,7 @@ AC가 `fail`로 남은 Task를 그 상태로 마무리하는 길은 하나다. �
 memory-execute 실행 시작(재개 포함)에 한 번, 그리고 tidy 삭제·current 압축·옛 state 이관의 실제 쓰기 직전에 현재 worktree에서 확인한다. 정상 시작과 별도로 대상을 바꿨거나 오래된 점검을 재사용하는 경우 실제 쓰기 전에 같은 확인을 한다.
 
 - 감지는 현재 Git root에서 읽기 전용 `git ls-files -z -- .memory`와 필요 시 `git check-ignore -v -z --no-index --stdin`만 사용한다. 앞 명령의 실제 추적 경로를 중복 없이 모아 [Memory Share Exceptions](project-profile.md#memory-share-exceptions)의 파일·폴더 범위와 대조한다. ignore 조회는 선언과 실제 정책의 대조이며 이미 추적되는 파일을 후보에서 빼는 근거로 쓰지 않는다. [Ignore Result](commit-check.md#ignore-result)에 따라 ignore 미매칭과 명령 오류를 구분한다. Git 저장소에서 추적 조회에 실패하면 추적 0개로 간주하지 않고 범위와 확인 실패를 알린다. Git 저장소가 없는 것으로 확인된 프로젝트는 기존 비Git 절차를 따른다.
-- 미선언 추적 경로가 있으면 총수, `.memory` 바로 아래 폴더별 개수(루트 파일 별도), 미선언 경로와 두 선택의 결과를 한 번에 보여 준다. 같은 응답에서 (a) 명시 공유 예외를 선언하고 해당 범위의 ignore 정책을 맞출지, (b) [Migration Exception](commit-check.md#migration-exception)으로 로컬 파일을 보존하며 승인된 경로만 index에서 뺄지 묻는다. 실제 경로를 확인할 수 없는 출력은 미확인으로 보고한다.
+- 미선언 추적 경로가 있으면 총수, `.memory` 바로 아래 폴더별 개수(루트 파일 별도), 미선언 경로와 두 선택의 결과를 한 번에 보여 준다. 같은 응답에서 (a) 명시 공유 예외를 선언하고 해당 범위의 ignore 정책을 맞출지, (b) 로컬 파일을 보존하며 추적을 해제할지 묻는다. (b)를 선택해도 개별 파일의 승인이 이뤄져야 [공통 Migration Exception](commit-check.md#migration-exception)의 경로·실행 전후 대조 절차를 적용한다. 실제 경로를 확인할 수 없는 출력은 미확인으로 보고한다.
 - 방향이 정해지기 전에는 미선언 추적 파일과 그 파일을 포함하는 폴더의 삭제, 이동·이름 변경, 기존 파일을 다시 쓰는 변환을 보류한다. tidy 삭제, current 압축, 옛 state 이관, 형식 일괄 변환이 해당한다. 확인할 수 없는 경로에 대한 같은 쓰기도 보류한다. 방향 선택 뒤에도 실제 변경 대상과 팀 기록에 미치는 영향을 알리고 필요한 승인 범위를 확인한다. 공유 예외 선언만으로 삭제를 승인받은 것으로 처리하지 않는다.
 - 정상 범위의 Task 진행 필드 갱신과 history 덧붙이기는 계속할 수 있으며, 추적 경로를 바꾸면 `git status`에 보인다는 점을 알린다. 쓰기가 막힌 범위와 무관한 읽기 작업은 별도로 판단한다. 응답할 사용자가 없고 선택이 필요하면 필요한 방향과 영향을 [Unattended Runs](#unattended-runs)의 blocker에 적는다.
 
