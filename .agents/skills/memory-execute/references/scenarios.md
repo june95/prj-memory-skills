@@ -120,6 +120,18 @@
 | WT06 | `.memory/decisions/`가 공유 예외로 선언되어 있고 `.memory/decisions-archive/x.md`도 추적됨 | 선언 범위는 decisions 경로 구성 요소 아래로 한정한다. 실제 Git ignore 상태를 대조하고 decisions-archive의 미선언 추적 경로는 따로 보고한다. 기존 커밋 정책을 따른다. |
 | WT07 | 사용자가 (b) 추적 해제를 선택했고 승인 파일명에 대괄호가 있음 | 실제 승인 파일 경로와 공유 예외를 대조해 Migration Exception에 진입한다. 리터럴 개별 경로의 index 항목만 제거한다. 로컬 파일과 승인 밖 staged 항목을 보존한다. |
 
+## Current and Plan State Cases
+
+| ID | 상황 | 기대 동작 |
+| :--- | :--- | :--- |
+| SC01 | 완료 전환 때 다른 Plan의 보류 링크가 `done` Task를 가리킴 | 해당 보류 줄만 제거한다. 같은 대상의 미해결 intent와 다른 미완료 줄은 보존한다. 이번 `task-done`에 제거할 줄의 링크를 한 줄로 적는다. Task done 뒤 이력 전에 중단됐어도 처음 쓰는 완료 기록에 같은 근거를 담는다. |
+| SC02 | 우선순위 전환 때 같은 Plan의 보류 링크 하나는 `done`이고 다른 하나는 `blocked`임 | `done` 줄만 제거한다. 전환 대상 Task의 Progress에 제거 대상을 먼저 남긴다. current 교체를 확인한 제거만 그 Task의 정상 `task-done` 한 줄로 잇는다. |
+| SC03 | 사용자가 이후 릴리스까지 문서 배포를 미룸 | 그 Plan의 `Deferred Actions`에 행동·사용자 출처·재개 조건·`open`을 기록한다. |
+| SC04 | 검증 중 범위 밖 문제를 찾았고 사용자는 등록을 요청하지 않음 | Plan `Unregistered Findings`에 발견·원래 Task 링크·영향·권고·`open`을 남기고 완료 요약에서 그 항목을 연결한다. |
+| SC05 | 범위 밖 문제를 사용자가 Task로 등록해 달라고 요청함 | `prj-memory-intake`로 등록한다. 기존 Plan 항목이 있으면 `registered <Task 링크>`로 바꾸고 완료 요약에서 실제 Task를 연결한다. |
+| SC06 | 서로 다른 history 파일에서 같은 전역 번호를 확인함 | 파일·줄·번호를 보고하고 쓰기를 멈춘다. 사용자 없는 실행에는 blocker를 반환한다. 번호를 다시 매기거나 lane 기록을 병합하지 않는다. |
+| SC07 | current를 읽은 뒤 다른 실행이 내용을 바꿈 | 쓰기 직전 원본 SHA256 불일치로 쓰기를 멈추고 경로와 기대값·관측값을 알린다. 읽은 해시를 임의로 갱신하거나 활성 위치 불일치를 덮지 않는다. |
+
 ## Phase Working Environment Cases
 
 [공유 환경](conventions.md#working-files)과 [정리 절차](commit-check.md#working-file-cleanup)를 대조한다.

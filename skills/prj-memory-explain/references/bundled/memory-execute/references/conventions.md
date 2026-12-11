@@ -371,6 +371,8 @@ workflow 표는 `Stage | Applicability | Reason / Trigger | Status | Evidence` �
 
 실제로 수행한 단계만 보고하고 [Stage Report](templates.md#stage-report) 형식을 사용한다. 단계 결과는 단계 보고와 Workflow 표에만 두고 history에 다시 쓰지 않는다. history에는 [History](#history)의 Task 이벤트와 Task 밖 활동만 남긴다. 실행하지 않은 단계의 빈 보고서를 만들지 않는다. 채팅에는 무엇·왜, 실제 검증과 한계, commit/정책 결과·다음 위치/행동, 범위 밖 발견의 영향·권고를 간결히 설명한다. 필요한 짧은 코드/계약 인용은 근거를 돕는 범위로 쓰고 처음 쓰는 패턴/API는 한 줄로 설명한다. 발견이 없으면 특이사항 없음이라고 적는다. 설명만 하는 호출은 보고·이력 작성 의무를 적용하지 않는다.
 
+완료 요약은 Task 보고의 범위 밖 발견마다 [Plan 항목](templates.md#unregistered-findings) 또는 사용자 요청에 따라 실제 등록한 Task 링크를 영향·권고와 함께 밝힌다. Task 등록은 사용자 요청 시 `prj-memory-intake`로 한다. 실행 중 승인받아 이미 수행한 Task 밖 변경은 [History](#history)의 `activity-change`로 기록한다.
+
 간결한 기록은 의미를 보존하며 중복을 줄인 기록이다. 새 작성과 명시적으로 수정하는 범위에 아래 기준을 적용하고, 과거 완료 Task·결정·보고·history를 일괄 재작성하지 않는다.
 
 - 짧고 자연스러운 한국어 문장과 띄어쓰기를 사용한다. 주체·대상·행위·이유·조건·부정·예외·권한 경계·결과 중 판단과 재개에 필요한 사실을 남긴다. 특정 종결형이나 고정 글자/토큰 수를 강제하지 않으며 사용자 지정 언어·형식이 우선이다.
@@ -452,6 +454,13 @@ AC가 `fail`로 남은 Task를 그 상태로 마무리하는 길은 하나다. �
 - 마지막 Task 완료 시 Phase/Plan done과 Active Task·Stage 없음을 기록한다. 다른 pending Plan을 임의로 시작하지 않는다.
 - 재개 순서·원자적 기록·커밋 복구 절차는 [resume.md](resume.md)를 따른다.
 - 이전 위치 보존은 기존 Task·보고와 history에 필요한 재개/완료 근거를 남기는 뜻이다. current에 이전 위치·이전 완료를 쌓는 뜻이 아니다. 매 전환마다 사본이나 별도 archive를 만들지 않는다. 기존 사본과 과거 완료 증거는 보존하고 미해결 커밋 의도는 덮어쓰지 않는다.
+
+### 같은 .memory에 대한 동시 쓰기 감지
+
+- 재개를 시작할 때와 current·history를 쓰기 직전에 세 신호를 확인한다. (1) 같은 번호 범위의 history 제목에 기록 번호가 중복된다. 전역 번호는 적용 범위 전체에서 확인한다. 출처로 확인된 옛 날짜별 번호는 각 날짜 안에서 대조하고, 옛 범위와 새 범위가 같은 번호를 쓴 경우도 확인한다. (2) 작업에 사용한 current 원본을 마지막으로 읽어 보관한 SHA256이 쓰기 직전 실제 바이트의 SHA256과 다르다. (3) current의 활성 Task 링크·상태·단계와 실제 task.md 상태·Resume Stage가 일치하지 않는다.
+- 같은 실행이 시작 시 확인한 상태에서 의도적으로 Task와 current를 순차 전환하는 동안에는, 쓰기 직전에 확인했던 current 원본과 이번 실행이 쓴 정확한 Task 값으로 그 중간 상태를 검증한다. 본인이 쓴 내용과 일치하는 것을 확인하고 나서만 다음 기준값을 보관한다. 다른 변경이나 중단 뒤 불일치를 새 기준값으로 덮지 않는다.
+- 한 신호라도 나타나면 current·history·Task 상태와 그에 의존하는 Plan·Phase 쓰기를 즉시 멈춘다. 파일·줄·번호 또는 기대값과 관측값으로 근거를 사용자에게 알린다. 응답할 사용자가 없으면 실행 결과를 blocker로 남긴다. 차단 표시를 쓰려던 `.memory`에 추가하지 않는다. 번호를 새로 매기거나 다른 실행의 기록을 지우거나 병합하지 않는다.
+- 다시 쓰려면 다른 실행이 끝났거나 멈췄는지와 실제 기록을 확인한 뒤 [재개·복구](resume.md#resume-order) 절차에 따라 위치·해소 근거를 확인한다. 도우미가 쓰기 경합을 반환해도 같은 중단 규칙을 적용한다. 이 점검은 단일 실행 담당 규칙을 보조하며 잠금을 제공하지 않는다.
 
 ### Tracked Memory Guard
 
@@ -554,7 +563,7 @@ memory-execute 실행 시작(재개 포함)에 한 번, 그리고 tidy 삭제·c
   - exit 1(`{"status":"issues","issues":[{code,line?,value?}]}`, `line`은 본문 파일의 줄): `title`(첫 줄이 `title: `가 아니거나 제목이 위 표의 형식이 아님), `body-line`(필드 줄도 들여 쓴 줄도 아닌 줄, 첫 필드 앞의 들여 쓴 줄), `field-duplicate`(같은 키가 두 번, 값: 키), `missing-field`(필수 필드가 없거나 값이 빔, 값: 키), `status`(Status 값이 그 기록에 허용된 값이 아님. Task 차단 기록은 `차단`, 다른 Task 이벤트는 `완료`, 활동은 `완료`·`차단`, 정리 기록은 없음·`완료`·`중단`·`실패`), `checked-at`(시각 형식이 다름), `unsafe-char`(탭 밖의 제어 문자, 줄 끝이 아닌 CR, U+2028·U+2029, 방향 제어 문자), `number-collision`(쓰기 직전에 다른 쓰기가 그 번호 이상의 기록을 더함, 값: 번호), `changed-during-write`(쓰기 직전에 오늘 파일이 바뀌었거나 `history`가 다른 폴더로 바뀜).
   - exit 2(`{"status":"error","error":{code}}`): `usage`(인자가 둘이 아님), `not-memory-dir`(첫 인자가 이름이 `.memory`인 폴더가 아님), `link-in-path`(`.memory`·`history`·history 안의 `*.md`가 링크·junction이거나, `.memory`·`history`의 실제 경로가 부모의 실제 경로 + 이름과 다름. lstat가 폴더로 돌려주는 Windows 볼륨 GUID junction·마운트 지점도 여기서 걸린다), `not-regular-file`(본문이나 history의 `.md`가 일반 파일이 아니거나 `history`가 폴더가 아님), `too-large`(본문 1 MiB, history 파일 32 MiB 초과, 또는 덧붙인 결과가 32 MiB 초과), `invalid-utf8`(본문이나 history의 `.md`가 UTF-8이 아님. 다른 인코딩으로 쓰인 기록 줄을 세지 못해 번호가 겹치지 않도록 멈춘다), 파일 오류 코드(예: `ENOENT`. history 목록에 있는 `.md`를 찾을 수 없을 때도 쓴다), `write-failed`(오늘 파일이 읽기 전용이거나, 폴더·임시 파일 쓰기나 이름 바꾸기 실패. 만든 임시 파일은 지운다), `internal`(그 밖의 예상하지 못한 오류).
   - 같은 `.memory`의 쓰기는 실행 담당 한 명이 한다([State Ownership](#state-ownership)). 도우미는 잠금을 두지 않는다. 이름을 바꾸기 직전에 history를 다시 읽어 그사이 다른 쓰기가 있었으면 멈추지만, 재확인과 이름 바꾸기 사이의 짧은 틈까지 막지는 못한다.
-  - exit 1의 형식 위반은 본문을 고쳐 다시 실행하고, `number-collision`·`changed-during-write`는 그대로 다시 실행한다. exit 2는 원인을 보고하고 직접 써서 우회하지 않는다.
+  - exit 1의 형식 위반은 본문을 고쳐 다시 실행한다. `number-collision`·`changed-during-write`는 [동시 쓰기 감지](#같은-memory에-대한-동시-쓰기-감지)에 따라 쓰기를 멈추고 알린다. exit 2는 원인을 보고하고 직접 써서 우회하지 않는다.
   - 직접 덧붙이는 것은 도우미를 실행할 수 없을 때(node 명령이 없거나 실행이 거절됨)뿐이다. 이때도 같은 형식과 도우미의 조건(링크가 아닌 `history`와 오늘 파일, UTF-8, 기존 bytes를 바꾸지 않고 끝에만 덧붙임, 쓰기 직전에 다시 확인한 전체 최대 번호 + 1)을 지키고, 그 이유를 보고에 적는다.
 - 기존 기록은 고치거나 지우지 않는다. 이 규칙 전의 과거 기록을 새 형식으로 고치거나 빠진 기록을 채우지 않는다. 규칙 적용 뒤 done이 된 Task의 빠진 `task-done` 기록은 [done 뒤 완료 처리 중단](resume.md#done-뒤-완료-처리-중단)으로 남긴다. 옛 제목(`{stage}-…`, `activity-{…}`, `activity-memory-tidy`)의 기록도 그대로 읽는다.
 - 기록은 한국어를 기본으로 하되 프로젝트 관례와 사용자 지시를 따르고, [Reporting](#reporting)의 의미 보존 기준을 따른다. Result에는 결과와 실패/미실행 구분, 남은 조건을 적고 상세 근거는 Evidence에 연결한다(원본 로그는 [Working Files](#working-files)). 활동 완료를 Task done이나 검사 성공으로 바꾸지 않는다.

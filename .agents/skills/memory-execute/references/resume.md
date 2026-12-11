@@ -6,6 +6,8 @@
 
 확인한 현재 worktree에서 [추적 메모리 보호](conventions.md#tracked-memory-guard)의 시작 점검을 적용한다. 같은 실행 진입에서 이미 점검했다면 그 결과를 사용한다. 파괴적 쓰기 직전에는 다시 확인한다.
 
+재개를 시작할 때 current 원본 SHA256을 보관하고 [동시 쓰기 감지](conventions.md#같은-memory에-대한-동시-쓰기-감지)의 세 신호를 확인한다. 알려진 중단의 복구와 원인을 확인할 수 없는 위치 불일치를 구분한다. 불일치가 보이면 쓰기를 멈추고 근거와 필요한 확인을 알린다. 확인 없이 복원을 시작하지 않는다.
+
 재개 근거는 다음 순서로 읽는다. Plan별 state는 두지 않는다([State Ownership](conventions.md#state-ownership)).
 
 1. current의 Active Task·Active Stage. current가 손상됐으면 phase.md의 in_progress Task와 그 task.md로 위치를 복원한다([Switch](#switch)).
@@ -72,9 +74,14 @@ review 중단 재개는 실제 반환·미완료 여부와 대상 snapshot을 �
 - 전환 전에 단순 초기 placeholder와 실제 진행 링크 손상을 구분한다. 실재 진행 근거가 있으면 기존 Task·보고·phase.md·`work/commit-intent.json`과 필요한 실제 Git 결과를 대조해 이전 위치/재개 단계/미해결 intent를 먼저 복원한다. 근거가 불충분하거나 충돌하면 손상·필요한 다음 확인을 기록하고 새 active로 덮지 않는다. 이는 기존 위치 복구이며 새 Task 생성/완료 추정이 아니다.
 - 새 요청 등록은 현재 진행 중 Task를 유지한다. 활성 작업이 없으면 첫 실행 가능한 새 Task를 활성화할 수 있다.
 - 사용자 우선 처리 지시가 있으면 old Task의 Resume Stage·Blocker·Next Step을 task.md에 먼저 저장하고 new current를 기록한다. 보류한 위치는 current Status에 그 Task 링크 한 줄로만 남기고, 전환 메모를 current에 쌓지 않는다([Current Compaction](#current-compaction)).
+- 전환으로 쓸 current에서 [done Task 보류 줄](#done-task-보류-줄)만 제거한다. 완료 처리 자체가 전환을 수행하면 [Completion](#completion)의 근거를 사용한다. 전환만 수행하면 current 교체 전에 전환 대상 Task의 Progress `보류 줄 제거` 한 줄에 제거 예정 Task 링크·시각, 기존 current와 교체할 바이트의 SHA256을 남긴다. 교체 결과를 확인한 뒤 제거 확인으로 바꾸고 해당 Task의 실제 완료 기록에 잇는다. 중단 뒤에는 남긴 두 지문과 실제 current를 대조한다. 기존 지문이면 대상의 `done`과 보존할 줄을 다시 확인해 교체를 이어가고, 교체 지문이면 제거 확인만 마친다. 둘 다 다르면 쓰기를 멈추고 불일치를 보고한다.
 - 상세 상태는 old Task에 유지한다. current를 전환했다고 해당 작업을 done 또는 blocker 해결로 바꾸지 않는다.
 - 이 저장은 기존 Task·보고의 갱신이며 매 전환의 전체 사본 생성 의무가 아니다. 별도 archive 경로는 추가하지 않고 기존 사본은 그대로 둔다. 같은 Plan의 새 Task로 전진할 때도 이전 성공 근거 보존과 미해결 intent 차단을 먼저 확인한다.
 - 등록·전환 실패 중간에 current를 먼저 새 링크로 변경하지 않는다. 같은 Plan에서 여러 Task가 있어도 Task ID와 현재 단계가 모호하지 않아야 한다.
+
+### done Task 보류 줄
+
+current Status의 보류 줄이 가리키는 실제 task.md의 `Status: done`을 확인한다. 같은 Plan·다른 Plan 모두 그 보류 줄만 제거한다. 미완료·미확인 Task와 미해결 commit intent 줄은 보존한다. 줄의 세부 내용은 대상 Task와 이력에 이미 있으므로 옮기지 않는다. 현재 바이트가 변했는지 쓰기 직전 [동시 쓰기 감지](conventions.md#같은-memory에-대한-동시-쓰기-감지)로 확인한다.
 
 ## Recovery
 
@@ -113,7 +120,7 @@ Task Status가 done인데 그 뒤의 완료 처리가 끝나지 않았으면 적
 
 1. done 근거를 확인한다. 커밋한 Task는 [커밋 확인 뒤 완료 처리 중단](#커밋-확인-뒤-완료-처리-중단) 1번처럼 SHA와 trailer를, 커밋 없이 완료한 Task는 Completion Check와 Workflow commit 행의 사유를 본다. 근거가 맞지 않으면 Status·집계·기록을 바꾸지 않고 차이를 보고한다. 구현·검증·커밋은 다시 하지 않는다.
 2. `task-done`을 쓰기 전에 [Task 기록 검사](commit-check.md#task-기록-검사)를 completion 모드로 다시 실행한다. current가 그 Task를 가리키면 그 결과는 [Commit Intent](commit-check.md#commit-intent) 4단계·[No Commit](commit-check.md#no-commit)의 재실행 규칙으로 처리한다. current가 이미 다른 Task로 옮겨 갔으면 exit 0이 아닌 결과를 고치지 않고 보고한 뒤 멈춘다.
-3. 같은 Task의 `task-done` 기록이 없으면 [도우미](conventions.md#history)로 남긴다. Result에 확인한 커밋 SHA나 커밋 없는 완료의 사유를 적고, 늦게 남기는 기록이면 done 근거의 시각도 적는다. 이미 있으면 다시 쓰지 않는다.
+3. 같은 Task의 `task-done` 기록이 없으면 [보류 줄과 완료 기록](#보류-줄과-완료-기록) 절차로 제거 근거를 먼저 준비한 뒤 [도우미](conventions.md#history)로 남긴다. Result에 확인한 커밋 SHA나 커밋 없는 완료의 사유를 적고, 늦게 남기는 기록이면 done 근거의 시각도 적는다. 이미 있으면 다시 쓰지 않는다.
 4. current가 그 Task를 가리키면 Phase 종료 정리와 Phase 집계, Plan, current 중 그 done을 반영하지 않은 것만 [Completion](#completion) 순서로 이어서 갱신한다. Phase 공유 폴더가 옮겨진 뒤 중단됐으면 Phase 기록에 적은 원래 경로와 새 경로만 사용한다. 이미 정리 결과를 기록했으면 반복하지 않는다. current가 이미 다른 Task로 옮겨 갔으면 current와 그 Last Completed Task를 바꾸지 않는다. Phase·Plan이 그 done을 반영하지 않았으면 고치지 않고 보고한다.
 5. 도우미가 exit 2이거나, exit 1을 [History](conventions.md#history)대로 처리해도 기록하지 못하면 원인을 보고하고 Phase·Plan·current를 진행하지 않는다. current가 그 Task를 가리키면 그대로 두어 다음 실행이 이 절부터 다시 한다.
 
@@ -132,7 +139,8 @@ Task Status가 done인데 그 뒤의 완료 처리가 끝나지 않았으면 적
 - AC가 `fail`로 남아 마무리 승인을 받은 Task는 [Failed Criteria Closure](conventions.md#failed-criteria-closure)에 따라 승인된 Revision으로 AC를 고치고 원래 AC·실패 근거를 Change Log·test 기록에 남긴 뒤, 다시 판정해 ready가 됐을 때만 finalize한다. 후속 Task로 옮긴 AC가 있으면 그 task.md가 실제로 있는지 먼저 확인한다. 승인·Revision이 없거나 후속 Task가 없으면 blocked로 두고 done·전진하지 않는다.
 - 성공 commit 또는 커밋 없는 완료를 확인한 뒤 Task done을 기록하기 전에 [작업 파일 정리](commit-check.md#working-file-cleanup)를 한다. 정리 실패와 남긴 항목은 기록하고 done을 막지 않는다.
 - 완료할 Task에서 새로 확인한 계약·검증 전제·설계 결정이 같은 Phase의 `pending` Task에 영향을 주는지 확인한다. 영향이 있으면 커밋 보고 또는 커밋 없는 Task의 Completion Check에 해당 Task 링크, 영향과 권고를 적는다. pending Task의 계약·상태·순서를 완료 처리에서 자동으로 고치지 않는다. 실제 계약 반영은 해당 Task에 대한 승인과 [Revision 절차](conventions.md#task-fields)를 따른다.
-- Task done을 기록한 뒤, Phase·Plan·current보다 먼저 history에 [완료 기록](conventions.md#history)(`task-done`)을 남긴다. 커밋한 Task는 확인한 커밋 SHA를, 커밋 없는 완료는 그 사유를 적는다. 같은 Task의 `task-done` 기록이 이미 있으면 다시 쓰지 않는다. 기록을 남기지 못했으면 원인을 보고하고 Phase·Plan·current를 진행하지 않는다. current는 그 Task에 두고, 다음 실행이 [done 뒤 완료 처리 중단](#done-뒤-완료-처리-중단)으로 남긴다.
+- 사용자가 미룬 행동은 이 Plan의 [Deferred Actions](templates.md#deferred-actions)에 남긴다. 범위 밖 발견마다 완료 요약에 실제 등록한 Task 또는 [Unregistered Findings](templates.md#unregistered-findings) 항목을 연결한다. 사용자 요청이 있을 때만 `prj-memory-intake`로 등록한다. 등록 요청이 없거나 등록을 아직 마치지 않았으면 발견을 Plan 항목에 남긴다. 이미 수행한 Task 밖 변경의 이력은 [History](conventions.md#history)를 따른다.
+- Task done을 기록한 뒤 [보류 줄과 완료 기록](#보류-줄과-완료-기록)의 근거를 준비한다. Phase·Plan·current보다 먼저 history에 [완료 기록](conventions.md#history)(`task-done`)을 남긴다. 커밋한 Task는 확인한 커밋 SHA를, 커밋 없는 완료는 그 사유를 적는다. 같은 Task의 `task-done` 기록이 이미 있으면 다시 쓰지 않는다. 기록을 남기지 못했으면 원인을 보고하고 Phase·Plan·current를 진행하지 않는다. current는 그 Task에 두고, 다음 실행이 [done 뒤 완료 처리 중단](#done-뒤-완료-처리-중단)으로 남긴다.
 - Phase의 모든 Task가 done이고 마지막 Task의 완료 이력을 확인했으면, Phase·Plan·current 갱신 전에 `phase.md`의 `Shared Environments`에 기록한 Phase 소유 폴더를 [작업 파일 정리](commit-check.md#working-file-cleanup)의 `scope: phase`, `task: null`로 처리한다. Phase 기록에 이동 계획을 먼저 적고 정리 결과·실패·남은 경로를 같은 절에 남긴다. 확인할 기록이 없으면 범위를 추정하지 않는다. 공유 환경 정리 실패는 Phase 완료를 막지 않는다.
 - done Task를 근거로 Phase Tasks 표·done count를 갱신하고 Plan 요약을 갱신한 뒤 current를 다음 Task로 전진한다. 이전 Last Completed Task는 그 Task의 commit 보고·history에 남아 있으므로 current에 "이전 완료"로 쌓지 않는다. current를 쓸 때 [Current Compaction](#current-compaction) 조건을 확인한다.
 - 다음 Task는 같은 Plan의 순서와 실제 Dependencies를 확인한다. 완료되지 않은 선행 Task를 건너뛰어 검증 실패를 숨기지 않는다.
@@ -141,6 +149,12 @@ Task Status가 done인데 그 뒤의 완료 처리가 끝나지 않았으면 적
 - Task·의도 파일·current 기록은 같은 디렉터리의 임시 파일에 완성 내용을 쓴 뒤 교체한다. 원본부터 삭제하지 않는다. 여러 문서의 교체를 단일 트랜잭션이라고 주장하지 않으며 중간 중단은 위 근거로 복구한다.
 
 
+### 보류 줄과 완료 기록
+
+1. 완료할 Task에 실제 `done`이 기록된 뒤, 최초 `task-done` 작성 전에 [보류 줄 제거 대상](#done-task-보류-줄)을 확인한다. 완료 대상 자체도 포함한다. current가 이미 다른 Task로 전환된 복구라면 그 current에서는 제거를 계획하지 않는다.
+2. 완료 이력에는 앞선 전환에서 제거를 확인한 Task와 이어서 current 갱신에서 제거할 Task의 링크를 `보류 줄 제거` 한 줄에 구분해 적는다. 대상이 없으면 줄을 생략한다. 이미 작성한 완료 이력은 다시 쓰지 않는다.
+3. current를 교체하기 직전에 [동시 쓰기 감지](conventions.md#같은-memory에-대한-동시-쓰기-감지)를 다시 적용하고 이력 링크·현재 보류 줄·대상 Task의 `done`을 대조한다. 제거 예정이면서 여전히 조건을 만족하는 줄만 제거한다. 복구 때 이미 없어진 줄은 다시 처리하지 않는다. 조건이 달라졌거나 미해결 intent라면 보존하고 차이를 보고한다.
+
 ## Current Compaction
 
 current를 쓰는 실행은 상태를 쓸 때 이 절차를 확인하고, 해당하면 압축한다. 실제 압축 쓰기나 중단된 교체를 재개하기 직전에 [추적 메모리 보호](conventions.md#tracked-memory-guard)로 현재 worktree의 `current.md`와 교체 대상 경로의 추적 상태를 다시 확인한다. 미선언 보호 경로의 방향과 작업 확인이 필요하면 압축을 보류한다. 해당하지 않는 경우 기존 기본 압축 절차를 적용한다. memory-execute·memory-intake·memory-plan처럼 current를 쓰는 모든 스킬이 대상이며 읽기 전용 스킬은 압축하지 않는다.
@@ -148,7 +162,7 @@ current를 쓰는 실행은 상태를 쓸 때 이 절차를 확인하고, 해당
 - 먼저 확인: history에서 가장 나중의 current 압축 기록에 교체 확인 기록이나 확인 불가 기록이 없으면 아래 중단 뒤 재개부터 한다. 크기 조건보다 먼저 본다. 원문 보존·압축·확인·확인 불가 기록의 제목은 `activity-compaction-current`이고([History](conventions.md#history)), 압축·확인·확인 불가 기록은 Result를 "current 압축"으로 시작해 찾을 수 있게 한다.
 - 조건: current가 150줄을 넘거나, [Current 템플릿](templates.md#current) 밖의 절·항목이 있을 때.
 - 순서:
-  1. 분류: 템플릿 밖 내용을 항목별로 나눈다. 활성 위치, 보류 위치(다른 Plan의 재개 위치), 미해결 commit intent, 완료 기록, 그 밖의 메모다.
+  1. 분류: 템플릿 밖 내용을 항목별로 나눈다. 활성 위치, 보류 위치(같은 Plan 또는 다른 Plan의 재개 위치), 미해결 commit intent, 완료 기록, 그 밖의 메모다.
   2. 남길 형태: 활성 위치는 템플릿 절에 둔다. 보류 위치와 미해결 intent는 Status에 그 Task 링크로 한 줄씩 줄인다. 옛 current의 Checkpoint 줄은 지운다. 그 줄이 보류 위치나 미해결 intent를 가리켰으면 그 Task 링크 한 줄로 바꾼다. 가리키던 옛 state 파일은 남아 있으므로 원문 보존 대상이 아니다. Task·Git 근거로 완료가 확인되지 않은 위치는 완료 기록으로 옮기지 않고 보류 위치로 남기며, 확인할 일을 Next Step에 적는다.
   3. 원문 보존: current에서 지우거나 줄이는 모든 내용이 대상이다. 옮기는 항목뿐 아니라, 링크로 줄이는 보류 위치·intent의 세부 내용(보류 사유, 재개 조건, intent 세부)도 포함한다.
      - history·Task 보고에 같은 사실이 있는지 확인한다. 없거나 같은지 애매하면 오늘 history에 원문 그대로 먼저 추가한다. 원문 보존이며 결과 요약의 중복 기록이 아니다.

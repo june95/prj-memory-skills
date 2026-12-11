@@ -291,6 +291,18 @@ AC가 `fail`로 남은 Task를 [Failed Criteria Closure](conventions.md#failed-c
 {대기 등록 또는 활성화한 첫 Task와 현재 다음 행동}
 ```
 
+### Plan Optional Sections
+
+항목이 생겼을 때 해당 Plan에만 아래 절을 만든다. 항목마다 제목을 붙여 개별 링크로 인용할 수 있게 한다.
+
+#### Deferred Actions
+
+- 행동, 미룬 출처(사용자 메시지 또는 Task 링크), 다시 할 조건, 상태를 적는다. 상태는 `open`, `done <근거 링크>`, `dropped <사용자 출처>` 중 하나다. 사용자가 미룬 행동을 current 항목으로 남기지 않는다.
+
+#### Unregistered Findings
+
+- 발견, 출처 Task 링크, 영향, 권고, 상태를 적는다. 상태는 `open`, `registered <Task 링크>`, `dropped <사용자 출처>` 중 하나다. 사용자 요청으로 등록을 마치면 실제 Task 링크를 상태에 남긴다.
+
 Plan `Next Step`, Phase `Progress`, Task `Progress`와 current의 진행 필드는 현재 상태·차단 사항·다음 행동만 담는다. Task 사건 이력은 [History](conventions.md#history)에, 단계별 실제 결과는 해당 단계 보고에 둔다. 승인된 계약 변경의 근거는 Task `Change Log`에 남긴다.
 
 ## Phase
@@ -380,7 +392,7 @@ Phase에 승인받은 공유 실행 환경이 있을 때만 `phase.md`에 `## Sh
 
 current에는 위 절만 두고 150줄 이하로 유지한다.
 - Status에는 위 필드와, 활성 작업에 바로 필요한 한 줄 항목(Plan 상태·집계, 적용 중인 사용자 지시·정책)만 둔다.
-- 보류 위치(다른 Plan의 재개 위치)나 미해결 commit intent가 있으면 Status에 그 Task 링크를 한 줄씩 둔다. 새 절을 만들지 않는다.
+- 같은 Plan이나 다른 Plan의 보류 위치와 미해결 commit intent는 Status에 해당 Task 링크를 한 줄씩 둔다. 새 절을 만들지 않는다. [전환·완료](resume.md#switch)에서 링크 대상이 `done`임을 확인한 보류 줄만 제거한다. 미완료·미확인 Task의 줄과 미해결 intent 줄은 유지한다. 제거 근거는 [완료 기록](resume.md#completion)에 연결한다.
 - 지난 위치·완료 기록·전환 메모는 current에 쌓지 않고 history·Task 보고에 남긴다.
 - 150줄을 넘거나 템플릿 밖 절·항목이 있으면 다음 상태 쓰기 때 [current 압축](resume.md#current-compaction)을 한다.
 
