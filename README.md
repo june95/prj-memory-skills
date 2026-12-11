@@ -44,6 +44,8 @@ Codex에서는 `$prj-memory-explain`, Claude Code에서는 `/prj-memory-explain`
 
 등록된 Task를 실행할 때는 `prj-memory-execute`의 구현 단계가 변경 범위에 맞는 지침을 고릅니다. 화면과 API가 함께 바뀌면 두 지침을 적용하고 결과를 하나의 `implementation.md`에 남깁니다. `prj-memory-execute`를 단독 설치해도 두 지침을 번들 문서로 읽을 수 있습니다.
 
+구현 위임을 선택하면 실행 담당이 위임 범위와 보호할 기록·Git 상태를 먼저 확인합니다. 작업자가 제품·테스트 범위에서 반환한 결과는 실제 변경과 보호 상태를 대조한 뒤 받아들입니다. [구현 위임](.agents/skills/memory-execute/references/implementation.md#implementation-delegation)
+
 각 지침을 작성할 때 참고한 원문과 UI 검증 중 사용하는 선택 도구는 [참고 출처](#참고-출처)에서 확인할 수 있습니다.
 
 ## 독립 테스터 사용
@@ -51,6 +53,8 @@ Codex에서는 `$prj-memory-explain`, Claude Code에서는 `/prj-memory-explain`
 `$prj-tester 현재 변경의 API 오류 응답을 검증해 줘`처럼 요청합니다. 기본 대상은 staged·unstaged 변경과 관련 신규 파일이며 PR·커밋을 지정할 수도 있습니다. 중요한 검증 공백이 있으면 회귀 테스트를 추가하고, 실행 결과와 미검증 범위를 채팅에 반환합니다. 단독 검증은 `.memory` 없이 사용할 수 있습니다.
 
 등록된 Task는 `$prj-memory-execute --stage test`처럼 요청합니다. `prj-memory-execute`만 설치해도 번들 테스터 지침으로 Task 범위와 완료 조건을 검증하고 결과를 `test.md`에 기록합니다. 새 테스트로 기존 리뷰 근거가 달라지면 재검토가 필요한 범위를 기록합니다.
+
+다운로드는 실제 사용자 동작으로 시작해 완료된 파일의 존재·크기·SHA256을 확인합니다. API나 DevTools로 응답을 직접 받은 경우는 우회 관측으로 기록합니다. 다운로드 동작의 판정 근거는 실제 사용자 동작으로 저장된 파일입니다. 화면 일부만 관측했다면 확인 범위와 남은 범위를 적고, 필수 범위 중 확인하지 못한 조건은 `미실행`으로 기록합니다. 관측한 실패는 `fail`로 남깁니다. Windows에서는 기록의 UTF-8 인코딩과 파일 경로 인자를 확인합니다. [검증 선택](.agents/skills/tester/SKILL.md#검증-선택) · [검증 공백과 결과](.agents/skills/tester/SKILL.md#검증-공백과-결과)
 
 ## 배포 환경 검증
 
@@ -154,6 +158,8 @@ current 보고 이어서 해줘
 
 관련 요청은 기존 Plan에 추가하고 독립 목표는 새 Plan을 만듭니다. 같은 미완료 요청은 재사용하며, 완료 뒤 재발·추가 수정은 과거 기록을 보존하고 새 Task로 추적합니다.
 
+계획에는 공유 계약·검증 조건과 필요한 승인 범위를 적고, 여러 Task에 같은 검증이 적용되면 Phase의 공통 검증을 참조합니다. 실행 중 확정된 공유 결정은 공용 결정 양식으로 남기고 영향받는 계약과 증거를 대조합니다. [계획 경계](.agents/skills/memory-execute/references/conventions.md#planning-boundaries) · [공통 검증](.agents/skills/memory-execute/references/templates.md#common-validation) · [결정 양식](.agents/skills/memory-execute/references/templates.md#decision-entry)
+
 버그 등록 보고는 실제 확인 수준을 함께 설명합니다. 예를 들어 실행하지 않고 코드만 조사했다면 "code_only, 원인 후보는 코드 근거 있음(supported), 실행 재현 미확인; 첫 단위에서 안전한 기존 검증 방법으로 확인"처럼 적습니다. 이 문구는 보고 형식 예시이며 실제 결과에 맞게 바꿉니다. 사용자 제공 로그와 에이전트의 직접 실행도 구분합니다.
 
 설명은 대상과 원하는 깊이를 자연어로 지정합니다. 기본은 간결한 채팅이며, 명시한 비활성·완료 Task도 현재 작업을 전환하지 않고 설명합니다.
@@ -185,6 +191,8 @@ prj-memory-explain 이 Plan의 의존 관계를 prj-visualize로 HTML 도식으�
 
 Git 변경 여부는 해당 Task의 후보로 판단합니다. 다른 사용자 변경이나 staged 파일이 남아 있어도 그것을 포함해 커밋하거나 임의로 없애지 않습니다. 기본 로컬 `.memory` 보고만 작성했다면 커밋 대상이 생기는 것은 아닙니다. 별도 commit-check 단계가 해당 없음이어도 전체 완료 전 공통 품질·정책 판정은 남깁니다.
 
+완료를 판정하기 전에 Validation 표의 각 항목에 결과·근거·예외를 연결합니다. 검사기는 누락·중복, 잘못된 라벨·제목·표 헤더, 결과 목록 밖의 결과 줄과 목록 안 코드 펜스를 찾아 알려 줍니다. Task 기록 검사는 등록 때와 완료 판정 전후에 형식과 상태를 확인합니다. [Validation 대조](.agents/skills/memory-execute/references/commit-check.md#validation-대조) · [Task 기록 검사](.agents/skills/memory-execute/references/commit-check.md#task-기록-검사)
+
 ~~~text
 /prj-memory-execute --stage review
 /prj-memory-execute --stage test
@@ -198,7 +206,9 @@ T01부터 T03까지 순서대로 진행해줘
 
 **검사 결과와 조사 완료는 구분합니다.** 사전 목표가 "기존 테스트 결과를 조사하고 실패를 분류"하는 것이라면 실제 실패·근거·한계·후속 권고를 갖춰 조사 Task를 완료할 수 있습니다. 보고의 `Observed Result`에는 실패 exit와 관측 결과를 그대로 남기고, `Objective Assessment`에는 조사 완료 조건의 충족 여부를 적습니다. 상단 결과와 설명에도 "조사 완료, 대상 테스트 실패"를 함께 표시합니다.
 
-목표가 "테스트를 모두 통과시키기"라면 실패한 채 완료할 수 없습니다. 필수 조사 로그가 없거나 원인 확정이 목표인데 후보만 확보한 경우도 마찬가지입니다. 실패 후 목표를 바꾸거나 실패 기록을 숨겨 완료 처리하지 않습니다. 테스트 코드를 새로 작성했다면 공유 변경이 있으므로 일반 커밋 정책을 적용합니다. [네 가지 미니 청사진과 완료 사례](.agents/skills/memory-execute/references/scenarios.md#investigation-task-blueprints)에서 분석 전용·기존 테스트 조사·테스트 코드 작성·명시 no-commit을 비교할 수 있습니다.
+목표가 "테스트를 모두 통과시키기"라면 실패한 채 완료할 수 없습니다. 필수 조사 로그가 없거나 원인 확정이 목표인데 후보만 확보한 경우도 마찬가지입니다. 실패 기록을 보존하고, 완료 조건을 조정할 때는 승인된 Revision을 사용합니다. 테스트 코드를 새로 작성했다면 공유 변경이 있으므로 일반 커밋 정책을 적용합니다. [네 가지 미니 청사진과 완료 사례](.agents/skills/memory-execute/references/scenarios.md#investigation-task-blueprints)에서 분석 전용·기존 테스트 조사·테스트 코드 작성·명시 no-commit을 비교할 수 있습니다.
+
+실패한 완료 조건을 제외하거나 후속 작업으로 옮겨 마무리하려면 사용자 승인을 받아 Revision을 갱신하고, 원래 조건과 실제 실패를 보존한 뒤 바뀐 조건으로 다시 판정합니다. 기준선 대비 새 실패만 판단하는 경우에는 그 기준을 해당 조건에 미리 선언하고, 동일 환경·명령·범위의 기준선과 현재 결과를 대조합니다. [실패한 완료 조건 처리](.agents/skills/memory-execute/references/conventions.md#failed-criteria-closure) · [기준선 비교](.agents/skills/memory-execute/references/testing.md#baseline-comparison)
 
 단계 단독 요청은 해당 범위만 수행합니다. 부족한 선행 증거를 만들기 위해 전체 workflow를 자동 실행하지 않습니다. 리뷰만은 제품 코드를 수정하지 않고, 테스트만은 필요한 테스트를 작성·실행할 수 있지만 제품 결함은 보고합니다. 커밋 점검만은 staging·커밋·완료·포인터 전진을 하지 않습니다.
 
@@ -206,13 +216,23 @@ T01부터 T03까지 순서대로 진행해줘
 
 적용 review와 재리뷰는 기본적으로 별도 에이전트에게 읽기 전용으로 위임합니다. 사용자 자체 리뷰 지시가 우선이며, 도구 부재·실패·미완료이면 사유를 알리고 자체 리뷰로 계속합니다. 보고에는 독립/자체 리뷰, 실제 시도·부분 결과·snapshot과 제한 수준을 구분합니다. Needs Changes나 확보한 finding은 대체 사유로 지우지 않습니다. 자세한 절차는 [Review Delegation](.agents/skills/memory-execute/references/review.md#review-delegation)을 따르며, skipped review를 새로 강제하거나 단독 review에서 자동 수정·완료하지 않습니다.
 
+첫 리뷰 전에 적용 판정과 요청 시각·보류 범위를 정해진 형식으로 기록합니다. 최초 대상으로 확정한 파일·계약과 이후 각 차수의 대상·판정은 보존합니다. 커밋 전에는 staged 내용과 마지막으로 검토한 파일 지문을 대조합니다. [최초 판정과 요청](.agents/skills/memory-execute/references/review.md#selection-and-authority) · [차수 기록](.agents/skills/memory-execute/references/review.md#review-round-history) · [staged 내용 대조](.agents/skills/memory-execute/references/commit-check.md#리뷰-snapshot-대조)
+
+재리뷰에서 수렴하지 않는 신호가 나오거나 4차 뒤에 추가 리뷰가 필요하면 다음 요청을 멈춥니다. 응답할 사용자가 있으면 계속할지 묻습니다. 지적에는 기원·적용 계약·차단 여부를 기록하고, 즉시 수정은 현재 변경이나 직전 수정의 승인 범위 안에서 처리합니다. [재리뷰 중단](.agents/skills/memory-execute/references/review.md#re-review) · [지적과 조치 범위](.agents/skills/memory-execute/references/review.md#triage)
+
 같은 `.memory`를 변경하는 실행 담당은 한 번에 한 명입니다. 리뷰어는 결과만 반환하고 실행 담당만 보고·상태·제품·Git을 변경합니다. Codex/Claude Code 등 도구를 교체할 때 이전 실행을 끝내거나 멈추고 기록으로 순차 재개합니다. 단일 current를 유지하는 지침이며 자동 잠금이나 쓰기 권한의 기술적 차단을 제공하지 않습니다([State Ownership](.agents/skills/memory-execute/references/conventions.md#state-ownership)).
+
+재개할 때와 포인터·이력을 쓰기 전에 기록 번호 중복, 마지막으로 읽은 포인터의 변경, 활성 Task 상태·단계 불일치를 확인합니다. 동시 작성 신호가 있으면 상태 기록 쓰기를 멈추고 근거를 알립니다. [동시 쓰기 감지](.agents/skills/memory-execute/references/conventions.md#같은-memory에-대한-동시-쓰기-감지)
 
 새 요청 등록만으로 기존 활성 위치를 바꾸지 않습니다. 우선 처리 지시가 있으면 이전 재개 위치를 먼저 보존한 뒤 전환합니다. 커밋 실패나 검증 차단은 현재 Task에 남기며, 성공 커밋 뒤 기록이 끊기면 실제 커밋 내용을 확인해 상태를 복구합니다.
 
 검증 전에는 실제 작업 경로와 결과에 영향을 주는 도구·runtime 버전, lockfile·테스트 설정을 확인하고 [Environment Evidence](.agents/skills/memory-execute/references/conventions.md#environment-evidence)에 기록합니다. 관련 항목만 남기며 설정 파일 hash는 기존 Source Snapshot을 참조하고, 비밀 값이나 환경변수 전체 원문은 수집하지 않습니다. 근거 수집을 위해 도구 설치·업그레이드·설정을 자동 변경하지 않습니다.
 
+필수 검증의 도구나 환경을 쓸 수 없으면 영향받는 조건과 재개에 필요한 준비를 기록합니다. 신규 도구 설치는 승인 범위를 먼저 확인하고, 대체 환경을 승인받은 경우 변경된 검증 조건을 Revision에 반영합니다. [환경 확인과 실패 처리](.agents/skills/memory-execute/references/testing.md#failures)
+
 이전 결과를 재사용할 때는 코드와 관련 환경을 비교합니다. 예를 들어 runner 설정 변경이 테스트 결과에 영향을 주면 해당 검사만 다시 수행합니다. 무관한 설정이나 동일 내용의 HEAD·branch·PC 경로명 변화만으로 전체 검증을 반복하지 않습니다. 과거 환경 기록이 없으면 확인 가능한 근거와 한계를 남기고 필요한 새 검증 등을 판단하며, 기록 부재만으로 자동 통과하거나 일괄 차단하지 않습니다. 테스트만·커밋 점검만 요청했는데 선행 근거가 오래되었다면 사유와 다음 행동을 남기고 요청 범위를 유지합니다.
+
+운영 반영이 필요한 변경은 구현 뒤에 별도 반영 Task를 둡니다. 대상 환경·승인 범위·반영할 커밋이나 산출물·롤백 경계를 정하고, 실제 반영 식별자를 확인한 뒤 후속 테스트에서 smoke를 검증합니다. 승인된 Task 밖 변경과 배포는 이력에 별도 활동으로 기록합니다. [운영 반영 Task](.agents/skills/memory-execute/references/conventions.md#deployment-task) · [활동 이력](.agents/skills/memory-execute/references/conventions.md#history)
 
 ## 저장 구조
 
@@ -241,12 +261,15 @@ T01부터 T03까지 순서대로 진행해줘
 - task.md는 상세 계약·workflow·완료 조건의 정본입니다.
 - current는 활성 위치, task.md는 재개 지점과 Commit Status, Phase/Plan은 실제 Task 상태의 요약입니다. Plan별 state 파일은 만들지 않습니다.
 - current에는 템플릿 절만 두고 150줄 이하로 유지합니다. 지난 위치와 완료 기록은 history·Task 보고에 남기고, 보류 위치와 미해결 커밋 의도만 Status에 Task 링크로 둡니다. 넘치면 다음 상태 쓰기 때 옮길 원문을 history에 먼저 남기고 압축합니다([Current Compaction](.agents/skills/memory-execute/references/resume.md#current-compaction)).
+- 완료·전환 때 이미 끝난 Task의 보류 줄을 정리하고 근거를 완료 이력에 연결합니다. 사용자가 미룬 행동과 미등록 발견은 Plan의 선택 절에 남기며, 완료 요약에서 발견마다 Plan 항목이나 실제 등록된 Task를 연결합니다. [보류 줄과 완료 기록](.agents/skills/memory-execute/references/resume.md#보류-줄과-완료-기록) · [Plan 선택 절](.agents/skills/memory-execute/references/templates.md#plan-optional-sections)
 - 결정 문서는 생성일·주제로 독립 ID를 갖습니다. Plan 생성 전 인터뷰나 기존 Plan의 후속 결정도 파일명을 유지하고 Plan/Task에서 실제 경로를 링크합니다. 여러 Plan이 같은 결정을 참조할 수 있으며, 기존 파일·링크를 옮기거나 합치지 않습니다.
 - current의 Last Completed Task는 마지막 완료의 Plan/Task·확인한 커밋 또는 no-commit 사유·완료 근거입니다. 완료 이력이 없으면 없음으로 적습니다. current에는 Checkpoint 칸이 없습니다.
+- Task 등록·차단·완료 같은 사건은 history에, 단계별 검사·리뷰 결과는 해당 단계 보고와 Workflow 표에 남깁니다. 완료 이력은 Task를 완료로 기록한 뒤 Phase와 Plan의 집계나 포인터를 갱신하기 전에 추가합니다. [이력과 보고](.agents/skills/memory-execute/references/conventions.md#history)
 - 커밋 직전에 Task의 `work/commit-intent.json`(Base HEAD·후보·메시지)과 task.md Commit Status를 prepared로 먼저 기록합니다. 성공을 대조하면 commit 보고를 쓰고 완료 정리에서 의도 파일을 지웁니다. 실패·중단 때는 남겨 복구에 쓰며, 미해결 prepared/failed 의도는 덮어쓰지 않습니다. 이전 위치는 기존 Task·보고로 보존하고 매 전환 archive 사본을 만들지 않습니다.
 - 이전 규칙의 `.memory/state/`가 남아 있으면 고치지 않습니다. 실행은 진행 중인 옛 Plan을 재개할 때 읽고, explain은 옛 기록으로 읽습니다. 다 쓴 state는 tidy가 판정해 승인 정리합니다.
 - 임시 스크립트·명령 원본 출력·리뷰 위임 원문·중간 상태·사본·빌드 산출물 같은 작업 파일은 `.memory`에 두지 않고 OS 임시 폴더의 Task 소유 폴더에 둡니다. `.memory`에는 기록과 보고서가 인용한 요약 증거만 남깁니다. 증거는 Task의 `evidence/`(UI 캡처는 `captures/`)에 처음부터 쓰고 합계 100개·20MB 안에 둡니다. 세션을 넘어 이어야 하는 작은 재개 상태만 Task의 `work/`에 둡니다. 상세는 [Working Files](.agents/skills/memory-execute/references/conventions.md#working-files)를 따릅니다.
 - Task를 완료할 때 기록 md(`task.md`, 표준 단계 보고, Workflow 표에 링크된 커스텀 단계 보고)와 인용된 `evidence/`·`captures/` 파일만 남기고, 나머지는 묻지 않고 지웁니다. `work/`와 그 Task의 OS 임시 소유 폴더도 지웁니다. 링크는 따라가지 않고, 지운 것·남긴 것·끊긴 링크는 commit 보고(커밋 없는 완료면 Task의 Completion Check)에 남깁니다. 상세는 [Working File Cleanup](.agents/skills/memory-execute/references/commit-check.md#working-file-cleanup)을 따릅니다.
+- Task 소유 임시 폴더는 정리 도구로 소유를 확인해 처리합니다. 여러 Task가 쓰는 무거운 환경은 승인된 Phase 공유 환경으로 기록하고 Phase가 끝날 때 정리합니다. [작업 파일](.agents/skills/memory-execute/references/conventions.md#working-files) · [Phase 공유 환경](.agents/skills/memory-execute/references/templates.md#shared-environments)
 - 이미 쌓인 `.memory`는 [prj-memory-tidy](.agents/skills/memory-tidy/SKILL.md)로 점검합니다. 점검은 파일을 쓰지 않고 번호 붙은 목록만 보고하며, 정리는 사용자가 번호·경로로 승인한 항목만 지웁니다. 끝난 Task는 완료 정리와 같은 기준으로 분류해, 보고서가 인용한 증거도 "인용됨(지우면 링크 끊김)" 묶음으로 보여 주고 승인하면 지웁니다. 기록 md는 지우지 않고 링크는 따라가지 않습니다. 비표준 폴더는 가장 위 폴더 단위로 한 번호이며, 정리 기록은 승인 항목당 한 줄입니다. 옛 Plan state는 파일마다 따로 분류해, done Plan이고 미해결 커밋 의도가 없는 것만 끊길 링크와 함께 승인 삭제 후보로 보여 줍니다.
 - memory-explain은 이 기록을 읽어 설명하며 설명 결과를 보고·history로 자동 저장하지 않습니다.
 - 코드·계약·관련 검증 환경 변경 뒤에는 영향을 받은 증거의 최신성을 확인합니다.
@@ -254,6 +277,8 @@ T01부터 T03까지 순서대로 진행해줘
 - 특정 정본·앱 경로를 강제하지 않습니다. [선택적 프로필](.agents/skills/memory-execute/references/project-profile.md)이 없으면 기존 구조를 확인합니다.
 
 .memory는 기본적으로 Git 공유·백업되지 않습니다. 다른 PC에서 이어가려면 필요한 폴더를 별도 백업·복사합니다. 문서를 Git으로 공유할 경우 명시한 예외 범위와 실제 ignore 정책을 일치시키고, 기존 진행 정보를 공개 기록으로 넣을지 검토합니다.
+
+각 Git worktree의 작업 기록은 그 worktree의 정본입니다. 다른 worktree의 기록은 절대 경로와 브랜치를 확인한 뒤 읽기 전용으로 참조합니다. Git이 추적하는 기록은 시작 시 확인하고, 삭제·이동·변환 직전에도 보호 범위를 대조합니다. 공유 예외로 선언되지 않은 경로에는 사용자 방향이 정해질 때까지 그런 쓰기를 보류합니다. [worktree 작업공간](.agents/skills/memory-execute/references/project-profile.md#skill-installation-and-workspace) · [추적 기록 보호](.agents/skills/memory-execute/references/conventions.md#tracked-memory-guard)
 
 ## 예시와 검증 범위
 
