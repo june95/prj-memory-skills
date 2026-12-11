@@ -53,6 +53,10 @@ git --no-optional-locks status --porcelain=v1 -z --untracked-files=all
 3. 실제 cwd가 설치 cache/package 내부이거나 대상 프로젝트가 혼동되면 쓰기 전에 한 질문으로 작업공간을 확정한다. 대상이 분명하면 같은 위치를 반복해서 묻지 않는다.
 4. 스킬 지침과 내부 참조는 설치된 package에서 읽고, 제품·공유 정본·검증 명령·Git 정책은 사용자 프로젝트에서 발견한다. 사용 프로젝트에 이 저장소의 개발용 scripts/tests나 README/AGENTS 구조를 요구하지 않는다.
 
+각 주·linked worktree의 `.memory`는 그 worktree에서 한 작업의 정본이다. Plan과 Task는 작성한 worktree에 속한다. 다른 worktree의 기록을 참조할 때는 `<worktree 절대 경로>/.memory/…`와 확인한 브랜치 이름을 적고, 기록은 읽기만 한다. 브랜치 미확인 또는 detached HEAD는 실제 상태로 표시한다. Windows 절대 경로도 같은 절대 경로 표기 원칙을 쓴다. 여러 worktree에 필요한 배포 조건이나 공통 안내는 프로젝트가 이미 쓰는 Git 공유 문서(README, `docs/`, 배포 문서 등)에 둔다. 팀 Git에서 추적하는 기록의 브랜치 간 통합은 팀의 Git 절차를 따른다.
+
+linked worktree의 제거를 다룰 때는 현재 대상 worktree 아래에 있는 `.memory`의 위치를 확인한다. worktree를 지우면 그 안의 기록도 사라지므로 먼저 사용자에게 기록 보존·이동 여부와 위치를 확인한다. worktree마다 기록을 합치거나 옮기는 것은 별도 사용자 요청의 범위다.
+
 공식 배포는 공통 원본에서 생성한 prj- 스킬을 skills CLI로 제공한다. `.agents/skills`는 개발 정본이고 source ID는 내부 주소다. 개발 source와 CodeBurn은 기본 설치 후보에서 제외하며 공개 항목은 `skills/`에 생성한다. internal opt-in은 비밀 보호 수단이 아니다. 기존 설치본은 자동 삭제·변환·덮어쓰지 않는다.
 
 배포 유지보수 명령은 `node scripts/build-skills.mjs`, `--publish`, `--check-published`다. 로컬 생성물은 ignored `dist/grill-us-skills`, Git 배포 snapshot은 `skills/`이며 생성물을 수동 편집하지 않는다. 사용자는 `npx skills@latest add june95/grill-us`로 public 이름을 선택하며 별도 Node 빌드를 하지 않는다. 실제 source·설치 위치를 확인하고 native 미검증 범위를 성공으로 확대하지 않는다.
@@ -91,6 +95,10 @@ git --no-optional-locks status --porcelain=v1 -z --untracked-files=all
 | Memory Share Exceptions | list[path] | `[]`, `.memory` 로컬 |
 
 프로필은 실행 코드나 승인 우회 장치가 아니다. command·cwd·path가 현재 프로젝트에 맞는지 읽어서 검토한 뒤 사용한다. 경로 존재를 확인하고 source root를 벗어나는 쓰기·삭제·이동을 임의로 수행하지 않는다.
+
+### Memory Share Exceptions
+
+`.memory/project.md`의 기존 `Memory Share Exceptions` 목록에 공유하기로 정한 저장소 기준 파일 경로나 폴더 경로를 적는다. 폴더 예외는 `.memory/decisions/`처럼 끝에 슬래시를 붙이고, 해당 경로 구성 요소 아래의 파일에만 적용한다. 예를 들어 이 선언은 `.memory/decisions/topic.md`를 포함하며 `.memory/decisions-archive/topic.md`는 별도 범위다. 선언한 파일·폴더 범위와 기존 Git ignore 설정을 맞춘다. ignore 상태는 [Authority](#authority)와 [추적 메모리 보호](conventions.md#tracked-memory-guard)를 따른다.
 
 ## Authority
 

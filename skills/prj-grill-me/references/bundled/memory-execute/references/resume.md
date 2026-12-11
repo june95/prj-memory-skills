@@ -4,6 +4,8 @@
 
 ## Resume Order
 
+확인한 현재 worktree에서 [추적 메모리 보호](conventions.md#tracked-memory-guard)의 시작 점검을 적용한다. 같은 실행 진입에서 이미 점검했다면 그 결과를 사용한다. 파괴적 쓰기 직전에는 다시 확인한다.
+
 재개 근거는 다음 순서로 읽는다. Plan별 state는 두지 않는다([State Ownership](conventions.md#state-ownership)).
 
 1. current의 Active Task·Active Stage. current가 손상됐으면 phase.md의 in_progress Task와 그 task.md로 위치를 복원한다([Switch](#switch)).
@@ -27,7 +29,7 @@ review에서 재개하면 [차수 기록](review.md#review-round-history)과 Cal
 
 ## Legacy Plan State
 
-이전 규칙의 `.memory/state/{plan-id}.md`가 남아 있는 진행 중 Plan을 재개할 때 적용한다. state 파일은 읽기만 하고 고치지 않는다.
+이전 규칙의 `.memory/state/{plan-id}.md`가 남아 있는 진행 중 Plan을 재개할 때 적용한다. state 파일은 읽기만 하고 고치지 않는다. 이관을 적용하기 직전에 [추적 메모리 보호](conventions.md#tracked-memory-guard)를 적용해 옛 state와 이관으로 바뀔 실제 기록 경로를 대조한다. 미선언 추적 경로의 방향과 해당 작업의 확인 전에는 그 이관 쓰기를 보류한다.
 
 옛 state는 고치지 않으므로 그 안의 prepared·failed도 계속 남는다. 그래서 옮기기 전에 이미 옮겼거나 해결된 것인지 먼저 본다.
 
@@ -141,7 +143,7 @@ Task Status가 done인데 그 뒤의 완료 처리가 끝나지 않았으면 적
 
 ## Current Compaction
 
-current를 쓰는 실행은 상태를 쓸 때 이 절차를 확인하고, 해당하면 묻지 않고 압축한다. memory-execute·memory-intake·memory-plan처럼 current를 쓰는 모든 스킬이 대상이다. 읽기 전용 스킬은 current를 쓰지 않으므로 압축하지 않는다.
+current를 쓰는 실행은 상태를 쓸 때 이 절차를 확인하고, 해당하면 압축한다. 실제 압축 쓰기나 중단된 교체를 재개하기 직전에 [추적 메모리 보호](conventions.md#tracked-memory-guard)로 현재 worktree의 `current.md`와 교체 대상 경로의 추적 상태를 다시 확인한다. 미선언 보호 경로의 방향과 작업 확인이 필요하면 압축을 보류한다. 해당하지 않는 경우 기존 기본 압축 절차를 적용한다. memory-execute·memory-intake·memory-plan처럼 current를 쓰는 모든 스킬이 대상이며 읽기 전용 스킬은 압축하지 않는다.
 
 - 먼저 확인: history에서 가장 나중의 current 압축 기록에 교체 확인 기록이나 확인 불가 기록이 없으면 아래 중단 뒤 재개부터 한다. 크기 조건보다 먼저 본다. 원문 보존·압축·확인·확인 불가 기록의 제목은 `activity-compaction-current`이고([History](conventions.md#history)), 압축·확인·확인 불가 기록은 Result를 "current 압축"으로 시작해 찾을 수 있게 한다.
 - 조건: current가 150줄을 넘거나, [Current 템플릿](templates.md#current) 밖의 절·항목이 있을 때.

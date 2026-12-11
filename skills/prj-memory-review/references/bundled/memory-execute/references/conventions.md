@@ -66,6 +66,8 @@ Project Memory의 인터뷰, 등록, 계획, 실행이 공유하는 계약이다
 - 기본적으로 `.memory`는 로컬 관리한다. 명시적인 공유 예외는 실제 Git ignore 정책과 함께 확인하며 force-add로 우회하지 않는다.
 - `.memory` 경로는 확인한 사용자 작업공간 root 기준이며 plugin 설치/cache 경로와 구분한다. 설치된 스킬·참고 문서는 읽기 전용이고 실제 작업공간 발견/미확인 시 질문은 [Skill Installation and Workspace](project-profile.md#skill-installation-and-workspace)를 따른다. cache 안에 상태를 만들지 않는다.
 
+각 worktree의 `.memory`는 그 worktree 작업의 정본이다. 하나의 Plan·Task의 기록은 작업을 수행하는 worktree에 둔다. 다른 worktree를 참조하는 기록 표기와 Git 공유 문서의 위치는 [작업공간 경계](project-profile.md#skill-installation-and-workspace)를 따른다.
+
 ## Working Files
 
 작업 파일은 기록이 아니라 작업 중에 만드는 파일이다. 임시 스크립트와 테스트 도구, 명령·테스트·모델의 원본 출력과 로그, 중간 상태와 반복 시도 결과, 저장소·폴더 사본과 기준선, 빌드 산출물과 캐시, 리뷰·모델 위임의 지시문·응답 원문이 여기에 속한다. 작업 파일은 `.memory`에 두지 않는다.
@@ -435,6 +437,7 @@ AC가 `fail`로 남은 Task를 그 상태로 마무리하는 길은 하나다. �
 ## State Ownership
 
 - 같은 `.memory`를 변경하는 실행 담당은 한 번에 한 명이다. 제품·Git·보고·Task/current/history 쓰기는 실행 담당이 수행하며, 별도 읽기 전용 리뷰어는 결과만 반환한다. Codex/Claude Code 등 도구를 교체할 때 기존 실행을 끝내거나 멈추고 기록을 확인해 순차 재개한다. 단일 current를 유지하며 자동 잠금 엔진·다중 current·자동 worktree 생성으로 구현하지 않는다. 리뷰 권한·결과 기록은 [Review Delegation](review.md#review-delegation)을 따른다.
+- 현재 실행은 자기 worktree의 `.memory`에 쓴다. 같은 Git 저장소의 다른 브랜치나 linked worktree의 기록은 명시 경로로 읽기만 한다. 이 참조를 근거로 다른 worktree에 기록을 쓰거나 포인터를 전환하지 않는다.
 - 역할: current는 활성 위치, task.md는 Task 상태·재개 지점·Commit Status, history는 일지다. Plan별 state는 두지 않는다(옛 state는 [Paths](#paths) 아래 설명).
 - Task의 Status·Workflow·Completion Check·Progress가 작업 상태의 정본이다. 커밋 의도는 그 Task의 `work/commit-intent.json`이다.
 - current는 활성 Plan·Phase·Task와 Active Stage·Blocker·Next Step·정책의 책갈피다. 상세 청사진을 중복 보관하지 않는다.
@@ -449,6 +452,15 @@ AC가 `fail`로 남은 Task를 그 상태로 마무리하는 길은 하나다. �
 - 마지막 Task 완료 시 Phase/Plan done과 Active Task·Stage 없음을 기록한다. 다른 pending Plan을 임의로 시작하지 않는다.
 - 재개 순서·원자적 기록·커밋 복구 절차는 [resume.md](resume.md)를 따른다.
 - 이전 위치 보존은 기존 Task·보고와 history에 필요한 재개/완료 근거를 남기는 뜻이다. current에 이전 위치·이전 완료를 쌓는 뜻이 아니다. 매 전환마다 사본이나 별도 archive를 만들지 않는다. 기존 사본과 과거 완료 증거는 보존하고 미해결 커밋 의도는 덮어쓰지 않는다.
+
+### Tracked Memory Guard
+
+memory-execute 실행 시작(재개 포함)에 한 번, 그리고 tidy 삭제·current 압축·옛 state 이관의 실제 쓰기 직전에 현재 worktree에서 확인한다. 정상 시작과 별도로 대상을 바꿨거나 오래된 점검을 재사용하는 경우 실제 쓰기 전에 같은 확인을 한다.
+
+- 감지는 현재 Git root에서 읽기 전용 `git ls-files -z -- .memory`와 필요 시 `git check-ignore -v -z --no-index --stdin`만 사용한다. 앞 명령의 실제 추적 경로를 중복 없이 모아 [Memory Share Exceptions](project-profile.md#memory-share-exceptions)의 파일·폴더 범위와 대조한다. ignore 조회는 선언과 실제 정책의 대조이며 이미 추적되는 파일을 후보에서 빼는 근거로 쓰지 않는다. [Ignore Result](commit-check.md#ignore-result)에 따라 ignore 미매칭과 명령 오류를 구분한다. Git 저장소에서 추적 조회에 실패하면 추적 0개로 간주하지 않고 범위와 확인 실패를 알린다. Git 저장소가 없는 것으로 확인된 프로젝트는 기존 비Git 절차를 따른다.
+- 미선언 추적 경로가 있으면 총수, `.memory` 바로 아래 폴더별 개수(루트 파일 별도), 미선언 경로와 두 선택의 결과를 한 번에 보여 준다. 같은 응답에서 (a) 명시 공유 예외를 선언하고 해당 범위의 ignore 정책을 맞출지, (b) [Migration Exception](commit-check.md#migration-exception)으로 로컬 파일을 보존하며 승인된 경로만 index에서 뺄지 묻는다. 실제 경로를 확인할 수 없는 출력은 미확인으로 보고한다.
+- 방향이 정해지기 전에는 미선언 추적 파일과 그 파일을 포함하는 폴더의 삭제, 이동·이름 변경, 기존 파일을 다시 쓰는 변환을 보류한다. tidy 삭제, current 압축, 옛 state 이관, 형식 일괄 변환이 해당한다. 확인할 수 없는 경로에 대한 같은 쓰기도 보류한다. 방향 선택 뒤에도 실제 변경 대상과 팀 기록에 미치는 영향을 알리고 필요한 승인 범위를 확인한다. 공유 예외 선언만으로 삭제를 승인받은 것으로 처리하지 않는다.
+- 정상 범위의 Task 진행 필드 갱신과 history 덧붙이기는 계속할 수 있으며, 추적 경로를 바꾸면 `git status`에 보인다는 점을 알린다. 쓰기가 막힌 범위와 무관한 읽기 작업은 별도로 판단한다. 응답할 사용자가 없고 선택이 필요하면 필요한 방향과 영향을 [Unattended Runs](#unattended-runs)의 blocker에 적는다.
 
 ## Change Boundaries
 

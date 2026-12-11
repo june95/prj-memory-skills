@@ -19,6 +19,8 @@ description: Find and explain recorded decisions, designs, plans, progress, and 
 2. 대상이 없으면 대화와 current의 실제 Active Task/Plan을 확인한다. 완료 설명은 [State Ownership](../memory-execute/references/conventions.md#state-ownership)의 Last Completed Task와 실제 근거(Task·commit 보고·history)를 읽는다. 누락 항목은 확인 가능한 Task/보고로 한정하고 가짜 완료나 state 경로를 만들지 않는다. 남아 있는 옛 Plan state(`.memory/state/`)와 옛 current의 Checkpoint 줄은 이전 규칙의 기록으로 읽는다. 지금 정본은 task.md·commit 보고·history이고, 둘이 다르면 차이를 함께 설명한다. 결정은 실제 독립 ID 링크로 읽는다.
 3. 모호하면 후보와 질문 하나, 대상/경로가 없으면 누락 사실과 필요한 정보를 알린다. 다른 Plan을 활성화하거나 전체 memory/Git 이력을 불필요하게 조사하지 않는다.
 
+사용자가 다른 worktree의 절대 경로를 지정했다면 [작업공간 경계](../memory-execute/references/project-profile.md#skill-installation-and-workspace)에 따라 요청한 worktree의 `.memory` 범위만 읽는다. 출처에는 그 worktree 절대 경로와 확인한 브랜치를 적는다. 다른 worktree 참조를 현재 worktree 기준 상대 링크로 바꾸거나 기록·포인터를 쓰지 않는다.
+
 결정을 찾는 요청은 아래 Decision Search를 적용한다. 주제·키워드가 명시됐는데도 current의 활성 Task로 대상을 바꾸지 않는다. 이미 확인한 같은 작업공간·자료를 반복 조사하지 않는다.
 
 ## Wiki Questions
@@ -30,7 +32,7 @@ Wiki 자료에 대한 명시 질의는 [prj-memory-wiki](../memory-wiki/guide.md
 ## Decision Search
 
 1. 명시 결정 경로/Decision ID 또는 Plan/Task에 실제로 연결된 결정을 먼저 읽는다. `D01`만으로 문서를 식별하지 않으며 같은 DNN은 문서/Decision ID와 함께 구분한다. 오래된 파일에 ID metadata가 없으면 실제 파일 경로를 출처로 쓰고 누락을 알린다.
-2. 자료가 부족하면 [작업공간 경계](../memory-execute/references/project-profile.md#skill-installation-and-workspace)로 확인한 사용자 프로젝트의 `.memory/decisions` 안에서만 추가 후보를 찾는다. 설치/cache나 다른 프로젝트를 검색하지 않는다. 이미 확인한 root는 재사용하고 혼동될 때만 확인한다.
+2. 자료가 부족하면 [작업공간 경계](../memory-execute/references/project-profile.md#skill-installation-and-workspace)로 확인한 worktree의 `.memory/decisions` 안에서만 추가 후보를 찾는다. 다른 worktree의 검색은 사용자가 그 절대 경로와 범위를 지정한 경우에 한하며 그 위치에서 읽기만 한다. 설치/cache나 지정하지 않은 프로젝트·worktree는 검색하지 않는다. 이미 확인한 root는 재사용하고 혼동될 때만 확인한다.
 3. `rg`가 있으면 해당 디렉터리에 한정한 파일 목록과 literal 검색을 사용한다. ignored/hidden인 로컬 memory도 포함하도록 `rg --files --hidden --no-ignore -- .memory/decisions`, `rg -n -F --hidden --no-ignore -e '검색어' -- .memory/decisions`처럼 사용하며 실제 입력은 shell 인자로 안전하게 전달한다. 목록에서 파일명/ID를 찾고 본문에서 주제·적용 모듈·관련 표현을 좁혀 읽는다. `rg`가 없으면 호스트의 파일 목록·읽기·검색 도구로 같은 범위를 확인하며 설치하거나 별도 parser를 만들지 않는다.
 4. 일치한 줄만으로 판정하지 않고 후보 결정의 제목·선택·이유·적용 조건과 Alternatives, Supersedes/Superseded by 같은 관련 변경/대체 근거·Plan 연결을 읽는다. [Decision Fields](../memory-execute/references/conventions.md#decision-fields)의 현재/구형 제목·필드 호환 읽기를 적용한다. 적용 범위가 없으면 미기록으로 표시하고 전역 적용을 추정하지 않는다.
 5. 후보별로 실제 문서/Decision ID와 DNN, 선택, 기록된 이유, 적용 범위, 재검토 조건(있을 때), 출처 링크를 채팅에 설명한다. 날짜·검색 점수만으로 정본을 고르지 않는다. 명시된 대체 관계가 있으면 그 근거와 적용 조건을 함께 제시하고 상충 결정은 병렬로 구분한다. Supersedes/Superseded by로 연결된 결정은 현재 결정과 대체된 결정을 함께 설명하며, 연결이 한쪽 문서에만 있으면 불일치로 표시한다. 기록된 Alternatives가 있으면 선택 이유와 함께 미선택 대안과 그 근거를 설명하고, 필드가 없는 과거 결정은 미기록으로 말한다. 대상 선택이 실제로 모호할 때만 후보와 질문 하나를 제시한다.

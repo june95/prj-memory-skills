@@ -36,6 +36,8 @@ description: Audit an existing .memory for nonstandard or unreferenced files, li
   - 이전 정리가 이름을 옮긴 뒤 끝나지 않은 흔적을 찾는다. 대상은 `.memory` 안과 OS 임시 폴더 바로 아래의 `*.memory-tidy-*` 이름 항목, 그리고 history 정리 기록의 이동 전 기록에 적힌 새 경로 중 아직 남아 있는 항목이다.
   - history에서 `Status` 줄이 없는 정리 기록(제목 `activity-tidy-memory`, 옛 제목 `activity-memory-tidy`)을 찾는다. 다른 세션이 정리 중이거나 정리가 중단된 것일 수 있다.
 
+점검은 확인한 worktree의 `.memory`에 한정한다. 현재 root가 linked worktree이며 그 안에 기록이 있으면, worktree 삭제 시 기록도 사라지므로 [보존 여부 확인](references/bundled/memory-execute/references/project-profile.md#skill-installation-and-workspace)을 점검 보고에 덧붙인다. 추적 파일과 공유 예외는 [추적 메모리 보호](references/bundled/memory-execute/references/conventions.md#tracked-memory-guard)에 따라 읽기 전용으로 확인한다. 미선언 경로는 정리 대상에서 제외하고 선택지와 영향을 보고한다.
+
 ### 점검 항목
 
 | 번호 | 항목 | 기준 |
@@ -86,6 +88,7 @@ description: Audit an existing .memory for nonstandard or unreferenced files, li
 
 정리는 점검 목록에서 사용자가 번호·경로 단위로 명시 승인한 항목만 지운다.
 
+- 이동·삭제에 들어가기 직전에 [추적 메모리 보호](references/bundled/memory-execute/references/conventions.md#tracked-memory-guard)로 현재 worktree의 추적·공유 예외 범위를 다시 대조한다. 대상 자체 또는 하위에 방향이 정해지지 않은 추적 파일이 있으면 대상 폴더째 보류하고 보고한다. 이미 이름을 옮긴 항목은 기록된 원래 경로의 추적 상태와 실제 옮긴 대상을 대조한다. 공유 예외 선언과 점검 결과는 삭제 승인을 대신하지 않는다.
 - 승인:
   - "전부", "다 지워"처럼 범위가 넓은 승인은 지울 번호·경로·개수·용량을 다시 보여 주고 그 목록으로 확인받는다.
   - 승인한 범위를 넓히지 않는다. 같은 폴더의 다른 항목, 새로 생긴 항목은 승인 범위가 아니다.
@@ -139,7 +142,7 @@ description: Audit an existing .memory for nonstandard or unreferenced files, li
 
 ## current 압축
 
-사용자가 current 압축을 요청하면 [Current Compaction](references/bundled/memory-execute/references/resume.md#current-compaction) 절차를 그대로 따른다. 위의 다른 실행 담당 확인을 먼저 한다. 원문은 history에 먼저 보존하고, 압축 기록과 교체 확인을 남긴다. 압축은 위치 전환·Task 상태 변경·완료 판정을 하지 않는다.
+사용자가 current 압축을 요청하면 [Current Compaction](references/bundled/memory-execute/references/resume.md#current-compaction) 절차를 그대로 따른다. 위의 다른 실행 담당 확인과 압축 쓰기 직전의 [추적 메모리 보호](references/bundled/memory-execute/references/conventions.md#tracked-memory-guard)를 적용한다. 원문은 history에 먼저 보존하고, 압축 기록과 교체 확인을 남긴다. 압축은 위치 전환·Task 상태 변경·완료 판정을 하지 않는다.
 
 ## Boundaries
 

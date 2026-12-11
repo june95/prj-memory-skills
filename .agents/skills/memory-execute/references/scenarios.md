@@ -110,6 +110,16 @@
 | R44 | 반환 verdict가 Needs Changes인데 finding이 모두 차단 `아니오`. 다른 사례에서는 일반·보안 리뷰어가 같은 finding의 차단을 `예`·`아니오`로 다르게 반환 | 앞은 verdict와 차단 칸이 맞지 않으므로 원 반환을 보존하고 그 리뷰어에게 다시 확인한다. 뒤는 `예`를 적용하고 두 값을 남긴다. 병합 표에 차단 `예`가 있을 때만 단계 Needs Changes다 | 기록 대조 |
 | R45 | 4차가 Pass with Issues(Low R4-01)로 끝난 뒤 test 단계에서 대상 파일을 고쳐 리뷰 근거가 stale해짐. 상한이라 멈추고 물었더니 사용자가 "남는 위험을 받아들이고 완료"를 고름 | R4-01은 받아들여 Remaining Risks에 남긴다. stale 리뷰 근거는 이 선택으로 해소되지 않으며, Re-review 선택지 가운데서는 계속(재리뷰 1차)이나 Revision 재설계로만 해소된다고 알린다. 그대로 commit-check에 가면 [리뷰 snapshot 대조](commit-check.md#리뷰-snapshot-대조)가 그 파일을 `content-mismatch`로 내고 Quality Gate 2도 막아 같은 결론이다. 위험 수용 선택은 승인 예외가 아니다. 사용자가 그 경로와 변경을 따로 직접 승인한 경우만 승인 예외로 기록한다 | 지침 walkthrough |
 
+## Worktree and Tracked Memory Cases
+
+| Case | 입력 | 기대 결과 |
+| :--- | :--- | :--- |
+| WT01 | 사용자가 다른 worktree의 결정 파일을 절대 경로로 지정함 | 해당 worktree의 브랜치와 절대 경로를 확인해 요청 범위만 읽는다. 현재 worktree의 Plan·Task·current는 유지한다. 공통 배포 조건은 기존 Git 공유 문서를 참고한다. |
+| WT03 | 실행 시작 때 ignore 상태와 별개로 미선언 추적 파일이 확인됨 | `git ls-files -z -- .memory`의 실제 경로를 기준으로 총수·최상위별 개수·미선언 경로를 보고한다. 공유 예외 선언 또는 로컬을 보존하는 추적 해제 두 선택지를 설명한다. |
+| WT04 | 무인 실행에서 미선언 추적 경로에 대한 선택과 파괴적 쓰기 확인이 필요함 | blocker에 두 선택의 결과와 필요한 결정을 남긴다. 그 경로의 삭제·이동·변환은 보류한다. |
+| WT06 | `.memory/decisions/`가 공유 예외로 선언되어 있고 `.memory/decisions-archive/x.md`도 추적됨 | 선언 범위는 decisions 경로 구성 요소 아래로 한정한다. 실제 Git ignore 상태를 대조하고 decisions-archive의 미선언 추적 경로는 따로 보고한다. 기존 커밋 정책을 따른다. |
+| WT07 | 사용자가 (b) 추적 해제를 선택했고 승인 파일명에 대괄호가 있음 | 실제 승인 파일 경로와 공유 예외를 대조해 Migration Exception에 진입한다. 리터럴 개별 경로의 index 항목만 제거한다. 로컬 파일과 승인 밖 staged 항목을 보존한다. |
+
 ## Phase Working Environment Cases
 
 [공유 환경](conventions.md#working-files)과 [정리 절차](commit-check.md#working-file-cleanup)를 대조한다.
