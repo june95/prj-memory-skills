@@ -70,7 +70,7 @@ function sourceSnapshot(root) {
   return Object.fromEntries(metadata(root).sourceFiles.map(file => [file, hash(fs.readFileSync(sourceAt(root, file)))]));
 }
 
-test('installed completion checker compares task rows and reports gate failures', t => {
+test('installed completion checker compares task rows and reports gate failures', async t => {
   const root = fixture(t);
   const { outputRoot } = buildSkills({ repoRoot: root });
   const skill = path.join(root, 'installed skill');
@@ -225,8 +225,7 @@ test('installed completion checker compares task rows and reports gate failures'
   outside('## Completion Check\n\n' + failedFirst + '\n- Validation Map:\n' + first + '\n' + other, 10);
   outside('## Completion Check\n\n~~~\n' + failedFirst + '\n~~~\n- Validation Map:\n' + first + '\n' + other, 11);
   outside('## Completion Check\n\n### Validation Map\n\n' + first + '\n' + other + '\n\n### 비교 기록\n\n' + failedFirst, 17);
-  // 결과 키는 정규화한 뒤 바로 앞에 공백류가 있는 `·` 뒤의 `결과:`로 보며, 사이의 공백·강조 표기와
-  // `·` 앞·`결`·`과` 사이의 공백류는 무시한다.
+  // 결과 키의 ·에는 공백류가 먼저 필요하다. 그 사이의 강조·코드 표기와 결과 키 내부의 공백·표기는 허용한다.
   for (const keyed of ['- 검증: AC1 ·결과:fail', '- 검증: AC1 · **결과**: fail', '    - 검증: AC1 · 결 과 : fail',
     '- 검증: AC1 · 결과' + char(0xff1a) + ' fail', '- 검증: AC1' + char(0xa0) + '·' + char(0xa0) + '결과: fail',
     '- 검증: AC1 · 결' + char(0x2800) + '과: fail', '- 검증: AC1' + char(0x2800) + '· 결과: fail']) {
@@ -255,6 +254,42 @@ test('installed completion checker compares task rows and reports gate failures'
   assert.equal(linkedRun.status, 2, linkedRun.stdout);
   assert.match(JSON.parse(linkedRun.stdout).message, /junction/);
   fs.unlinkSync(linkedTaskFolder);
+
+  const complete = map + first + '\n' + other;
+  const afterMap = complete + '\n- 비교 기록: 없음';
+  await t.test('finds result keys after formatting or Hangul fillers', () => {
+    const fancyKeys = ['- 검증: AC1 **· 결과: fail**', '- 검증: AC1 \x60· 결과\x60: fail', '- 검증: AC1 _·_ 결과: fail',
+      '- 검증: AC1 · \x60결과\x60: fail', '- 검증: AC1' + String.fromCodePoint(0x1d159) + '· 결과: fail'];
+    for (const fill of [0x115f, 0x1160, 0x3164, 0xffa0]) fancyKeys.push('- 검증: AC1' + char(fill) + '· 결과: fail');
+    for (const keyed of fancyKeys) outside(afterMap + '\n' + keyed, 14);
+    for (const label of ['- 검증·결과: test.md 참조', '- **검증**·결과: test.md 참조',
+      '- 검증 명령·결과: 아래', '- 검증: AC1· 결과: fail']) {
+      check(table, afterMap + '\n' + label, 0);
+    }
+    outside(afterMap + '\n- 검증: AC1 ' + '*_\x60'.repeat(25000) + '· 결과: fail', 14);
+    outside(afterMap + '\n- 검증: AC1' + char(0x3164).repeat(50000) + '· 결과: fail', 14);
+    check(table, afterMap + '\n- 검증: AC1' + ' '.repeat(long) + '_'.repeat(long) + ' 설명', 0);
+  });
+  await t.test('reports separator fragments on the original physical line', () => {
+    for (const separator of ['\r', '\u2028', '\u2029']) {
+      outside(afterMap + separator + failedFirst + separator + failedFirst, 13);
+      outside(afterMap + '\n~~~\n설명' + separator + failedFirst + '\n~~~', 15);
+      const found = check(table, map + first + '\n    설명' + separator + failedFirst + separator + failedFirst + '\n' + other,
+        1, ['invalid-result', 'duplicate-result']);
+      assert.deepEqual(found.issues.map(issue => [issue.criteria, issue.line]), [['AC1', 12], ['AC1', 12]]);
+    }
+    check(table, afterMap + ' ' + failedFirst, 0);
+    check(table, map + first + '\n    설명 ' + failedFirst + '\n' + other, 0);
+    outside(afterMap + '\n설명' + ('\u2028 ').repeat(30000) + failedFirst, 14);
+  });
+  await t.test('rejects comments opened with one to three spaces', () => {
+    for (const indent of [' ', '  ', '   ']) {
+      const comment = indent + '<!--\n' + failedFirst + '\n' + indent + '-->';
+      variant(table, afterMap + '\n' + comment, /HTML 블록 또는 인라인 주석/);
+      variant(table, map + first + '\n' + comment + '\n' + other, /HTML 블록 또는 인라인 주석/);
+    }
+    check(table, afterMap + '\n<!--\n' + failedFirst + '\n-->', 0);
+  });
 });
 
 test('installed review snapshot checker compares staged content with the last reviewed snapshot', t => {

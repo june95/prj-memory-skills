@@ -74,7 +74,7 @@ function sections(text) {
       current?.push({ number, line: '', fenced: line });
       continue;
     }
-    if (comment || /^ {0,3}<!--/.test(line)) {
+    if (comment || line.startsWith('<!--')) {
       if (!comment) current?.push({ number, line: '' });
       if (line.includes('-->')) {
         if (line.slice(line.indexOf('-->') + 3).trim()) throw new Error('HTML 주석 뒤의 구문을 해석할 수 없습니다.');
@@ -196,11 +196,24 @@ const criteriaOf = line => plainText(line).match(/검[\s\u2800\u{1D159}]*증[*_\
 // 벗기기는 정규화한 텍스트의 글자에서 멈춘다(`가.`, 정규화하면 글자가 되는 `ⓐ`·`Ⅰ`).
 const shapedText = text => /^[\s\p{P}\p{S}\p{N}]*검[\s\u2800\u{1D159}]*증(?![가-힣])/u.test(text.replace(/\[[xX]\]/g, ''));
 const resultShaped = line => shapedText(plainText(line));
-// map 밖에서는 결과 줄 모양이면서 결과 키가 있는 줄만 결과 줄로 본다. 결과 키는 바로 앞에 공백류가 있는 `·` 뒤의 `결과:`다.
-// `·`·`결과`·`:` 사이의 공백·강조·코드 표기는 무시하고, `·` 앞의 공백류와 `결`·`과` 사이는 `검`·`증` 사이처럼 다룬다.
-// `- 검증 환경: …`처럼 결과 키가 없는 설명과, `·` 앞에 공백이 없는 `- 검증·결과: …` 같은 이음 표기 라벨은 제외한다.
-const resultKey = /[\s\u2800\u{1D159}]·[\s*_\x60]*결[\s\u2800\u{1D159}]*과[\s*_\x60]*:/u;
-const outsideResult = line => { const text = plainText(line); return shapedText(text) && resultKey.test(text); };
+// map 밖의 결과 줄은 결과 줄 모양과 결과 키를 모두 가져야 한다. 공백류와 · 사이에는 강조·코드 표기만 올 수 있다.
+// 공백류를 반복 구간에 넣지 않아, 긴 공백·표기 묶음을 검색할 때 같은 구간을 거듭 훑지 않는다.
+// 한글 채움 문자는 키를 검사할 때만 공백으로 본다. 줄 모양과 Criteria 판정은 기존 정규화를 유지한다.
+const hangulFillers = /[\u115F\u1160\u3164\uFFA0]/g;
+const resultKey = /[\s\u2800\u{1D159}][*_\x60]*·[\s*_\x60]*결[\s\u2800\u{1D159}]*과[\s*_\x60]*:/u;
+function outsideResult(line) {
+  const text = plainText(line);
+  if (!shapedText(text)) return false;
+  const spaced = line.replace(hangulFillers, ' ');
+  return resultKey.test(spaced === line ? text : plainText(spaced));
+}
+
+// 표와 map의 구조에는 물리 줄을 쓴다. 기존 줄 판정을 유지하고 결과 줄 탐색에만 조각을 추가한다.
+const resultSeparator = /[\r\u2028\u2029]/;
+function matchingResult(line, matches) {
+  if (matches(line)) return line;
+  if (resultSeparator.test(line)) return line.split(resultSeparator).find(matches);
+}
 
 function validationResults(lines) {
   // 닫는 #와 뒤 공백을 한 묶음으로 둬 같은 라벨을 받으면서 역추적을 줄 길이에 비례하게 둔다.
@@ -225,10 +238,11 @@ function validationResults(lines) {
       continue;
     }
     if (fenced !== undefined || !line.trim()) continue;
-    const malformed = () => results.push({ criteria: criteriaOf(line), number, code: 'invalid-result' });
+    const malformed = (source = line) => results.push({ criteria: criteriaOf(source), number, code: 'invalid-result' });
     if (/^(?: {4}|\t)/.test(line)) {
       // 더 들여쓴 결과 줄을 건너뛰면 그 안의 fail이 숨는다. 결과 줄 모양은 형식 오류로 알리고, 다른 들여쓴 줄은 건너뛴다.
-      if (resultShaped(line)) malformed();
+      const shaped = matchingResult(line, resultShaped);
+      if (shaped !== undefined) malformed(shaped);
       continue;
     }
     const headingDepth = line.match(/^ {0,3}(#{3,6})(?:[ \t]+|$)/)?.[1].length;
@@ -266,7 +280,7 @@ function validationResults(lines) {
     results.push({ criteria, number, code });
   }
   // map 앞과 map을 끝낸 줄부터의 결과 줄(펜스 속 포함)은 결과로 대조하지 않고 줄 번호만 알린다.
-  const outside = entries => entries.filter(({ line, fenced }) => outsideResult(fenced ?? line))
+  const outside = entries => entries.filter(({ line, fenced }) => matchingResult(fenced ?? line, outsideResult) !== undefined)
     .map(({ number }) => ({ criteria: null, number, code: 'result-outside-map' }));
   return [...outside(lines.slice(0, start)), ...results, ...outside(lines.slice(end))];
 }
