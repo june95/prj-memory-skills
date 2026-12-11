@@ -79,7 +79,7 @@ function line(args) {
   // 표의 칸 구분자, 줄바꿈·제어 문자가 든 경로는 한 줄의 값으로 쓸 수 없다. 판정 줄의 키 구분자는 앞뒤 글과
   // 합쳐져 생길 수도 있으므로(예: `· `로 시작하는 경로) 합친 줄이 세 부분인지로 확인한다.
   const parts = `판정: 시각 · 규약: ${file}#review-applicability · sha256: 해시`.split(' · ');
-  if (parts.length !== 3 || file.includes('|') || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(file)) throw new InputError('unsafe-path');
+  if (parts.length !== 3 || file.includes('|') || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(file)) throw new InputError('unsafe-path');
   const hex = digest(file);
   // 시각은 파일을 읽은 뒤에 잰다. 판정을 마친 직후 실행한 시점이다.
   return `판정: ${stamp(new Date())} · 규약: ${file}#review-applicability · sha256: ${hex.slice(0, 12)}`;

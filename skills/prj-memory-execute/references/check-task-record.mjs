@@ -30,7 +30,8 @@ const requestLine = new RegExp(`^1단계 요청: (?:(${time})|미확인\\(.+\\))
 // 요청 줄처럼 보이는 줄이다. 인용·목록 표시 뒤에 둔 줄도 센다.
 const requestLike = /^[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?1단계 요청:/;
 // 인라인 코드 밖에서 HTML 태그·주석·처리 명령이나 자동 링크를 여는 표기다.
-const htmlOpen = /<[!?]|<\/?[A-Za-z]/;
+const htmlOpen = /<[!?]|<\/?[A-Za-z]/g;
+const blankLine = /^[ \t]*$/;
 
 // 템플릿 제목과 순서다. optional은 있을 때만 순서와 중복을 본다. 3단계 제목은 Constraints 절 안에서만 찾는다.
 const outline = [
@@ -166,7 +167,7 @@ function readSibling(directory, name) {
 // 홀수 개의 백슬래시 바로 뒤 백틱은 글자라서 코드를 열지 못하고, 그 열의 나머지 백틱이 코드를 연다.
 // 닫는 열은 코드 안이라 이스케이프가 없다(CommonMark). 링크 대상·제목 안의 백틱은 구별하지 않는다.
 // 길이마다 다음 백틱 열의 위치를 앞으로만 옮겨, 줄 길이에 비례하는 시간에 끝난다.
-function withoutCode(text) {
+function withoutCode(text, replacement = '') {
   const runs = [];
   for (let index = 0; index < text.length;) {
     if (text[index] !== '`') {
@@ -196,7 +197,7 @@ function withoutCode(text) {
       continue;
     }
     const closing = same.list[same.next];
-    result += text.slice(cursor, run.start + run.length - length);
+    result += text.slice(cursor, run.start + run.length - length) + replacement;
     cursor = runs[closing].start + runs[closing].length;
     index = closing + 1;
   }
@@ -213,18 +214,28 @@ function scan(text, label) {
   let fence;
   let comment = false;
   let opened = 0;
-  for (const [index, raw] of text.split(/\r?\n/).entries()) {
+  let afterHeading = false;
+  let inTable = false;
+  const physical = text.split(/\r?\n/);
+  for (const [index, raw] of physical.entries()) {
     const number = index + 1;
     const fail = code => { throw new InputError(code, label, number); };
     if (/[\r\p{Zl}\p{Zp}]/u.test(raw)) fail('line-separator');
     const blank = { number, text: '', raw };
+    if (afterHeading && (blankLine.test(raw) || indentation(raw).column >= 4)) {
+      lines.push(blank);
+      continue;
+    }
+    afterHeading = false;
     const marker = raw.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
     if (fence) {
+      inTable = false;
       if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && /^[ \t]*$/.test(marker[2])) fence = undefined;
       lines.push(blank);
       continue;
     }
     if (comment || /^ {0,3}<!--/.test(raw)) {
+      inTable = false;
       if (!comment) opened = number;
       const close = raw.indexOf('-->', comment ? 0 : raw.indexOf('<!--') + 2);
       if (close >= 0) {
@@ -238,12 +249,19 @@ function scan(text, label) {
     }
     // 백틱 펜스의 정보 문자열에 백틱이 있으면 펜스가 아니다(CommonMark).
     if (marker && !(marker[1][0] === '`' && marker[2].includes('`'))) {
+      inTable = false;
       fence = marker[1];
       opened = number;
       lines.push(blank);
       continue;
     }
-    if (raw.includes('<') && htmlOpen.test(withoutCode(raw))) fail('html-block');
+    afterHeading = raw.startsWith('#') && Boolean(headingOf(raw));
+    const row = cells(raw);
+    inTable = Boolean(row) && (inTable || delimiterRow(row, cells(physical[index + 1] ?? '')));
+    if (raw.includes('<')) {
+      const views = inTable ? row : [raw, ...(row ?? [])];
+      if (views.some(s => containsHtml(withoutCode(s, '\x00')))) fail('html-block');
+    }
     lines.push({ number, text: raw, raw });
   }
   if (fence || comment) throw new InputError('unclosed-block', label, opened);
@@ -258,13 +276,18 @@ function headingOf(text) {
 
 // GFM 표 행을 칸으로 나눈다. 바로 앞 글자가 백슬래시인 파이프는 칸 구분자가 아니다(cmark-gfm·markdown-it과 같다).
 // 들여쓰기가 4칸 이상(탭은 4칸 단위로 펼침)인 줄과 파이프로 시작하지 않는 줄은 행이 아니다.
-function cells(text) {
+function indentation(text) {
   let column = 0;
   let start = 0;
   while (text[start] === ' ' || text[start] === '\t') {
     column = text[start] === '\t' ? column + 4 - (column % 4) : column + 1;
     start++;
   }
+  return { column, start };
+}
+
+function cells(text) {
+  const { column, start } = indentation(text);
   if (column >= 4 || text[start] !== '|') return null;
   let end = text.length;
   while (end > start && (text[end - 1] === ' ' || text[end - 1] === '\t')) end--;
@@ -290,13 +313,15 @@ function cells(text) {
   return values.map(value => value.trim());
 }
 
+const delimiterRow = (header, rule) => Boolean(rule && rule.length === header.length && rule.every(value => /^:?-+:?$/.test(value)));
+
 // 절 안의 표(머리 행과 구분 행이 있는 것)를 차례로 모두 찾는다. accept로 머리 행을 고를 수 있다.
 function tablesIn(lines, accept = () => true) {
   const tables = [];
   for (let index = 0; index + 1 < lines.length; index++) {
     const header = cells(lines[index].text);
     const rule = header && cells(lines[index + 1].text);
-    if (!rule || rule.length !== header.length || !rule.every(value => /^:?-+:?$/.test(value)) || !accept(header)) continue;
+    if (!header || !delimiterRow(header, rule) || !accept(header)) continue;
     const rows = [];
     let row = index + 2;
     for (; row < lines.length; row++) {
@@ -304,7 +329,7 @@ function tablesIn(lines, accept = () => true) {
       if (!values) break;
       rows.push({ values, number: lines[row].number });
     }
-    tables.push({ header, number: lines[index].number, rows });
+    tables.push({ header, number: lines[index].number, rows, following: lines[row] });
     index = row - 1;
   }
   return tables;
@@ -361,37 +386,93 @@ function startsWithTitle(trie, cell) {
   return false;
 }
 
-// `[글](대상)` 링크의 대상을 차례로 꺼낸다. 한 번 지나간 글자는 다시 보지 않는다.
-function linkTargets(text) {
-  const targets = [];
-  let open = false;
+// 닫힌 꺾쇠 링크 대상만 허용한다. 잘못된 대상이나 제목에서 멈춘 위치도 반환해 같은 구간을 다시 훑지 않는다.
+function angleDestination(text, start) {
+  let index = start + 1;
+  for (; index < text.length; index++) {
+    const char = text[index];
+    if (char === '\\' && /[<>\\]/.test(text[index + 1] ?? '')) index++;
+    else if (char === '<' || char === '\x00') return { next: index };
+    else if (char === '>') break;
+  }
+  if (index === text.length) return { next: index };
+  const end = index + 1;
+  index = end;
+  while (text[index] === ' ' || text[index] === '\t') index++;
+  if (text[index] !== ')' && index > end) {
+    const quote = text[index];
+    if (quote !== '"' && quote !== "'" && quote !== '(') return { next: index };
+    const closing = quote === '(' ? ')' : quote;
+    index++;
+    for (; index < text.length; index++) {
+      const char = text[index];
+      if (char === '\x00' || (quote === '(' && char === '(')) return { next: index };
+      if (char === '\\' && /[!"#$%&'()*+,\-./:;<=>?@[\\\]^_\x60{|}~]/.test(text[index + 1] ?? '')) index++;
+      else if (char === closing) break;
+    }
+    if (index === text.length) return { next: index };
+    index++;
+    while (text[index] === ' ' || text[index] === '\t') index++;
+  }
+  if (text[index] !== ')') return { next: index };
+  return { next: index + 1, start, end, target: text.slice(start + 1, end - 1) };
+}
+
+// 링크 대상과 꺾쇠 구간을 앞에서 뒤로 읽는다. 대상을 엿보거나 해석하려고 파일 경로를 열지 않는다.
+function linkSpans(text) {
+  const links = [];
+  const brackets = [];
+  // 보통 링크 안에 다른 링크를 둘 수 없다. 이미지를 닫을 때는 바깥 링크가 계속 유효하다.
+  let lastLinkStart = -1;
   for (let index = 0; index < text.length; index++) {
     const char = text[index];
     if (char === '\\') {
       index++;
+    } else if (char === '!' && text[index + 1] === '[') {
+      brackets.push({ index, image: true });
+      index++;
     } else if (char === '[') {
-      open = true;
-    } else if (char === ']' && open && text[index + 1] === '(') {
-      let start = index + 2;
-      let end;
+      brackets.push({ index, image: false });
+    } else if (char === ']' && brackets.length) {
+      const opener = brackets.pop();
+      if (text[index + 1] !== '(' || (!opener.image && opener.index <= lastLinkStart)) continue;
+      const start = index + 2;
+      let link;
       if (text[start] === '<') {
-        const close = text.indexOf('>', start + 1);
-        if (close < 0) break;
-        end = close;
-        start += 1;
-        targets.push(text.slice(start, end));
-        index = text.indexOf(')', close);
-        if (index < 0) break;
+        const angle = angleDestination(text, start);
+        if (angle.target !== undefined) link = angle;
+        index = angle.next - 1;
       } else {
-        end = text.indexOf(')', start);
+        const end = text.indexOf(')', start);
         if (end < 0) break;
-        targets.push(text.slice(start, end).trim().split(/[ \t]/)[0]);
+        const target = text.slice(start, end).trim().split(/[ \t]/)[0];
+        if (!target.includes('\x00')) link = { target };
         index = end;
       }
-      open = false;
+      if (link) {
+        links.push(link);
+        if (!opener.image) lastLinkStart = opener.index;
+      }
     }
   }
-  return targets;
+  return links;
+}
+
+const linkTargets = text => linkSpans(text).map(link => link.target);
+
+function containsHtml(text) {
+  if (!text.includes('<')) return false;
+  const angles = linkSpans(text).filter(link => link.start !== undefined);
+  let angle = 0;
+  for (const match of text.matchAll(htmlOpen)) {
+    const index = match.index;
+    while (angles[angle]?.end <= index) angle++;
+    if (angles[angle]?.start <= index) continue;
+    let slashes = 0;
+    while (text[index - slashes - 1] === '\\') slashes++;
+    if (slashes % 2 === 0) return true;
+  }
+  return false;
 }
 
 function decode(value) {
@@ -474,14 +555,15 @@ function judgmentIn(cell) {
 }
 
 // `- 키: 값` 목록 항목을 찾는다. 같은 줄이 비었으면 바로 아래 들여쓴 줄이 있는지도 알린다.
-// 다른 글머리표(`*`·`+`)나 1~3칸 들여쓴 같은 키 줄도 세어, 두 번째 줄 번호를 duplicate에 둔다.
+// 순서 목록·인용·다른 글머리표·1~3칸 들여쓴 변형도 세어, 두 번째 줄 번호를 duplicate에 둔다.
 // 하나뿐인 줄이 그런 변형이면 값을 읽지 않는다(value null).
 function fieldIn(lines, key) {
   const prefix = '- ' + key + ':';
   let found = null;
   for (let index = 0; index < lines.length; index++) {
     const { text, number } = lines[index];
-    const bullet = text.match(/^ {0,3}[-*+][ \t]+/);
+    const bullet = text.match(/^ {0,3}(?:>[ \t]*)+(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?/) ??
+      text.match(/^ {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+/);
     if (!bullet || !text.startsWith(key + ':', bullet[0].length)) continue;
     if (found) {
       found.duplicate = number;
@@ -630,6 +712,10 @@ function checkTaskRecord(file, mode) {
   if (workflow) {
     const tables = tablesIn(workflow.lines);
     const [table] = tables;
+    const following = table?.following;
+    if (following && !blankLine.test(following.raw) && !following.raw.startsWith('<!--') && !headingOf(following.text)) {
+      add('workflow-row', following.number, '표 행');
+    }
     if (tables.length > 1) add('workflow-row', tables[1].number, '표 중복');
     if (!table) {
       add('workflow-row', workflow.heading.number, '표');
@@ -710,7 +796,8 @@ function checkTaskRecord(file, mode) {
       if (row.status !== 'passed') continue;
       let located = false;
       let broken = false;
-      for (const raw of new Set(linkTargets(row.evidence))) {
+      const evidence = withoutCode(row.evidence, '\x00');
+      for (const raw of new Set(linkTargets(evidence))) {
         const target = raw.trim();
         if (!target || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(target) || target.startsWith('//')) continue;
         if (target.startsWith('#')) {
@@ -731,14 +818,14 @@ function checkTaskRecord(file, mode) {
           broken = true;
         }
       }
-      if (!located && !broken) located = startsWithTitle(titles, row.evidence.trimStart());
+      if (!located && !broken) located = startsWithTitle(titles, evidence.trimStart());
       if (!located && !broken) add('missing-evidence', row.number, stage);
     }
 
     // 판정 줄과 1단계 요청 줄. 요청 줄처럼 보이는 줄은 정확히 하나이고 형식이 맞아야 한다.
     const review = rows.get('review');
     if (review?.status === 'passed') {
-      const judgment = judgmentIn(review.reason);
+      const judgment = judgmentIn(withoutCode(review.reason, ' '));
       const reviewText = readSibling(directory, 'review.md');
       if (!judgment) add('missing-review-line', review.number, '판정 줄');
       if (reviewText === null) {

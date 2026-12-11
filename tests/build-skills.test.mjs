@@ -613,7 +613,7 @@ function expectRecord({ run }, exit, issues = [], warnings = []) {
   return result;
 }
 
-test('installed task record checker reports registration and completion issues by line', t => {
+test('installed task record checker reports registration and completion issues by line', async t => {
   const { root, skill } = installedExecute(t);
   const guide = path.join(skill, 'references/commit-check.md');
   assert.match(read(guide), /\[검사기\]\(check-task-record\.mjs\)/);
@@ -942,6 +942,65 @@ test('installed task record checker reports registration and completion issues b
   text = swap(text, '## Change Log\n', '## Change Log\n\n' + titles.map(title => '### ' + title + '\n').join(''));
   assert(Buffer.byteLength(text) <= 2 * 1024 * 1024);
   expectRecord(check(text, 'completion', doneFiles()), 0);
+
+  for (const tail of ['verify-extra | 필수 | 설명 | pending | 없음 |', 'commit | 필수 | 설명 | pending | 없음 |']) {
+    await t.test('reports workflow continuation for ' + tail.split(' ')[0], () => {
+      const input = swap(base, /^(\| commit \|[^\n]*)$/m, '$1\n' + tail);
+      for (const mode of ['registration', 'completion']) {
+        expectRecord(check(input, mode), 1, [['workflow-row', lineOf(input, tail), '표 행']]);
+      }
+    });
+  }
+  await t.test('distinguishes Markdown blank lines from Unicode spacing', () => {
+    for (const spacing of ['\u00a0', '\ufeff']) {
+      const table = swap(base, /^(\| commit \|[^\n]*)$/m, '$1\n' + spacing);
+      expectRecord(check(table, 'registration'), 1, [['workflow-row', lineOf(table, spacing), '표 행']]);
+      const code = swap(base, '## Change Log\n', '## Change Log\n\n' + spacing + '\n    <b>\n');
+      const bad = expectRecord(check(code, 'registration'), 2);
+      assert.deepEqual(bad.error, { code: 'html-block', file: 'task.md', line: lineOf(code, '    <b>') });
+    }
+    const code = swap(base, '## Change Log\n', '## Change Log\n \t\n    <b>\n');
+    expectRecord(check(code, 'registration'), 0);
+  });
+  await t.test('checks HTML separately in each table cell', () => {
+    const crosses = swap(base, /^\| test \|[^\n]+$/m,
+      '| test | 필수 | 표기\x60 | pending | <!-- 표기 --> \x60 |');
+    const bad = expectRecord(check(crosses, 'registration'), 2);
+    assert.deepEqual(bad.error, { code: 'html-block', file: 'task.md', line: lineOf(crosses, '| test |') });
+    const normal = swap(base, /^\| test \|[^\n]+$/m,
+      '| test | 필수 | 표기\x60 | pending | \x60<표기는 코드> <example>\x60 |');
+    expectRecord(check(normal, 'registration'), 0);
+  });
+  for (const mark of ['1. ', '> - ']) {
+    await t.test('counts duplicate field behind ' + mark.trim(), () => {
+      const input = swap(done, '- Verdict: ready', '- Verdict: ready\n' + mark + 'Verdict: blocked');
+      expectRecord(check(input, 'completion', doneFiles()), 1,
+        [['invalid-enum', lineOf(input, mark + 'Verdict:'), 'Verdict 중복']]);
+      const single = swap(done, '- Verdict: ready', mark + 'Verdict: ready');
+      expectRecord(check(single, 'completion', doneFiles()), 1, [['invalid-enum', lineOf(single, mark + 'Verdict:'), 'Verdict']]);
+    });
+  }
+  for (const [group, fragment] of [['indented code', '## Commit Message\n\n    Co-Authored-By: Fixture <example@example.invalid>\n'],
+    ['escaped angle', '## Change Log\n\n글자 \\<b>\n'], ['closed angle destination', '## Change Log\n\n[자료](<test.md>)\n']]) {
+    await t.test('accepts safe ' + group, () => {
+      const heading = fragment.split('\n')[0] + '\n';
+      for (const mode of ['registration', 'completion']) expectRecord(check(swap(done, heading, fragment), mode, doneFiles()), 0);
+    });
+  }
+  await t.test('uses a closed angle destination as evidence and rejects ambiguous HTML', () => {
+    const linked = swap(done, '[테스트](./test.md)', '[테스트](<test report.md> "근거")');
+    expectRecord(check(linked, 'completion', doneFiles({ 'test report.md': '# report\n' })), 0);
+    for (const line of ['- 항목\n    <b>', '문단\n    <b>', '[닫히지 않음](<test.md)', '\\\\<b>', '[표기](<a<b.md>)']) {
+      expectRecord(check(swap(base, '## Change Log\n', '## Change Log\n\n' + line + '\n'), 'registration'), 2);
+    }
+    expectRecord(check(swap(base, '## Change Log\n', '## Change Log\n\na </1 b\n'), 'registration'), 0);
+    const withImage = swap(base, '## Change Log\n', '## Change Log\n\n[![그림](<media.png>)](<report.md>)\n');
+    expectRecord(check(withImage, 'registration'), 0);
+    const nested = swap(base, '## Change Log\n', '## Change Log\n\n[[기록](<guide.md>)](<report.md>)\n');
+    expectRecord(check(nested, 'registration'), 2);
+    const repeated = ('[a](<b.md>) ').repeat(15000);
+    expectRecord(check(swap(base, '## Change Log\n', '## Change Log\n\n' + repeated + '\n'), 'registration'), 0);
+  });
 });
 
 test('task record checker value lists match the canonical Task Fields, Workflow and Verdict values', async t => {
@@ -986,7 +1045,7 @@ const record = (name, args) => {
   const fd = typeof args[0] === 'number';
   if (fd && (args[0] === 1 || args[0] === 2)) return;
   const target = fd || args[0] === undefined ? null : args[0] instanceof URL ? args[0].href : String(args[0]);
-  calls.push({ name, target, flags: /(?:^|\\.)open(?:Sync)?$/.test(name) ? args[1] ?? 'r' : undefined });
+  calls.push({ name, target, flags: /(?:^|\\.)open(?:Sync)?$/.test(name) ? args[1] ?? 'r' : name === 'readFileSync' ? args[1]?.flag ?? 'r' : undefined });
 };
 const wrap = (owner, prefix) => {
   for (const name of Object.keys(owner)) {
@@ -1056,7 +1115,14 @@ test('task record checker and review line stamp read only declared files and wri
     const opened = [];
     const inspected = [];
     for (const call of calls) {
-      if (own(call, script)) continue;
+      if (own(call, script)) {
+        if (inspectCalls.has(call.name)) continue;
+        if (call.name === 'openSync' || call.name === 'readFileSync') {
+          if (typeof call.flags === 'number') assert.equal(call.flags & writeFlags, 0);
+          else assert.equal(call.flags ?? 'r', 'r');
+          continue;
+        }
+      }
       if (call.target === null) assert(fdCalls.has(call.name), 'unexpected fd call: ' + call.name);
       else if (call.name === 'openSync') {
         if (typeof call.flags === 'number') assert.equal(call.flags & writeFlags, 0);
@@ -1069,6 +1135,14 @@ test('task record checker and review line stamp read only declared files and wri
     return { opened, inspected };
   };
 
+  // 자기 경로도 loader 읽기 외에는 면제하지 않는다. 합성 호출은 실제 파일 작업을 하지 않는다.
+  for (const name of ['writeFileSync', 'unlinkSync', 'renameSync', 'copyFileSync', 'linkSync', 'symlinkSync']) {
+    assert.throws(() => classify([{ name, target: checker }], checker, () => true), /unexpected fs call/);
+  }
+  assert.throws(() => classify([{ name: 'readFileSync', target: checker, flags: 'w' }], checker, () => true));
+  for (const flags of ['w', fs.constants.O_CREAT]) {
+    assert.throws(() => classify([{ name: 'openSync', target: checker, flags }], checker, () => true));
+  }
   for (const mode of ['registration', 'completion']) {
     const run = spawnSync(process.execPath, ['--import', pathToFileURL(hook).href, checker, path.join(folder, 'task.md'), '--mode', mode], { cwd: folder, encoding: 'utf8', timeout: 10000 });
     assert.equal(run.status, 0, run.stdout + run.stderr);
@@ -1163,6 +1237,15 @@ test('installed review line stamp prints judgment and request prefixes that the 
   expectRecord(check(lateTask, 'completion', doneFiles({ 'review.md': reviewRecord(requested) })), 1,
     [['judgment-after-request', lineOf(lateTask, '| review |'), 'review.md:5']]);
 
+  // 서식 문자가 있는 실제 경로는 사용하지 않는다.
+  for (const codePoint of [0x200b, 0x202e]) {
+    const formatted = path.join(root, 'rules', 'note' + String.fromCodePoint(codePoint) + '.md');
+    write(formatted, '# Review Applicability\n');
+    const ruledOut = stampRun(['judgment', formatted]);
+    assert.equal(ruledOut.status, 2);
+    assert.equal(ruledOut.stdout, '');
+    assert.deepEqual(JSON.parse(ruledOut.stderr), { status: 'error', error: 'unsafe-path' });
+  }
   // 입력 오류는 stdout을 비우고 원인 코드만 stderr에 낸다. 키 구분자는 앞뒤 글과 합쳐 생기는 경우도 본다.
   write(path.join(root, 'rules', 'large.md'), 'a'.repeat(2 * 1024 * 1024 + 1));
   write(path.join(root, 'rules', 'a · b.md'), 'a');
