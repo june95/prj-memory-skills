@@ -465,11 +465,11 @@ current에는 위 절만 두고 150줄 이하로 유지한다.
 - Fallback Reason: {위임 불가 사유·사용자 알림 근거 또는 없음; 사용자 자체 리뷰 요청은 구분}
 - Reviewed Snapshot: {위 Source Snapshot 참조 또는 시도별 path/SHA256; 현재 대상과 일치 확인}
 - Limitations: {실제 도구/샌드박스 제한 수준·지침만의 제한, 부분 결과·미검토 범위}
-- Review Inputs: {첫 줄은 [최초 1단계 요청·보류](review.md#request-and-result)다. 다음 줄에 [최초 대상](review.md#review-round-history)과 snapshot 파일 링크·SHA256을, 그다음 줄에 [계약 추출본](review.md#request-and-result)의 Revision·SHA256을, 이어서 최초 차수의 [mode 목록](review.md#review-round-history)을 적는다. 1단계 diff·반증 증거와 2단계 구현 보고·검증 결과를 연결한다.}
+- Review Inputs: {첫 줄은 [최초 1단계 요청·보류](review.md#request-and-result)다. 다음 줄에 [최초 대상](review.md#review-round-history)과 snapshot 파일 링크·SHA256을, 그다음 줄에 [계약 추출본](review.md#request-and-result)의 Revision·SHA256을, 이어서 최초 차수의 [mode 목록과 변화](review.md#review-round-history)를 적는다. 1단계 diff·반증 증거와 2단계 구현 보고·검증 결과를 연결한다.}
 - Findings: {`| ID | Severity | 기원 | 계약 | 차단 | 근거·위치 | 권고 |` 표. 최초 차수에 나온 finding의 원문을 적는 원장이다. 기원·계약·차단 값은 [Finding Columns](review.md#finding-columns)만 쓰고, 단계 verdict는 차단 `예` finding이 있을 때만 Needs Changes다. 없으면 없음}
 - Stage 2 Classification: {1단계 finding ID별 유지 / 기록된 조정으로 해소 / 계약 오독}
 - Call Records: {호출마다 한 줄: `차수 <N> · <역할> · <단계> · 시작 <시각> · 완료 <시각> · exit <값> · 토큰 <수|미노출> · 지시문 <SHA256> · 반환 <SHA256>`. exit는 CLI의 종료 코드나 호스트 하위 에이전트의 `완료`·`실패`·`중단`이고, 보내지 못한 요청은 `미전송`이다. 확인할 수 없는 값은 `미확인(<이유>)`이다. 원문은 작업 파일(OS 임시·세션 scratch)에 둔다.}
-- 후속 차수: {재리뷰가 있으면 [Review Round N](review.md#review-round-history)에 대상(snapshot 파일 링크·SHA256)·요청 시각·보류·검토 범위·변경 이유, 직전 snapshot 대비 바뀐 경로와 차수 diff(경로와 양쪽 해시)의 대조 결과, mode 목록과, 결과로 병합 verdict, 그 차수에 새로 나온 finding의 표, 남은 이전 차수 finding의 ID별 현재 severity·차단 값과 남은 조건, 해소된 이전 finding ID를 적는다. 이전 차수 finding의 원문은 다시 적지 않는다. 다음 요청 전에는 그 절에 `수렴 점검: 신호 … · 차수 <N>/4 · 다음 …` 줄을 두고, 멈추면 사용자 선택·계속의 승인 차수·응답 출처를 적는다([Re-review](review.md#re-review)).}
+- 후속 차수: {재리뷰가 있으면 [Review Round N](review.md#review-round-history)에 대상(snapshot 파일 링크·SHA256)·요청 시각·보류·검토 범위·변경 이유, 직전 snapshot 대비 바뀐 경로와 차수 diff(경로와 양쪽 해시)의 대조 결과, mode 목록과 직전 차수 대비 변화, 결과로 병합 verdict, 그 차수에 새로 나온 finding의 표, 남은 이전 차수 finding의 ID별 현재 severity·차단 값과 남은 조건, 해소된 이전 finding ID를 적는다. 이전 차수 finding의 원문은 다시 적지 않는다. 다음 요청 전에는 그 절에 `수렴 점검: 신호 … · 차수 <N>/4 · 다음 …` 줄을 두고, 멈추면 사용자 선택·계속의 승인 차수·응답 출처를 적는다([Re-review](review.md#re-review)).}
 
 {리뷰어가 둘이면 최초 요청·최초 대상은 Task당 한 번 적고 Review Round N도 차수당 하나로 둔다. 각 리뷰어의 식별자·시도·개별 호출·검토 범위·한계·finding·판정은 역할별로 기록하고 병합 결과(ID 접두·중복·severity·세 칸·verdict)를 남긴다.}
 

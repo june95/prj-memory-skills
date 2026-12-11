@@ -367,6 +367,8 @@ test('installed review snapshot checker compares staged content with the last re
   check([reviewed, 'deleted  src/old.js', line(oldText, 'src/moved.js')], 0, []);
   // 이름 변경의 원본 삭제를 리뷰하지 않았으면 리뷰 밖 삭제다.
   check([reviewed, line(oldText, 'src/moved.js')], 1, [['unreviewed-path', 'src/old.js', null]]);
+  // 원본의 삭제만 리뷰했으면 새 경로는 여전히 리뷰 밖이다.
+  check([reviewed, 'deleted  src/old.js'], 1, [['unreviewed-path', 'src/moved.js', null]]);
   git('mv', 'src/moved.js', 'src/old.js');
   // `.memory`는 staged 변경과 snapshot 줄 모두 대조에서 뺀다.
   put('.memory/note.md', 'local record\n');
@@ -442,6 +444,8 @@ test('installed review snapshot checker compares staged content with the last re
   check([reviewed, line('x\n', 'legacy/\uFFFD\uFFFD.txt')], 2, []);
   // 다른 인코딩으로 적은 이름(`legacy/가.txt`)은 바꿔 읽은 이름과 달라도, index에 없고 staged 삭제도 아닌 `deleted` 줄이라 입력 오류다.
   check([reviewed, 'deleted  legacy/\uAC00.txt'], 2, []);
+  // 비 UTF-8 이름을 ASCII 물음표로 치환한 삭제 표기도 확인할 수 없다.
+  check([reviewed, 'deleted  legacy/??.txt'], 2, []);
   // 저장소 root에 심은 git 실행 파일을 실행하지 않는다(Windows의 현재 폴더 우선 탐색, POSIX의 빈 PATH 항목).
   const exposed = Object.fromEntries(Object.entries(env).filter(([key]) => !/^NoDefaultCurrentDirectoryInExePath$/i.test(key)));
   const planted = path.join(repo, process.platform === 'win32' ? 'git.com' : 'git');
