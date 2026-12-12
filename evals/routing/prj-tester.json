@@ -10,6 +10,10 @@
       },
       {
         "prompt": "Test the API response and browser UI for this commit."
+      },
+      {
+        "prompt": "Suggest regression tests for other paths affected by this fix without writing or running tests.",
+        "top_k": 1
       }
     ],
     "negative": [
