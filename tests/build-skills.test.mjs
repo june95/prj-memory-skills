@@ -70,6 +70,11 @@ function sourceSnapshot(root) {
   return Object.fromEntries(metadata(root).sourceFiles.map(file => [file, hash(fs.readFileSync(sourceAt(root, file)))]));
 }
 
+const pendingEvidence = [
+  'TODO', 'TBD', '\x60{근거}\x60', '_TODO_', '__TBD__', '**TODO**', 'TODO: 결과 입력',
+  '\x60TODO: 결과 입력\x60', '_TODO_: 결과 입력', '__tbd__: 확인 예정',
+];
+
 test('installed completion checker compares task rows and reports gate failures', async t => {
   const root = fixture(t);
   const { outputRoot } = buildSkills({ repoRoot: root });
@@ -97,6 +102,14 @@ test('installed completion checker compares task rows and reports gate failures'
     return result;
   };
   check(table, map + first + '\n' + other, 0);
+  // 자유 형식 키는 내부에서 구별하되 진단에 그대로 내보내지 않는다.
+  const marker = 'PRIVATE-CRITERIA-NEVER-PRINT';
+  for (const value of pendingEvidence) {
+    const report = check(table.replace('AC1', marker), map + first.replace('AC1', marker)
+      .replace('[검증](test.md)', value) + '\n' + other, 1, ['missing-evidence']);
+    assert.equal(report.issues[0].criteria, null);
+    assert(!JSON.stringify(report).includes(marker));
+  }
   check(table + '\n\n표의 파이프 ' + '|는 설명에도 쓸 수 있다.', map + first + '\n' + other, 0);
   check(table + '\nAC3 | trailing |', map + first + '\n' + other, 2);
   check(table + '\n\nAC3 | detached |', map + first + '\n' + other, 2);
@@ -105,6 +118,7 @@ test('installed completion checker compares task rows and reports gate failures'
   check(table, '## Completion Check\n\n### Validation Map\n\n' + first + '\n' + other +
     '\n\n설명\n\n' + first.replace('pass', 'fail'), 2);
   check(table, map + first, 1, ['missing-result']);
+  check(table, map + first.replace('[검증](test.md)', '{근거}') + '\n' + other, 1, ['missing-evidence']);
   check(table, map + first + '\n\n- 비교 기록:\n  ' + other, 1, ['result-outside-map', 'missing-result']);
   check(table, '## Completion Check\n\n' + first + '\n' + other, 1, ['missing-result', 'missing-result']);
   const merged = check(table, '## Completion Check\n\n- Acceptance Evidence / Validation Map:\n' + first + '\n' + other, 1, ['invalid-map-label']);
@@ -649,9 +663,9 @@ function doneTask(registered, judgment = fixtureJudgment) {
 }
 
 const doneFiles = (changes = {}) => ({
-  'design-guide-update.md': '# 설계 반영\n',
-  'implementation.md': '# 구현\n',
-  'test.md': '# 테스트\n',
+  'design-guide-update.md': '# 설계 반영\n\n실행 결과를 확인했다.\n',
+  'implementation.md': '# 구현\n\n실행 결과를 확인했다.\n',
+  'test.md': '# 테스트\n\n실행 결과를 확인했다.\n',
   'review.md': reviewRecord(requestAt('2026-12-10T10:00:05+09:00')),
   'commit.md': '# 커밋\n\n## Working File Cleanup\n\n- 지운 것: work/commit-intent.json\n',
   ...changes,
@@ -770,6 +784,130 @@ test('standalone checkers agree on Validation table boundaries, escapes and keys
     [table + '\n\n| X | Notes |\n' + rule + '\n| y | other |', 5],
     [header + '\n' + rule, 0]
   ]) pair(input, { issue: 'invalid-validation-table', row });
+});
+
+test('completion validates the cited report, section and baseline criterion without echoing evidence', t => {
+  const { root, skill } = installedExecute(t);
+  const check = recordRunner(root, path.join(skill, 'references/check-task-record.mjs'));
+  const marker = 'PRIVATE-MARKER';
+  const base = swap(registeredTask(root), '## Goal\n', '## Goal\n\n실제 목표와 확인 내용\n');
+  const validation = (evidence, baseline = false, key = 'AC1') => {
+    const text = swap(base, '| AC1 | 명령 | 저장소 root | 통과 |',
+      '| ' + key + ' | 명령 | 저장소 root | ' + (baseline ? '기준선 HEAD 대비 새 실패 0' : '통과') + ' |');
+    return swap(text, /^- Validation Map:.*$/m, '- Validation Map:\n  - 검증: ' + key +
+      ' · 결과: pass · 근거: ' + evidence + ' · 예외: 없음\n  - 검증: AC2 · 결과: pass · 근거: Completion Check · 예외: 없음');
+  };
+  const link = anchor => '[보고](./test.md' + anchor + ')';
+  const citation = (doc, body, reason) => {
+    const reports = body === null ? {} : { 'test.md': body };
+    const observation = check(doc, 'completion', reports);
+    assert(!observation.run.stdout.includes(marker));
+    expectRecord(observation, reason ? 1 : 0,
+      reason ? [['missing-evidence', lineOf(doc, '  - 검증: AC1'), reason]] : []);
+  };
+  const valid = '# 결과\n\n## 시험 기록\n첫 결과\n## 시험 기록\n두 번째 결과\n';
+  const encoded = '#' + encodeURIComponent('시험-기록-1');
+  citation(validation(link(encoded)), valid);
+  citation(validation(link('#시험-기록-2')), valid, 'missing-section');
+  citation(validation(link('#시험-기록-1')), valid.replace('두 번째 결과', '<!-- 숨김 -->\n## 다른 절\n결과'), 'empty-section');
+  citation(validation(link('#누락') + ', ' + link(encoded)), valid, 'missing-section');
+  citation(validation(link('#가짜')), valid + '\n~~~\n## 가짜\n출력\n~~~\n', 'missing-section');
+  citation(validation(link('')), null, 'missing-file');
+  const template = read(sourceAt(root, 'memory-execute/references/templates.md'))
+    .split('## Stage Report\n')[1].split('```markdown\n')[1].split('\n```')[0];
+  assert(template.includes('### Baseline Comparison'));
+  citation(validation(link('')), template, 'empty-report');
+
+  for (const body of ['', '  \n', '# 제목\n', '## Details\n{실행 내역}\n', '## Evidence\n- Result: {결과}\n']) {
+    citation(validation(link('')), body, 'empty-report');
+  }
+  citation(validation('[위치](#goal)'), null);
+  citation(validation('[위치](./task.md#goal)'), null);
+  citation(validation('[위치](#없는-절)'), null, 'missing-section');
+  citation(validation('[외부](https://invalid.example/' + marker + ')'), null, 'missing-location');
+  citation(validation('[보고](./' + marker + '.md?query=' + marker + '#fragment)'), null, 'not-report');
+  const plain = validation('수기 검증 기록 중 첫 번째 항목');
+  const manual = check(plain, 'completion');
+  assert.equal(manual.run.status, 0);
+  assert.deepEqual(JSON.parse(manual.run.stdout).warnings, [{ code: 'manual-evidence', line: lineOf(plain, '  - 검증: AC1') }]);
+
+  const baseline = '## Baseline Comparison\n- Criteria: AC1\n- 새 실패: 0\n';
+  const target = validation(link('#baseline-comparison'), true);
+  citation(target, baseline);
+  citation(target, baseline.replace('AC1', 'AC10'), 'baseline-criteria');
+  citation(target, baseline.replace('AC1', 'AC2') + baseline, 'baseline-criteria');
+  citation(validation(link('#baseline-comparison-1'), true), baseline.replace('AC1', 'AC2') + baseline);
+  citation(validation(link('#baseline-comparison'), true, 'AC1a'), baseline, 'baseline-criteria');
+  citation(validation(link(''), true), baseline, 'baseline-criteria');
+  citation(validation('Completion Check', true), baseline, 'baseline-criteria');
+  citation(target, baseline.replace('새 실패: 0', '새 실패: {건수}'), 'empty-section');
+  citation(target, baseline.replace('- Criteria: AC1', '~~~\n- Criteria: AC1\n~~~'), 'baseline-criteria');
+
+  const head = '## Baseline Comparison\n- Criteria: AC1\n';
+  const emptyTable = '| Command | Result |\n| --- | --- |\n';
+  citation(target, head + emptyTable, 'empty-section');
+  citation(target, head + emptyTable + '| check | 0 |\n');
+  citation(target, head + '- 새 실패: ' + '\x60{건수}\x60\n', 'empty-section');
+  for (const next of ['- Criteria: AC2', '  - Criteria: AC2', '* Criteria: AC2', '- **Criteria**: AC2']) {
+    citation(target, head + next + '\n- 새 실패: 0\n', 'baseline-criteria');
+  }
+  citation(target, baseline + '  - Criteria: AC2\n- 새 실패: 1\n');
+  // 강조나 필드 구분자가 있어도 양식만 있는 본문은 완료 근거가 아니다.
+  for (const value of pendingEvidence) {
+    citation(validation(value), null, 'missing-location');
+    citation(validation(link('#결과')), '## 결과\n' + value + '\n', 'empty-section');
+    citation(target, head + '- ' + value + '\n', 'empty-section');
+    citation(target, head + '- 새 실패: ' + value + '\n', 'empty-section');
+  }
+  citation(target, head + '- 새 실패: 0건 (TODO 항목도 확인함)\n');
+
+  // Unicode 소문자 변환 결과와 원래 경로를 별도 파일로 구분한다.
+  const dotted = '\u0130.md', decomposed = 'i\u0307.md';
+  const quoted = swap(base, '| test | 필수 |', '| custom | 필수 | 검사 | passed | [인용](./' + dotted + '#결과) |\n| test | 필수 |');
+  const validReport = '## 결과\n정상 실행\n';
+  const wrongReport = '## 다른 절\n별도 증거\n';
+  const wrongName = { [decomposed]: validReport };
+  const row = lineOf(quoted, '| custom |');
+  expectRecord(check(quoted, 'completion', wrongName), 1, [['missing-evidence', row, 'missing-file']]);
+  expectRecord(check(quoted, 'completion', { ...wrongName, [dotted]: wrongReport }), 1,
+    [['missing-evidence', row, 'missing-section']]);
+  expectRecord(check(quoted, 'completion', { [decomposed]: wrongReport, [dotted]: validReport }), 0);
+  const both = swap(quoted, '[인용]', '[별도](./' + decomposed + '#결과) · [인용]');
+  expectRecord(check(both, 'completion', { [decomposed]: validReport, [dotted]: wrongReport }), 1,
+    [['missing-evidence', row, 'missing-section']]);
+  if (process.platform === 'win32') {
+    citation(validation('[목표](./TASK.md#goal)'), null);
+    citation(validation('[작업](./TASK.md)'), null, 'missing-section');
+    citation(validation('[비교](./TEST.md#baseline-comparison)', true), baseline);
+  }
+  // 서로 다른 보고서를 반복 참조해도 결과는 각 절에 한정한다.
+  const group = Array.from({ length: 32 }, (_, index) => 'stage-' + index);
+  const many = swap(base, '| test | 필수 |', group.map(stage =>
+    '| ' + stage + ' | 필수 | 시험 | passed | [기록](./' + stage + '.md#결과) |').join('\n') + '\n| test | 필수 |');
+  expectRecord(check(many, 'completion', Object.fromEntries(group.map(name => [
+    name + '.md', '## 결과\n비교 완료\n' + '### 관찰\n확인\n'.repeat(100),
+  ]))), 0);
+
+  // 인용된 보고서 하드 링크는 본문을 읽기 전에 거부한다.
+  const source = path.join(root, 'other-report.md');
+  write(source, marker);
+  const hardLink = check(target, 'completion', {}, {
+    prepare: folder => fs.linkSync(source, path.join(folder, 'test.md')),
+  });
+  assert.deepEqual(expectRecord(hardLink, 2).error,
+    { code: 'hard-link', file: 'task.md', line: lineOf(target, '  - 검증: AC1') });
+  assert(!hardLink.run.stdout.includes(marker));
+
+  const custom = swap(validation('[참조](./custom.md#확인)'), '| test | 필수 |',
+    '| custom | 필수 | 직접 검증 | passed | [기록](./custom.md) |\n| test | 필수 |');
+  expectRecord(check(custom, 'completion', { 'custom.md': '## 확인\n직접 확인 결과\n' }), 0);
+
+  for (const [content, code] of [[Buffer.from([0xff]), 'invalid-utf8'], ['x'.repeat(2 * 1024 * 1024 + 1), 'too-large']]) {
+    const data = { 'test.md': content };
+    expectRecord(check(target, 'registration', data), 0);
+    assert.deepEqual(expectRecord(check(target, 'completion', data), 2).error,
+      { code, file: 'task.md', line: lineOf(target, '  - 검증: AC1') });
+  }
 });
 
 test('installed task record checker reports registration and completion issues by line', async t => {
@@ -937,27 +1075,33 @@ test('installed task record checker reports registration and completion issues b
     expectRecord(check(changed, 'completion', files), expected.length ? 1 : 0,
       expected.map(value => ['missing-evidence', lineOf(changed, '| ' + row + ' |'), value]));
   };
-  evidenceCase('test', '[테스트](./missing.md)', ['./missing.md']);
-  evidenceCase('test', '[테스트](./missing.md) · [테스트](./test.md)', ['./missing.md']);
+  evidenceCase('test', '[테스트](./missing.md)', ['missing-file']);
+  evidenceCase('test', '[테스트](./missing.md) · [테스트](./test.md)', ['missing-file']);
   write(path.join(root, 'records/T999-other/test.md'), '# 다른 Task\n');
-  evidenceCase('test', '[다른 Task](../T999-other/test.md)', ['test']);
+  const outsideTask = swap(done, '[테스트](./test.md)', '[다른 Task](../T999-other/test.md)');
+  assert.deepEqual(expectRecord(check(outsideTask, 'completion', doneFiles()), 2).error,
+    { code: 'unsafe-path', file: 'task.md', line: lineOf(done, '| test |') });
+  evidenceCase('test', '[검증](./test.md#없는-절)', ['missing-section']);
+  evidenceCase('test', '[검증](./test.md#실행)', [], doneFiles({ 'test.md': '## 실행\n검증 완료\n' }));
+  evidenceCase('test', '[검증](./test.md#실행)', ['empty-section'], doneFiles({ 'test.md': '## 실행\n{검사}\n## 기타\n기록\n' }));
+  evidenceCase('test', '[검증](./test.md)', ['empty-report'], doneFiles({ 'test.md': '# 결과\n' }));
   evidenceCase('implementation', '[PR](https://example.invalid/pr/1)', ['implementation']);
-  evidenceCase('commit-check', '[Completion Check](#no-such). ready', ['#no-such']);
+  evidenceCase('commit-check', '[Completion Check](#no-such). ready', ['missing-section']);
   evidenceCase('commit-check', 'Completion Check. ready', []);
   evidenceCase('commit-check', 'Completion Checked', ['commit-check']);
   evidenceCase('test', '[스냅샷](./evidence/snapshot-r1.txt)', [], doneFiles({ 'evidence/snapshot-r1.txt': 'a\n' }));
   evidenceCase('test', '[테스트](<./test report.md>) · [같은 파일](./test%20report.md "제목")', [], doneFiles({ 'test report.md': 'a\n' }));
-  evidenceCase('test', '[폴더](./evidence)', ['./evidence'], doneFiles({ 'evidence/a.txt': 'a\n' }));
-  // 출력 값은 서식 문자(예: 양방향 제어)를 지우고 코드 포인트 단위로 80자에서 자른다.
+  evidenceCase('test', '[폴더](./evidence)', ['missing-file'], doneFiles({ 'evidence/a.txt': 'a\n' }));
+  // 인용 경로·제어 문자·쿼리를 진단 값으로 노출하지 않는다.
   const emoji = String.fromCodePoint(0x1f600);
-  evidenceCase('test', '[테스트](./ab' + String.fromCharCode(0x202e) + emoji.repeat(100) + '.md)', [[...('./ab' + emoji.repeat(100))].slice(0, 80).join('') + '…']);
+  evidenceCase('test', '[테스트](./ab' + String.fromCharCode(0x202e) + emoji.repeat(100) + '.md)', ['missing-file']);
   // 링크 너머에 같은 이름의 파일이 있어도 따라가지 않는다.
   write(path.join(root, 'records/T999-other/implementation.md'), '# 링크 너머\n');
   const linkedEvidence = swap(done, '[구현](./implementation.md)', '[구현](./linked/implementation.md)');
   const linkedRun = check(linkedEvidence, 'completion', doneFiles(), {
     prepare: folder => fs.symlinkSync(path.join(root, 'records/T999-other'), path.join(folder, 'linked'), process.platform === 'win32' ? 'junction' : 'dir'),
   });
-  expectRecord(linkedRun, 1, [['missing-evidence', lineOf(linkedEvidence, '| implementation |'), './linked/implementation.md']]);
+  assert.deepEqual(expectRecord(linkedRun, 2).error, { code: 'link-in-path', file: 'task.md', line: lineOf(linkedEvidence, '| implementation |') });
   fs.unlinkSync(path.join(linkedRun.folder, 'linked'));
 
   // 판정 줄과 1단계 요청 줄(C101)
@@ -966,10 +1110,10 @@ test('installed task record checker reports registration and completion issues b
   expectRecord(check(swap(done, ' · 계획: 같음', ''), 'completion', doneFiles()), 1, [['missing-review-line', reviewLine, '판정 줄']]);
   expectRecord(check(swap(done, '전담: 불필요', '전담: 모름'), 'completion', doneFiles()), 1, [['missing-review-line', reviewLine, '판정 줄']]);
   expectRecord(check(done, 'completion', doneFiles({ 'review.md': null })), 1,
-    [['missing-evidence', reviewLine, './review.md'], ['missing-review-line', reviewLine, 'review.md']]);
+    [['missing-evidence', reviewLine, 'missing-file'], ['missing-review-line', reviewLine, 'review.md']]);
   // 요청 줄처럼 보이는 줄(목록·인용 표시 뒤 포함)은 펜스·주석 밖에 하나뿐이고, 줄 전체가 형식에 맞아야 한다.
   expectRecord(check(done, 'completion', doneFiles({ 'review.md': '# 리뷰\n\n```text\n' + requestAt('2026-12-10T10:00:05+09:00') + '\n```\n' })), 1,
-    [['missing-review-line', reviewLine, '1단계 요청']]);
+    [['missing-evidence', reviewLine, 'empty-report'], ['missing-review-line', reviewLine, '1단계 요청']]);
   for (const request of ['- ' + requestAt('2026-12-10T10:00:05+09:00'), '> ' + requestAt('2026-12-10T10:00:05+09:00'),
     '1단계 요청: 2026-12-10T10:00 · 보류: 없음', '1단계 요청: 2026-12-10T10:00:05+09:00 · 보류: ', '1단계 요청: 2026-12-10T10:00:05+09:00 · 보류:  ',
     requestAt('2026-02-29T10:00:05+09:00'), requestAt('2026-12-10T24:00:00+09:00'), requestAt('2026-12-10T10:00:05+24:00'),
@@ -1023,10 +1167,10 @@ test('installed task record checker reports registration and completion issues b
   expectRecord(check(text, 'completion', doneFiles()), 1, [['missing-cleanup-record', lineOf(text, '- Staging:'), 'Staging']]);
   const commitLine = lineOf(done, '- Commit Status:');
   expectRecord(check(done, 'completion', doneFiles({ 'commit.md': null })), 1,
-    [['missing-evidence', lineOf(done, '| commit |'), './commit.md'], ['missing-cleanup-record', commitLine, 'commit.md']]);
+    [['missing-evidence', lineOf(done, '| commit |'), 'missing-file'], ['missing-cleanup-record', commitLine, 'commit.md']]);
   for (const record of ['# 커밋\n\n- Commit: 0123456\n', '# 커밋\n\n## Working File Cleanup\n\n아직 수행하지 않음\n',
     '# 커밋\n\n## Working File Cleanup\n\n## 다음\n\n- 지운 것: work/\n', '# 커밋\n\n```text\n## Working File Cleanup\n\n- 지운 것: work/\n```\n']) {
-    expectRecord(check(done, 'completion', doneFiles({ 'commit.md': record })), 1, [['missing-cleanup-record', commitLine, 'commit.md Working File Cleanup']]);
+    expectRecord(check(done, 'completion', doneFiles({ 'commit.md': record + '\n## 확인\n커밋 대조 완료\n' })), 1, [['missing-cleanup-record', commitLine, 'commit.md Working File Cleanup']]);
   }
   expectRecord(check(done, 'completion', doneFiles({ 'commit.md': '# 커밋\n\n- Working File Cleanup: work/ 지움\n' })), 0);
   expectRecord(check(done, 'completion', doneFiles({ 'commit.md': '# 커밋\n\n- Working File Cleanup:\n  - work/ 지움\n' })), 0);
@@ -1034,7 +1178,7 @@ test('installed task record checker reports registration and completion issues b
   const templateCleanup = read(sourceAt(root, 'memory-execute/references/templates.md')).match(/^- Working File Cleanup: \{.*\}$/m)?.[0];
   assert(templateCleanup, 'Stage Report commit cleanup line');
   for (const record of ['# 커밋\n\n' + templateCleanup + '\n', '# 커밋\n\n## Working File Cleanup\n\n' + templateCleanup.slice('- Working File Cleanup: '.length) + '\n']) {
-    expectRecord(check(done, 'completion', doneFiles({ 'commit.md': record })), 1, [['missing-cleanup-record', commitLine, 'commit.md Working File Cleanup']]);
+    expectRecord(check(done, 'completion', doneFiles({ 'commit.md': record + '\n## 확인\n커밋 대조 완료\n' })), 1, [['missing-cleanup-record', commitLine, 'commit.md Working File Cleanup']]);
   }
   text = swap(done, '- Staging: 명시 후보 3개', '- Staging: {명시 후보와 staged 확인}');
   expectRecord(check(text, 'completion', doneFiles()), 1, [['missing-cleanup-record', lineOf(text, '- Staging:'), 'Staging']]);
@@ -1149,7 +1293,7 @@ test('installed task record checker reports registration and completion issues b
   }
   await t.test('uses a closed angle destination as evidence and rejects ambiguous HTML', () => {
     const linked = swap(done, '[테스트](./test.md)', '[테스트](<test report.md> "근거")');
-    expectRecord(check(linked, 'completion', doneFiles({ 'test report.md': '# report\n' })), 0);
+    expectRecord(check(linked, 'completion', doneFiles({ 'test report.md': '# report\n\nObserved result.\n' })), 0);
     for (const line of ['- 항목\n    <b>', '문단\n    <b>', '[닫히지 않음](<test.md)', '\\\\<b>', '[표기](<a<b.md>)']) {
       expectRecord(check(swap(base, '## Change Log\n', '## Change Log\n\n' + line + '\n'), 'registration'), 2);
     }
@@ -1254,10 +1398,15 @@ test('task record checker and review line stamp read only declared files and wri
   const outsideLinks = ['../outside/report.md', '%2e%2e/outside/report.md', '<../outside/report.md>', outside.split(path.sep).join('/'),
     pathToFileURL(outside).href, '//server/share/outside/report.md', ...(process.platform === 'win32' ? ['..\\outside\\report.md'] : [])];
   const base = registeredTask(root);
-  const done = swap(doneTask(base), '[테스트](./test.md)', '[테스트](./test.md) · ' + outsideLinks.map(link => '[밖](' + link + ')').join(' · ') + ' · [증거](./evidence/a.txt)');
+  const alias = process.platform === 'win32' ? ' · [같은 보고](./TEST.md#검사)' : ' · [같은 보고](./test.md#검사)';
+  const done = swap(swap(doneTask(base), '[테스트](./test.md)',
+    '[테스트](./test.md) · [외부](https://example.invalid/view) · [증거](./evidence/a.txt)' + alias),
+    /^- Validation Map:.*$/m, '- Validation Map:\n  - 검증: AC1 · 결과: pass · 근거: [결과](./test.md#검사) · 예외: 없음\n' +
+    '  - 검증: AC2 · 결과: pass · 근거: [비교](./reference.md#비교) · 예외: 없음');
   const folder = path.join(root, 'records', 'T001-boundary');
   write(path.join(folder, 'task.md'), done + '\n- 메모: ' + marker + '\n');
-  for (const [name, content] of Object.entries(doneFiles({ 'evidence/a.txt': marker, 'notes.md': marker }))) write(path.join(folder, name), content);
+  for (const [name, content] of Object.entries(doneFiles({ 'test.md': '## 검사\n실행 결과 ' + marker + '\n[자료](../outside/report.md)\n',
+    'reference.md': '## 비교\n결과 확인\n', 'evidence/a.txt': marker, 'notes.md': marker }))) write(path.join(folder, name), content);
   const before = snapshot(path.join(root, 'records'));
   const same = (a, b) => process.platform === 'win32' ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase() : path.resolve(a) === path.resolve(b);
   // target이 file과 같거나 그 상위 폴더면 참이다.
@@ -1309,9 +1458,36 @@ test('task record checker and review line stamp read only declared files and wri
     assert(!run.stdout.includes(marker));
     // 검사기는 기록 경로의 구성요소(상위 폴더 포함)와 Task 폴더 안의 근거 경로만 상태를 본다.
     const { opened } = classify(hookedCalls(run), checker, target => ancestorOf(target, folder) || ancestorOf(folder, target));
-    const allowed = mode === 'completion' ? ['task.md', 'review.md', 'commit.md'] : ['task.md'];
-    assert.deepEqual([...new Set(opened.map(target => path.relative(folder, target)))].sort(), allowed.toSorted());
+    const allowed = mode === 'completion' ? ['task.md', 'review.md', 'commit.md', 'test.md', 'implementation.md', 'design-guide-update.md', 'reference.md'] : ['task.md'];
+    assert.deepEqual(opened.map(target => path.relative(folder, target)).sort(), allowed.toSorted());
   }
+  // 각 탈출 시도는 따로 검사해 앞선 거부가 뒤의 파일 접근을 가리지 않게 한다.
+  const selected = path.join(folder, 'task.md');
+  const current = read(selected);
+  for (const target of outsideLinks) {
+    write(selected, swap(current, '[테스트](./test.md)', '[테스트](./test.md) · [밖](' + target + ')'));
+    const run = spawnSync(process.execPath, ['--import', pathToFileURL(hook).href, checker, selected, '--mode', 'completion'],
+      { cwd: folder, encoding: 'utf8', timeout: 10000 });
+    const url = /^(?:file:|\/\/)/.test(target);
+    assert.equal(run.status, url ? 0 : 2, run.stdout);
+    if (!url) assert.equal(JSON.parse(run.stdout).error.code, 'unsafe-path');
+    assert(!run.stdout.includes(marker));
+    const { opened } = classify(hookedCalls(run), checker, file => ancestorOf(file, folder) || ancestorOf(folder, file));
+    assert(!opened.some(file => file.endsWith('notes.md') || file.endsWith('a.txt')));
+  }
+  // map만 임의의 md를 가리키거나 실제 보고서가 재귀 링크를 포함해도 별도 본문을 열지 않는다.
+  const notReport = swap(current, '[결과](./test.md#검사)', '[미선언](./notes.md#검사)');
+  write(selected, notReport);
+  const untrusted = spawnSync(process.execPath, ['--import', pathToFileURL(hook).href, checker, selected, '--mode', 'completion'],
+    { cwd: folder, encoding: 'utf8', timeout: 10000 });
+  assert.equal(untrusted.status, 1, untrusted.stdout);
+  assert(!untrusted.stdout.includes(marker));
+  assert.deepEqual(JSON.parse(untrusted.stdout).issues, [
+    { code: 'missing-evidence', line: lineOf(notReport, '[미선언]'), value: 'not-report' },
+  ]);
+  const access = classify(hookedCalls(untrusted), checker, file => ancestorOf(file, folder) || ancestorOf(folder, file));
+  assert(!access.opened.some(file => file.endsWith('notes.md') || file.endsWith('a.txt')));
+  write(selected, current);
   // 도우미는 넘긴 규약 경로 하나만 상태를 보고 연다. 경로의 junction은 따라가 실제 파일을 읽는다.
   const rules = path.join(root, 'rules', 'review.md');
   write(rules, marker);

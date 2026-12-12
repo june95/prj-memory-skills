@@ -102,7 +102,7 @@ function rejectLinks(selected, fail) {
 }
 
 // 제한된 크기의 일반 파일 한 개만 읽는다. 경로의 링크·junction은 따라가지 않고, FIFO는 읽기 전에 거절한다.
-// 구성요소 검사 뒤 realpath로 한 번 더 대조한다. 하드 링크는 구별하지 않는다.
+// 구성요소 검사 뒤 realpath로 한 번 더 대조한다. 인용 보고서는 하드 링크도 받지 않는다.
 function readRecord(file, label) {
   const selected = path.resolve(file);
   const identity = value => process.platform === 'win32' ? value.toLowerCase() : value;
@@ -119,6 +119,7 @@ function readRecord(file, label) {
     }
     if (identity(real) !== identity(selected)) fail('link-in-path');
     if (!entry.isFile()) fail('not-regular-file');
+    if (label !== 'task.md' && entry.nlink !== 1n) fail('hard-link');
     return entry;
   };
   const expected = checkPath();
@@ -131,7 +132,8 @@ function readRecord(file, label) {
   try {
     const opened = fs.fstatSync(fd, { bigint: true });
     if (!opened.isFile() || expected.dev !== opened.dev || expected.ino !== opened.ino) fail('changed-during-read');
-    const bytes = Buffer.alloc(limit + 1);
+    if (opened.size > BigInt(limit)) fail('too-large');
+    const bytes = Buffer.alloc(Number(opened.size) + 1);
     let size = 0;
     while (size < bytes.length) {
       const count = fs.readSync(fd, bytes, size, bytes.length - size, null);
@@ -140,7 +142,7 @@ function readRecord(file, label) {
     }
     if (size > limit) fail('too-large');
     const after = checkPath();
-    if (opened.dev !== after.dev || opened.ino !== after.ino ||
+    if (size !== Number(opened.size) || opened.dev !== after.dev || opened.ino !== after.ino ||
         opened.size !== after.size || opened.mtimeNs !== after.mtimeNs) fail('changed-during-read');
     try {
       return new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, size));
@@ -152,15 +154,15 @@ function readRecord(file, label) {
   }
 }
 
-// 같은 폴더의 review.md·commit.md는 없으면 null이다. 있으면 task.md와 같은 조건으로 읽는다.
-function readSibling(directory, name) {
+// 같은 폴더의 인용 보고서는 없으면 null이다. 있으면 task.md와 같은 조건으로 읽는다.
+function readSibling(directory, name, label = name) {
   try {
     fs.lstatSync(path.join(directory, name));
   } catch (error) {
     if (error.code === 'ENOENT') return null;
-    throw new InputError(error.code ?? 'unreadable', name);
+    throw new InputError(error.code ?? 'unreadable', label);
   }
-  return readRecord(path.join(directory, name), name);
+  return readRecord(path.join(directory, name), label);
 }
 
 // 인라인 코드(같은 길이의 백틱 열로 닫힌 부분)를 뺀 글이다. 닫히지 않은 백틱 열은 글자로 둔다.
@@ -354,6 +356,7 @@ function validationTable(lines) {
   if (start < 0) return invalid(start, 'Validation에 Criteria 헤더가 있는 단일 표가 필요합니다.');
   const header = candidates[start];
   const width = header.values.length;
+  const expected = header.values.indexOf('Expected Result');
   const column = header.values.indexOf('Criteria');
   if (!header.left || !header.right) invalid(start, 'Validation 표의 양끝에 파이프가 필요합니다');
   if (column < 0 || column !== header.values.lastIndexOf('Criteria')) return invalid(start, '표에 Criteria 열이 한 개 필요합니다');
@@ -380,7 +383,7 @@ function validationTable(lines) {
     }
     const criteria = row.values[column];
     if (!row.left || !row.right || row.values.length !== width || !criteria) invalid(i, 'Validation 표 행 형식 오류');
-    if (criteria) result.rows.push({ criteria, number: lines[i].number });
+    if (criteria) result.rows.push({ criteria, number: lines[i].number, expected: row.values[expected] ?? '' });
   }
   return result.rows.length ? result : invalid(start, 'Validation 표에 데이터 행이 필요합니다');
 }
@@ -410,17 +413,17 @@ function tablesIn(lines) {
 // GitHub 방식의 제목 앵커다. 같은 앵커가 겹치면 뒤에 -1, -2를 붙인다.
 // 앵커마다 다음 번호를 기억해, 같은 제목이 많아도 앞의 번호를 처음부터 다시 세지 않는다.
 function anchorsOf(headings) {
-  const anchors = new Set();
+  const anchors = new Map();
   const next = new Map();
-  for (const { title } of headings) {
-    const base = title.toLowerCase().replace(/[^\p{L}\p{N}\p{M}_\-\s]/gu, '').replace(/\s/g, '-');
+  for (const heading of headings) {
+    const base = heading.title.toLowerCase().replace(/[^\p{L}\p{N}\p{M}_\-\s]/gu, '').replace(/\s/g, '-');
     let anchor = base;
     while (anchors.has(anchor)) {
       const suffix = (next.get(base) ?? 0) + 1;
       next.set(base, suffix);
       anchor = base + '-' + suffix;
     }
-    anchors.add(anchor);
+    anchors.set(anchor, heading);
   }
   return anchors;
 }
@@ -547,30 +550,253 @@ function containsHtml(text) {
   return false;
 }
 
-function decode(value) {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return value;
-  }
+// 빈칸·양식 안내를 수기 근거로 취급하지 않는다.
+function emptyEvidence(value) {
+  // 강조 표시는 단어 경계가 아닌 밑줄을 포함한다. 양끝만 선형으로 벗긴다.
+  const text = value.trim();
+  let start = 0, end = text.length;
+  while (start < end && /[\x60*_\s]/.test(text[start])) start++;
+  while (end > start && /[\x60*_\s]/.test(text[end - 1])) end--;
+  const plain = text.slice(start, end);
+  return !plain || /^(?:\{|<|아직 수행하지 않음|아직 대조하지 않음|(?:TODO|TBD)(?![a-z0-9])|(?:없음|-|—)$)/i.test(plain);
 }
 
-// Task 폴더 안의 상대 경로가 링크 없이 일반 파일로 있는지 본다. 내용은 읽지 않는다.
-function existsInside(directory, relative) {
+function evidenceBody(text) {
+  const value = text.trim().replace(/^[-*+]\s+/, '');
+  if (emptyEvidence(value) || /^(?:Task|Stage|Blueprint Revision|Checked At|Evidence Files|Criteria):/.test(value)) return false;
+  const body = value.replace(/^[^:]+:[ \t]*/, '');
+  return !emptyEvidence(body) && /[\p{L}\p{N}]/u.test(body);
+}
+
+// 표 머리와 구분선은 내용이 아니다. 데이터 셀에 실제 값이 있을 때만 결과로 센다.
+function evidenceTableRow(text) {
+  if (!text.includes('|')) return null;
+  const row = text.trim();
+  return cells(row.startsWith('|') ? row : '|' + row);
+}
+
+function headingsOf(lines) {
+  const headings = [];
+  for (const [index, line] of lines.entries()) {
+    const heading = line.text && headingOf(line.text);
+    if (heading) headings.push({ ...heading, index, number: line.number });
+  }
+  return headings;
+}
+
+// 보고서를 한 번만 훑어 실제 본문이 있는 절과 그 절의 비교 대상을 묶는다.
+function evidenceIndex(lines, headings = headingsOf(lines)) {
+  const anchors = anchorsOf(headings);
+  const active = [];
+  let at = 0;
+  let content = false;
+  for (const [index, { text }] of lines.entries()) {
+    if (headings[at]?.index === index) {
+      const heading = headings[at++];
+      while (active.length && active.at(-1).level >= heading.level) active.pop();
+      if (heading.title === 'Baseline Comparison') heading.compared = new Set();
+      active.push(heading);
+      continue;
+    }
+    const current = active.at(-1);
+    if (current?.compared && /^[\s>*_+\x60.\d)-]*Criteria[*_\x60]*\s*[:：]/i.test(text)) {
+      // 새 항목이 시작되면 앞 항목으로 결과를 넘기지 않는다. 모호한 표기는 키를 해제한다.
+      const field = text.match(/^ {0,3}- Criteria: +(.+)$/);
+      current.key = field?.[1].trim().replace(/^\x60([^\x60]+)\x60$/, '$1');
+      continue;
+    }
+    const row = evidenceTableRow(text);
+    if (row && delimiterRow(row, evidenceTableRow(lines[index + 1]?.text ?? ''))) continue;
+    if (row && /^ {0,3}\|/.test(text) ? !row.some(evidenceBody) : !evidenceBody(text)) continue;
+    content = true;
+    for (const heading of active) heading.content = true;
+    if (current?.key) current.compared.add(current.key);
+  }
+  return { anchors, content };
+}
+
+// URL은 열지 않는다. 로컬 경로와 fragment는 분리한 뒤 한 번만 디코딩한다.
+function evidenceTarget(raw, number) {
+  const unsafe = () => { throw new InputError('unsafe-path', 'task.md', number); };
+  if (raw.startsWith('//') || /^[a-z][a-z0-9+.-]+:/i.test(raw)) return null;
+  const hash = raw.indexOf('#');
+  const file = hash < 0 ? raw : raw.slice(0, hash);
+  let relative, anchor;
+  try {
+    relative = decodeURIComponent(file.split('?')[0]);
+    anchor = hash < 0 ? null : decodeURIComponent(raw.slice(hash + 1));
+  } catch {
+    unsafe();
+  }
+  if (relative.startsWith('/') || /[\\:\x00-\x1f]/.test(relative)) unsafe();
+  const parts = relative.split('/').filter(part => part !== '.' && part !== '');
+  for (const part of parts) {
+    if (part === '..' || /[. ]$/.test(part) || /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part)) unsafe();
+  }
+  if (file && (!parts.length || relative.endsWith('/'))) return null;
+  return { parts, anchor };
+}
+
+// 첨부 파일은 lstat만 허용한다. 링크와 판독 오류를 파일 부재와 구분한다.
+function attachmentExists(directory, parts, number) {
   let current = directory;
-  const parts = relative.split(path.sep);
   for (const [index, part] of parts.entries()) {
     current = path.join(current, part);
     let entry;
     try {
-      entry = fs.lstatSync(current);
+      entry = fs.lstatSync(current, { throwIfNoEntry: false });
     } catch {
-      return false;
+      throw new InputError('unreadable', 'task.md', number);
     }
-    if (entry.isSymbolicLink()) return false;
+    if (!entry) return false;
+    if (entry.isSymbolicLink()) throw new InputError('link-in-path', 'task.md', number);
     if (index < parts.length - 1 ? !entry.isDirectory() : !entry.isFile()) return false;
   }
   return true;
+}
+
+// 결과의 형식·중복·누락은 별도 map 검사기가 판정한다. 여기서는 유효한 pass의 근거만 읽는다.
+function* passedEvidence(lines) {
+  let depth;
+  for (const { text, number } of lines) {
+    if (depth === undefined) {
+      const label = text.match(/^ {0,3}(?:- Validation Map:[ \t]*|(#{3,6}) Validation Map[ \t]*(?:#+[ \t]*)?)$/);
+      if (label) depth = label[1]?.length ?? 0;
+      continue;
+    }
+    const heading = headingOf(text);
+    if (heading && (!depth || heading.level <= depth)) break;
+    if (!depth && /^[-*+][ \t]+/.test(text) && !text.startsWith('- 검증: ')) break;
+    if (!/^ {0,3}- 검증: /.test(text)) continue;
+    const parts = text.trim().split(' · ');
+    if (parts.length !== 4 || parts[1] !== '결과: pass' || !parts[2].startsWith('근거: ') || parts[3] !== '예외: 없음') continue;
+    yield { key: parts[0].slice('- 검증: '.length), evidence: parts[2].slice('근거: '.length), number };
+  }
+}
+
+// Windows의 대소문자 별칭만 같은 보고서로 묶는다. 읽을 파일명은 인용한 철자를 유지한다.
+function reportIdentity(directory, standard) {
+  if (process.platform !== 'win32') return name => name;
+  const ids = new Map();
+  const names = new Map();
+  function fileId(name, number) {
+    if (ids.has(name)) return ids.get(name);
+    let stat;
+    try {
+      stat = fs.lstatSync(path.join(directory, name), { bigint: true, throwIfNoEntry: false });
+    } catch {
+      throw new InputError('unreadable', 'task.md', number);
+    }
+    const id = stat?.isFile() && stat.nlink === 1n && stat.ino !== 0n ? stat.dev + ':' + stat.ino : null;
+    ids.set(name, id);
+    return id;
+  }
+  return (name, number) => {
+    const id = fileId(name, number);
+    if (!id) return name;
+    if (!names.has(id)) {
+      // 표준 이름은 ASCII다. 파일시스템이 같은 항목으로 확인한 경우에만 표준 키를 쓴다.
+      const lower = name.replace(/[A-Z]/g, c => c.toLowerCase());
+      names.set(id, standard.has(lower) && id === fileId(lower, number) ? lower : name);
+    }
+    return names.get(id);
+  };
+}
+
+function checkEvidence(directory, lines, headings, rows, completion, expectedByKey, add, warnings) {
+  const titles = titleTrie(headings.map(h => h.title).filter(Boolean));
+  const reports = new Set(stages.filter(stage => stage !== 'commit-check' && stage !== 'refactor')
+    .map(stage => stage + '.md'));
+  reports.add('final-review.md');
+  const keyFor = reportIdentity(directory, new Set(['task.md', ...reports]));
+  const checks = [];
+  const citations = new Map();
+
+  function missing(item, reason) {
+    item.broken = true;
+    add('missing-evidence', item.number, reason);
+  }
+
+  function collect(evidence, number, stage, key) {
+    const visible = withoutCode(evidence, '\x00');
+    const links = new Set(linkTargets(visible));
+    const item = { number, stage, key, located: startsWithTitle(titles, visible.trimStart()),
+      manual: !stage && !links.size && !emptyEvidence(evidence) };
+    checks.push(item);
+    for (const raw of links) {
+      const target = evidenceTarget(raw.trim(), number);
+      if (!target) continue;
+      const { parts, anchor } = target;
+      if (parts.length > 1 || (parts.length && !/\.md$/i.test(parts[0]))) {
+        if (!attachmentExists(directory, parts, number)) missing(item, 'missing-file');
+        else if (anchor !== null) missing(item, 'unverified-anchor');
+        else item.located = true;
+        continue;
+      }
+      const filename = parts[0] ?? 'task.md';
+      const name = keyFor(filename, number);
+      if (stage) reports.add(name);
+      if (name !== 'task.md' && !reports.has(name)) {
+        missing(item, 'not-report');
+        continue;
+      }
+      if (!citations.has(name)) citations.set(name, { filename, refs: [] });
+      citations.get(name).refs.push({ item, anchor });
+    }
+  }
+  for (const [stage, row] of rows) {
+    if (row.status === 'passed') collect(row.evidence, row.number, stage);
+  }
+  for (const { key, evidence, number } of passedEvidence(completion?.lines ?? [])) {
+    if (expectedByKey.has(key)) collect(evidence, number, null, key);
+  }
+
+  // 같은 보고서를 한 번만 판독하고 다음 파일로 넘어갈 때 제목 인덱스를 놓는다.
+  // 별도 검사에 필요한 review·commit 원문만 같은 바이트로 재사용한다.
+  const special = new Map();
+  function report(name, filename, number) {
+    if (name === 'task.md') return evidenceIndex(lines, headings);
+    const known = name === 'review.md' || name === 'commit.md';
+    const label = known ? name : 'report.md';
+    try {
+      const body = readSibling(directory, filename, label);
+      if (known) special.set(name, body);
+      return body === null ? null : evidenceIndex(scan(body, label));
+    } catch (error) {
+      if (known || !(error instanceof InputError)) throw error;
+      throw new InputError(error.code, 'task.md', number);
+    }
+  }
+  for (const [name, { filename, refs }] of citations) {
+    const record = report(name, filename, refs[0].item.number);
+    for (const { item, anchor } of refs) {
+      if (!record) missing(item, 'missing-file');
+      else if (anchor === null) {
+        if (name === 'task.md') missing(item, 'missing-section');
+        else if (!record.content) missing(item, 'empty-report');
+        else item.located = true;
+      } else {
+        const section = record.anchors.get(anchor);
+        if (!section) missing(item, 'missing-section');
+        else if (!section.content) missing(item, 'empty-section');
+        else {
+          item.located = true;
+          if (name === 'test.md' && section.compared?.has(item.key)) item.compared = true;
+        }
+      }
+    }
+  }
+  for (const item of checks) {
+    if (item.broken) continue;
+    const expected = expectedByKey.get(item.key) ?? '';
+    const baseline = expected.includes('기준선') && /대비\s+새\s+실패\s+0(?!\d)/.test(expected);
+    if (baseline && !item.compared) missing(item, 'baseline-criteria');
+    else if (!item.located) {
+      if (item.manual) warnings.push({ code: 'manual-evidence', line: item.number });
+      else missing(item, item.stage ?? 'missing-location');
+    }
+  }
+  return name => special.has(name) ? special.get(name) : readSibling(directory, name);
 }
 
 // ISO 8601 시각(초·offset)을 초와 소수부로 바꾼다. 날짜·시각·offset이 범위 밖이면 null이다.
@@ -688,11 +914,7 @@ function checkTaskRecord(file, mode) {
   const lines = scan(text, 'task.md');
   const last = Math.max(1, lines.length);
 
-  const headings = [];
-  for (const [index, line] of lines.entries()) {
-    const heading = line.text && headingOf(line.text);
-    if (heading) headings.push({ ...heading, index, number: line.number });
-  }
+  const headings = headingsOf(lines);
   const matches = (item, heading) => heading.level === item.level &&
     (item.prefix ? heading.title === item.title || heading.title.startsWith(item.title + ' ') : heading.title === item.title);
   // 절 본문: 제목 다음 줄부터 다음 1·2단계 제목 전까지다.
@@ -765,16 +987,16 @@ function checkTaskRecord(file, mode) {
   // Criteria 값에서 기준 ID(`AC4a`면 `AC4`)를 한 번 모아 두고 AC마다 찾는다.
   const validation = section('Validation');
   const covered = new Set();
+  const expectedByKey = new Map();
   if (validation) {
     const { rows, error } = validationTable(validation.lines.map(({ text, number }) => ({ line: text, number })));
     if (error) {
       add('invalid-validation-table', error.number ?? validation.heading.number);
       if (error.duplicate) add('ac-without-validation', error.number, '표 중복');
     }
-    const seen = new Set();
-    for (const { criteria, number } of rows) {
-      if (seen.has(criteria)) add('duplicate-criteria', number);
-      seen.add(criteria);
+    for (const { criteria, number, expected } of rows) {
+      if (expectedByKey.has(criteria)) add('duplicate-criteria', number);
+      else expectedByKey.set(criteria, expected);
       const match = criteria.match(/^(AC\d+)[a-z]*$/);
       if (match) covered.add(match[1]);
     }
@@ -865,44 +1087,13 @@ function checkTaskRecord(file, mode) {
       }
     }
 
-    // passed 행의 근거 위치
-    const anchors = anchorsOf(headings);
-    const titles = titleTrie(headings.map(heading => heading.title).filter(Boolean));
-    for (const [stage, row] of rows) {
-      if (row.status !== 'passed') continue;
-      let located = false;
-      let broken = false;
-      const evidence = withoutCode(row.evidence, '\x00');
-      for (const raw of new Set(linkTargets(evidence))) {
-        const target = raw.trim();
-        if (!target || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(target) || target.startsWith('//')) continue;
-        if (target.startsWith('#')) {
-          if (anchors.has(decode(target.slice(1)))) located = true;
-          else {
-            add('missing-evidence', row.number, target);
-            broken = true;
-          }
-          continue;
-        }
-        const filePart = decode(target.split('#')[0].split('?')[0]);
-        if (!filePart) continue;
-        const relative = path.relative(directory, path.resolve(directory, filePart));
-        if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) continue;
-        if (existsInside(directory, relative)) located = true;
-        else {
-          add('missing-evidence', row.number, target);
-          broken = true;
-        }
-      }
-      if (!located && !broken) located = startsWithTitle(titles, evidence.trimStart());
-      if (!located && !broken) add('missing-evidence', row.number, stage);
-    }
+    const readReport = checkEvidence(directory, lines, headings, rows, completion, expectedByKey, add, warnings);
 
     // 판정 줄과 1단계 요청 줄. 요청 줄처럼 보이는 줄은 정확히 하나이고 형식이 맞아야 한다.
     const review = rows.get('review');
     if (review?.status === 'passed') {
       const judgment = judgmentIn(withoutCode(review.reason, ' '));
-      const reviewText = readSibling(directory, 'review.md');
+      const reviewText = readReport('review.md');
       if (!judgment) add('missing-review-line', review.number, '판정 줄');
       if (reviewText === null) {
         add('missing-review-line', review.number, 'review.md');
@@ -939,7 +1130,7 @@ function checkTaskRecord(file, mode) {
       const staging = completion && fieldIn(completion.lines, 'Staging');
       if (staging?.duplicate) add('missing-cleanup-record', staging.duplicate, 'Staging 중복');
       else if (!recorded(staging)) add('missing-cleanup-record', staging?.number ?? commitStatus.number, 'Staging');
-      const commitText = readSibling(directory, 'commit.md');
+      const commitText = readReport('commit.md');
       if (commitText === null) add('missing-cleanup-record', commitStatus.number, 'commit.md');
       else if (!cleanupRecorded(commitText)) add('missing-cleanup-record', commitStatus.number, 'commit.md Working File Cleanup');
     } else if (commitValue === 'skipped') {

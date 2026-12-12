@@ -52,12 +52,12 @@ node "<이 문서가 있는 디렉터리>/check-task-record.mjs" "<선택한 Tas
   - registration: [prj-memory-intake](bundled/memory-intake/guide.md#registration)·[prj-memory-plan](bundled/memory-plan/guide.md#artifacts)이 task.md를 쓴 뒤 실행한다. exit 0이 되기 전에는 등록·계획 완료로 보고하지 않는다.
   - completion: [Quality Gate](#quality-gate) 3단계에서 Validation 대조와 함께, ready를 쓰기 직전에 실행한다. registration 점검을 포함한다.
   - completion 재실행: Task를 done으로 쓴 직후 [완료 직후 Task 기록 재검사](#완료-직후-task-기록-재검사)를 적용한다.
-- 출력은 JSON 하나다: `{ status, mode, issues: [{ code, line, value? }], warnings: [{ code, line }] }`. `line`은 task.md의 줄 번호다. `value`에는 제목·키·칸 이름·단계 이름·링크 대상·다른 파일의 `파일:줄` 같은 짧은 값만 두고, 기록의 문단은 옮기지 않는다.
+- 출력은 JSON 하나다: `{ status, mode, issues: [{ code, line, value? }], warnings: [{ code, line }] }`. `line`은 task.md의 줄 번호다. 근거 오류의 `value`에는 고정 사유나 단계 이름만 둔다. 인용한 경로·앵커·쿼리·원문은 옮기지 않는다.
   - exit 0(`passed`): 문제가 없다. warnings는 있을 수 있다.
   - exit 1(`issues`): 아래 코드의 문제를 하나 이상 찾았다. registration이면 task.md를 고쳐 다시 실행한다. completion이면 blocked이고, 기록이나 해당 단계를 바로잡은 뒤 다시 실행한다.
-  - exit 2(`error`): 입력 오류다. 출력의 `error`는 `{ code, file?, line? }`이고, `file`은 `task.md`·`review.md`·`commit.md` 중 문제의 파일, `line`은 숨은 내용과 줄 구분 문자 오류에서 그 파일의 줄 번호다.
+  - exit 2(`error`): 입력 오류다. `error`는 `{ code, file?, line? }`이다. 기록 자체 오류는 해당 표준 기록과 줄, 일반 보고서의 판독 불가는 task.md의 인용 줄로 알린다.
     - `usage`: 인자가 빠졌거나 더 있거나 `--mode` 값이 다르다.
-    - 읽을 파일(task.md와, 필요할 때 같은 폴더의 review.md·commit.md): 파일 오류 코드(예: task.md가 없으면 `ENOENT`), `not-regular-file`, `link-in-path`(경로에 링크·junction), `too-large`(2 MiB 초과), `invalid-utf8`, `changed-during-read`, `unreadable`(오류 코드가 없는 읽기 실패). `internal`은 검사기의 예상하지 못한 예외다.
+    - 읽을 기록의 오류 코드(예: task.md가 없으면 `ENOENT`), `not-regular-file`, `unsafe-path`(로컬 절대 경로·상위 탈출 등), `link-in-path`(링크·junction), `hard-link`(여러 이름이 있는 보고서), `too-large`(파일당 2 MiB 초과), `invalid-utf8`, `changed-during-read`, `unreadable`. 예상하지 못한 오류는 `internal`이다.
     - 읽은 파일의 숨은 내용과 줄 구분: `html-block`, `unclosed-block`(닫히지 않은 코드 펜스·HTML 주석, 줄은 연 줄), `line-separator`(줄 끝이 아닌 CR, U+2028·U+2029). `html-block`은 인라인 코드 밖에서 `<` 뒤에 영문자·`!`·`?`가 오거나 `</` 뒤에 영문자가 오는 표기다. `</1`은 글자다. HTML 태그·주석·처리 명령·자동 링크를 열 수 있으므로 목록·인용 표시 뒤나 줄 중간도 해당한다. 줄 맨 앞에서 연 HTML 주석이 닫힌 뒤 같은 줄에 글이 있어도 해당한다.
     - 줄 맨 앞에서 열어 닫은 HTML 주석 줄은 빈 줄로 보고, 인라인 코드 안의 표기는 글자로 본다. 인라인 코드는 같은 길이의 백틱 열로 닫힌 부분이다. 홀수 개의 백슬래시 바로 뒤 백틱은 코드를 열지 못하고, 코드를 닫는 백틱 앞의 백슬래시는 글자다. 코드 펜스는 정보 문자열에 백틱이 있는 백틱 줄로는 열리지 않고, 닫는 줄의 펜스 뒤에는 공백·탭만 올 수 있다(CommonMark).
     - 0열 ATX 제목 다음에 4칸 이상 들여쓴 코드 블록, 홀수 개 백슬래시 바로 뒤의 꺾쇠, 같은 줄에서 `](<`로 시작해 꺾쇠와 링크 전체가 닫힌 대상은 HTML 표기가 아니다. 목록이나 문단을 잇는 들여쓰기, 또는 닫히지 않은 링크는 기존 검사 범위에 둔다.
@@ -77,7 +77,7 @@ node "<이 문서가 있는 디렉터리>/check-task-record.mjs" "<선택한 Tas
 | registration | `workflow-row` | Workflow 표가 없거나 열이 `Stage \| Applicability \| Reason / Trigger \| Status \| Evidence`가 아니다. 표준 단계 행이 없거나 두 번 있거나 순서가 다르다. 커스텀 단계 이름이 표준 단계와 겹치지 않는 소문자 kebab-case가 아니다. skipped 행의 Reason / Trigger가 비었다(`없음`·`-`·`—`도 빈 것으로 본다). 값은 단계 이름이고, 순서가 다르거나 두 번 있으면 끝에 ` 순서`·` 중복`을 붙인다. 표가 없으면 `표`, 열이 다르면 `열`, Workflow 절에 표가 둘 이상이면 둘째 표의 머리 행 줄에 `표 중복`이다 |
 | completion | `invalid-enum` | 위에 더해 Completion Check의 `Verdict`가 `pending / ready / blocked` 하나가 아니거나 없다. 두 번 있으면 둘째 줄에 `Verdict 중복`을 알린다 |
 | completion | `incomplete-at-done` | `## Status: done`인데 Verdict가 ready가 아니거나, Commit Status가 committed·skipped가 아니거나, 필수 단계가 passed가 아니거나, 다른 단계가 passed·skipped가 아니다(값: `Verdict`·`Commit Status`·단계 이름) |
-| completion | `missing-evidence` | passed 행의 Evidence에 근거 위치가 없다(값: 단계 이름). 근거 위치는 이 Task 폴더 안의 있는 파일을 가리키는 상대 링크, task.md에 있는 제목을 가리키는 `#앵커` 링크, 칸 맨 앞에 쓴 task.md 제목(예: `Completion Check`)이다. 폴더 안 링크가 가리키는 파일이 없거나 `#앵커`에 맞는 제목이 없으면 그 링크 대상을 값으로 알린다. 폴더 밖 링크·URL·다른 파일의 앵커는 확인하지 않고 근거로 세지 않는다 |
+| completion | `missing-evidence` | Workflow의 passed 행 또는 Validation Map의 pass 줄에서 [완료 근거](#완료-근거)를 찾지 못했다. 원래 줄과 사유를 확인하고 실제 보고서를 보완한 뒤 다시 검사한다 |
 | completion | `missing-review-line` | review 행이 passed인데 그 행에 형식이 맞는 [판정 줄](review.md#review-applicability)이 없거나(값: `판정 줄`), 같은 폴더에 review.md가 없거나(값: `review.md`), review.md의 [1단계 요청 줄](review.md#request-and-result)이 없거나(값: `1단계 요청`) 둘 이상이거나(값: `review.md:<둘째 줄> 중복`) 형식이 틀리다(값: `review.md:<줄>`). 요청 시각이 `미확인(…)`이고 판정 줄 끝에 ` · 시점: 첫 리뷰 뒤`가 없으면 review.md의 인라인 코드 밖에 이유가 빈 칸이 아닌 `순서 미확인(<이유>)` 기록이 있어야 한다(값: `순서 미확인`) |
 | completion | `judgment-after-request` | 판정 시각이 review.md 1단계 요청 줄의 시각과 같거나 늦다(값: `review.md:<줄>`). offset을 반영하고 소수초 자릿수를 맞춰 비교한다. 판정 줄이 여럿이면 형식이 맞는 마지막 줄을 쓴다. ` · 시점: 첫 리뷰 뒤`가 붙은 판정 줄은 비교하지 않는다. Review Inputs의 `최초 실제 요청:` 보정 줄([차수 기록](review.md#review-round-history))은 보지 않으므로, 그 줄이 있으면 실행 담당이 그 시각으로 순서를 따로 판단한다 |
 | completion | `missing-cleanup-record` | Commit Status가 committed인데 Completion Check `Staging`이 없거나 초기 문구(`아직 수행하지 않음`)나 템플릿 안내(`{`로 시작)이거나, 같은 폴더 commit.md에 Working File Cleanup 기록(그 제목 아래 내용이나 `- Working File Cleanup:` 값. 템플릿 안내만 있으면 기록이 아니다)이 없다. skipped인데 Completion Check `Working File Cleanup`이 없거나 초기 문구·템플릿 안내다(값: 필드 이름). 필드가 두 번 있으면 둘째 줄에 값 끝 ` 중복`을 붙인다 |
@@ -90,14 +90,22 @@ node "<이 문서가 있는 디렉터리>/check-task-record.mjs" "<선택한 Tas
 - Validation 절에는 표 한 개와 데이터 행을 하나 이상 둔다. 머리 행·구분 행·각 데이터 행은 양끝에 파이프가 있고 열 수가 같다. 구분 행의 각 칸에는 하이픈이 3개 이상 필요하며 양끝에 정렬 표시 `:`를 붙일 수 있다. 머리 행의 `Criteria` 열은 정확히 하나다. 이 열의 값은 앞뒤 공백을 제거한 뒤 비어 있지 않고 서로 달라야 한다. 분리된 표 행은 허용하지 않는다.
 - Validation에서는 파이프 바로 앞의 연속 백슬래시가 홀수이면 마지막 하나가 파이프를 문자로 만든다. 짝수이면 파이프는 구분자다. 문자로 처리한 파이프는 행을 닫지 않는다. Workflow 등 다른 표에서는 종전처럼 바로 앞이 백슬래시인 파이프를 나누지 않는다. 탭을 4칸 단위로 펼쳐 4칸 이상 들여쓴 줄은 표 행이 아니다.
 - Task 기록 검사는 registration과 completion에서 표 구조·중복 위반을 exit 1로 알린다. [Validation 대조](#validation-대조)는 같은 표에서 구조 오류면 exit 2, 중복 Criteria나 결과 누락·실패는 exit 1이다. 결과와 예외의 대조는 완료 때만 수행한다.
-- 읽기 경계: 검사기는 선택한 task.md와 같은 폴더의 review.md·commit.md만 읽는다. review.md는 review 행이 passed일 때, commit.md는 Commit Status가 committed일 때만 연다. passed 행이 가리키는 Task 폴더 안의 파일은 있는지만 확인하고 내용을 읽지 않는다. 기록 속 링크나 명령을 실행하지 않으며, 파일을 쓰지 않는다.
-  - 파일을 열기 전에 경로를 위에서부터 구성요소마다 상태만 확인하고, 링크·junction이 있으면 열지 않고 `link-in-path`로 멈춘다. 하드 링크는 구별하지 않는다.
+- 읽기 경계: registration은 task.md만 읽는다. completion은 review가 passed이면 review.md, Commit Status가 committed이면 commit.md를 확인한다. 추가로 [완료 근거](#완료-근거)에 해당하는 직접 참조 보고서만 파일별로 한 번씩 읽는다. Windows에서는 인용한 파일명 그대로 열고 파일시스템에서 동일한 파일로 확인한 별칭만 한 번 판독한다. 링크를 재귀 탐색하거나 문서 속 명령을 실행하지 않는다. 어떤 모드도 파일을 쓰지 않는다.
+  - 파일을 열기 전에 경로 각 요소를 확인하고 링크·junction이 있으면 열지 않는다. 하드 링크로 연결된 보고서도 읽지 않는다.
   - Windows의 8.3 짧은 이름이나 subst 드라이브를 거친 경로는 실제 경로와 달라 `link-in-path`가 된다. 실제 긴 경로를 넘긴다.
   - 판정 줄 [도우미](review.md#review-applicability)는 인자로 받은 규약 파일 하나만 읽는다. 그 경로의 링크는 따라가 실제 파일을 해시한다.
 - 값 목록은 [Task Fields](conventions.md#task-fields)와 [Workflow](conventions.md#workflow) 정본, Verdict는 [템플릿](templates.md#task)과 위 Quality Gate 7단계와 같다. 정본의 값이 바뀌면 검사기와 그 테스트를 함께 고친다.
 - 검사기는 형식 이탈을 고치거나 추측해 해석하지 않는다. 실행 담당이 [템플릿](templates.md#task) 형식으로 고친 뒤 다시 실행한다. 과거 완료 기록은 이 검사를 통과시키려고 고치지 않는다.
 
 - Workflow 표의 마지막 행 바로 다음 줄은 빈 줄(ASCII 공백·탭만 있거나 0열에서 연 주석) 또는 제목이어야 한다. 그 밖의 줄은 `workflow-row`와 값 `표 행`으로 알린다. 표 행은 칸마다 인라인 코드를 판정하며 백틱을 다른 칸까지 이어 붙이지 않는다.
+
+### 완료 근거
+
+- `check-validation-map.mjs`는 task.md 안의 행·결과·예외와 pass 근거의 빈 안내 값을 대조한다. 보고서 판독은 `check-task-record.mjs --mode completion`이 맡는다. 둘 다 통과하고 실행 담당이 실제 결과를 확인해야 ready로 진행한다.
+- passed의 Evidence와 pass의 근거에서 직접 인용한 Task 폴더 바로 아래의 [표준 단계 보고서](conventions.md#working-files)와 task.md 자체를 확인한다. 비표준 파일명은 passed 행의 Evidence에서 직접 인용한 같은 폴더의 Markdown만 보고서로 인정한다. map이 단독으로 가리킨 다른 md는 열지 않고 `not-report`로 알린다. 파일만 인용하면 본문이, `#절`을 지정하면 그 절의 본문이 있어야 한다. ATX 제목, 중복 제목의 `-1`·`-2` 접미, 퍼센트 인코딩을 지원한다. 다른 절의 내용, 제목·주석·표 머리·양식 안내만으로는 부족하다. TODO·TBD로 시작하는 안내는 콜론으로 설명을 붙이거나 밑줄·별표·백틱으로 감싸도 실제 결과로 세지 않는다. 여러 보고서를 인용하면 각 링크가 유효해야 한다.
+- Workflow에서 `Completion Check`처럼 task.md 제목으로 시작하는 표기는 유지한다. 일반 pass의 서술형 위치는 `manual-evidence` 경고로 구분해 실행 담당이 확인한다. 외부 URL만으로는 근거를 충족하지 않는다. 일반 첨부는 Task 내부 파일의 존재만 확인하고 본문이나 내부 앵커를 판독하지 않는다.
+- Expected Result가 기준선 대비 새 실패 0이면 test.md의 해당 `Baseline Comparison` 절과 정확한 `- Criteria: AC1` 같은 식별자 및 비교 기록을 요구한다. 결과는 해당 식별자 다음부터 다음 Criteria 또는 절 경계 전까지 확인한다. 다른 절·다른 Criteria·단순 서술로 대신하지 않는다.
+- 누락 파일·절, 비어 있는 보고서·절, 기준선 대상 불일치는 `missing-evidence`로 차단한다. 안전하게 읽지 못하면 exit 2로 보류한다. 경로와 앵커를 추측해 고치거나 증거를 새로 만들지 않는다. map의 오류에는 줄과 코드, 짧은 AC 식별자만 표시한다. 자유 형식의 Criteria는 비교에만 사용한다.
 
 ### 완료 직후 Task 기록 재검사
 

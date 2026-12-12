@@ -214,7 +214,7 @@ Validation에는 `Criteria` 헤더가 있는 Markdown 표를 둔다. 섹션 제�
   - `fail`: 충족하지 못했다. 제품 동작 때문에 검사가 막혔거나 실행한 명령이 오류·timeout으로 끝났으면, 아래 `미실행`의 근거가 없는 한 `fail`이다. 미실행이나 대체로 바꾸지 않는다. 실패를 남긴 채 마무리하는 길은 [Failed Criteria Closure](conventions.md#failed-criteria-closure)뿐이다.
   - `미실행`: 실행하지 않았거나, 실행 환경·도구·권한 때문에 수행할 수 없었다. 오류·timeout을 이 값으로 쓰려면 원인이 실행 환경·도구·권한이라는 근거를 `근거`에 둔다.
   - 한 행에 명령이 여럿이면 하나라도 `fail`이면 `fail`이다. `fail`이 없고 하나라도 `미실행`이면 `미실행`이다.
-- `근거`: 결과를 확인한 단계 보고의 상대 링크와 절, 또는 Task 안 위치다. `기준선 대비 새 실패 0`을 선언한 행의 `pass`는 비교 근거와 새 실패 0건을 확인한 뒤 `예외: 없음`으로 쓰고, 근거는 해당 Criteria의 [Baseline Comparison](#baseline-comparison) 절(예: `./test.md#baseline-comparison`)에 연결한다.
+- `근거`: 결과를 확인한 단계 보고의 상대 링크와 절(예: `[검증](./test.md#회귀-검사)`), 또는 Task 안 위치다. 보고서와 인용한 절에 실제 결과를 적는다. [완료 근거](commit-check.md#완료-근거) 검사는 서술형 근거의 의미까지 판정하지 않는다. 기준선 대비 새 실패 0을 선언한 행은 같은 Criteria의 비교 결과와 새 실패 0건을 확인한 뒤 `pass`와 `예외: 없음`을 쓴다. 근거는 test.md 안의 [Baseline Comparison](#baseline-comparison) 절로 연결한다(예: `./test.md#baseline-comparison`, 같은 제목의 두 번째 절은 `./test.md#baseline-comparison-1`). 해당 절 안에 Validation 행과 같은 `- Criteria: AC1` 등 식별자와 실제 비교 근거를 둔다.
 - `예외`
   - `pass`와 `fail`은 `없음`이다.
   - `미실행`은 아래 둘 중 하나를 적는다. 둘 다 없으면 `없음`으로 쓰고, 그 행은 Quality Gate에서 blocked다.

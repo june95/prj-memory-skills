@@ -236,6 +236,17 @@ function matchingResult(line, matches) {
   if (resultSeparator.test(line)) return line.split(resultSeparator).find(matches);
 }
 
+// 빈칸·양식 안내를 수기 근거로 취급하지 않는다.
+function emptyEvidence(value) {
+  // 강조 표시는 단어 경계가 아닌 밑줄을 포함한다. 양끝만 선형으로 벗긴다.
+  const text = value.trim();
+  let start = 0, end = text.length;
+  while (start < end && /[\x60*_\s]/.test(text[start])) start++;
+  while (end > start && /[\x60*_\s]/.test(text[end - 1])) end--;
+  const plain = text.slice(start, end);
+  return !plain || /^(?:\{|<|아직 수행하지 않음|아직 대조하지 않음|(?:TODO|TBD)(?![a-z0-9])|(?:없음|-|—)$)/i.test(plain);
+}
+
 function validationResults(lines) {
   // 닫는 #와 뒤 공백을 한 묶음으로 둬 같은 라벨을 받으면서 역추적을 줄 길이에 비례하게 둔다.
   const mapLabel = /^ {0,3}(?:- Validation Map:[ \t]*|#{3,6} Validation Map[ \t]*(?:#+[ \t]*)?)$/;
@@ -289,12 +300,13 @@ function validationResults(lines) {
     const valid = parts.length === keys.length && keys.every((key, index) =>
       parts[index].startsWith(key) && parts[index].slice(key.length).trim() &&
       parts[index].slice(key.length) === parts[index].slice(key.length).trim());
-    const [criteria, result, , exception] = valid
+    const [criteria, result, evidence, exception] = valid
       ? parts.map((part, index) => part.slice(keys[index].length))
       : [criteriaOf(line)];
     let code;
     if (!valid || !['pass', 'fail', '미실행'].includes(result)) code = 'invalid-result';
     else if (result !== '미실행' && exception !== '없음') code = 'invalid-exception';
+    else if (result === 'pass' && emptyEvidence(evidence)) code = 'missing-evidence';
     else if (result === 'fail') code = 'failed-validation';
     else if (result === '미실행' && exception === '없음') code = 'unexecuted-without-exception';
     else if (result === '미실행' && !validException(exception)) code = 'invalid-exception';
@@ -321,7 +333,11 @@ function compare(text) {
   const results = validationResults(completion);
   const relabel = results.some(row => row.code === 'invalid-map-label');
   const issues = [];
-  const add = (code, { criteria, number }) => issues.push({ code, criteria, line: number });
+  // 비교에는 원래 값을 쓰고, 진단에는 짧은 AC 식별자만 내보낸다.
+  const add = (code, { criteria, number }) => {
+    const safe = criteria && criteria.length <= 80 && /^(?:AC\d+[a-z]*|\(AC\d+[a-z]*\))$/.test(criteria);
+    issues.push({ code, criteria: safe ? criteria : null, line: number });
+  };
   const criteria = new Set();
   for (const row of rows) {
     if (criteria.has(row.criteria)) add('duplicate-criteria', row);
