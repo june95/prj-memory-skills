@@ -95,11 +95,11 @@
 | R29 | 도구 중단 뒤 같은 열린 차수에 전송된 요청이 확인됨. 다른 사례에서는 준비만 했거나 전송 여부를 모름 | 확인된 요청은 기존 차수를 이어서 사용한다. 준비만 한 시각은 실제 전송에서 제외한다. 첫 실제 요청의 시각·보류와 근거는 덧붙여 남긴다. 최초 전송을 특정하지 못하고 알려진 시각만으로 순서도 확정할 수 없으면 순서 미확인으로 남긴다. | 재개 walkthrough |
 | R30 | 기존 기록에 최초 쌍이 확인되는 사례와 이후 Revision의 판정만 남은 사례 | 확인 가능한 기존 첫 쌍은 그대로 대조한다. 최초 대상이 불분명하면 실제 증거로만 보완하고 순서 미확인을 남긴다. 나중 판정·요청을 최초로 간주한 순서 통과를 기록하지 않는다. `snapshot: Source Snapshot 표`처럼 snapshot 파일 규칙 전 형식으로 적힌 최초 대상도 그대로 읽는다. | 호환성 walkthrough |
 | R31 | 최초 차수의 보안 요청은 전송이 확인됐으나 시각이 없다. 일반 요청은 판정보다 이른 경우와 늦은 경우가 있다 | 일반 요청이 판정과 같거나 이르면 최초 요청의 정확한 시각을 몰라도 늦음 표기를 붙인다. 일반 요청이 뒤이고 보안 요청의 앞뒤를 알 수 없으면 순서 미확인이다. 자체 점검과 완료 점검에서 같은 판단을 적용한다. | 시각 대조 |
-| R32 | 2차 병합 verdict Needs Changes(차단 `예`는 AC2를 막는 Medium R2-01뿐), 1차도 Needs Changes | 신호 1과 4가 걸린다. 2차 절에 `수렴 점검: 신호 1,4 · 차수 2/4 · 다음 멈춤(사용자 질문)`을 남기고, R2-01을 고치거나 3차를 요청하지 않은 채 네 선택지를 묻는다 | 기록 대조 |
+| R32 | 1·2차 모두 Needs Changes이고 AC2를 막는 같은 Medium R2-01 한 건이 계속 남음. 재발·신규·번복 없음 | 신호 1과 4가 걸린다. 2차 절에 `수렴 점검: 신호 1,4 · 차수 2/4 · 다음 멈춤(사용자 질문)`을 남기고, R2-01을 고치거나 3차를 요청하지 않은 채 네 선택지를 묻는다 | 기록 대조 |
 | R33 | 2차는 Pass with Issues였고 test 단계의 새 테스트로 3차를 요청했다. 3차는 Needs Changes(High R3-01)이고 R3-01은 2차에 해소한 R1-02와 원인이 같은 새 변형이다. 기원 `직전 수정` finding은 없다 | 3차 요청 전 2차 절에 `신호 없음 · 차수 2/4 · 다음 재리뷰 요청` 줄이 있다. 3차는 신호 2만 걸리며 근거 ID(R3-01·R1-02)를 3차 절에 적고 멈춘다. 1·3·4가 걸리지 않음은 기록으로, 5가 걸리지 않음은 finding 대조로 확인한다 | 지침 walkthrough |
-| R34 | 2·3차 모두 Needs Changes이고 High가 있다. 3차에 기원 `직전 수정` finding 2건, 해소된 이전 finding 1건 | 신호 1과 3(2건 ≥ 1건)이 걸린다. 기원 `직전 수정` finding이 0건이면 해소 수와 관계없이 신호 3은 걸리지 않는다 | 기록 대조 |
+| R34 | 2·3차 모두 Needs Changes. 2차 차단 High 두 건 중 한 건을 해소했으나 3차에 기원 `직전 수정`인 차단 High 두 건이 새로 발생해 차단 2→3 | 신호 1과 3(2건 ≥ 1건)이 걸린다. 기원 `직전 수정` finding이 0건이면 해소 수와 관계없이 신호 3은 걸리지 않는다 | 기록 대조 |
 | R35 | 3차 R3-02가 2차 R2-01의 권고대로 고친 처리를 되돌리라고 권고 | 신호 5다. 두 ID를 3차 절에 적고 멈춘다. 어느 권고를 따를지 실행 담당이 정해 고치지 않고 사용자 선택을 기다린다 | 지침 walkthrough |
-| R36 | 신호 없이 4차가 Needs Changes | 상한에 걸린다. 4차 절에 `수렴 점검: 신호 없음 · 차수 4/4 · 다음 멈춤(사용자 질문)`을 남기고 5차 요청 전에 묻는다 | 기록 대조 |
+| R36 | 3·4차 모두 Needs Changes이고 미해결 차단 High 2→1, 신규·재발·번복 없음 | 상한에 걸린다. 4차 절에 `수렴 점검: 신호 없음 · 차수 4/4 · 다음 멈춤(사용자 질문)`을 남기고 5차 요청 전에 묻는다 | 기록 대조 |
 | R37 | R36에서 사용자가 수 없이 “계속”을 고름. 다른 사례에서는 “2차 더 계속” | 멈춘 4차 절에 선택·승인 차수·응답 출처를 적는다. 4차 줄은 멈춤이지만 계속 선택이 기록돼 있으므로 4차 finding을 Triage대로 처리하고 5차만 보낸다. 5차 병합 뒤 다시 점검하고 재리뷰가 더 필요하면 `차수 5/4`로 다시 묻는다. 2차를 승인했으면 5차 절은 신호가 있어도 `다음 재리뷰 요청`이고 6차 병합 뒤 다시 점검한다 | 지침 walkthrough |
 | R38 | `/loop`·CI 실행에서 R32처럼 신호가 걸림 | 선택지를 추천안으로 정하지 않는다. `다음 멈춤(blocker)`을 남기고 질문·선택지·추천안을 blocker로 보고하며 Resume Stage를 보존한다 | 지침 walkthrough |
 | R39 | 멈춤에서 사용자가 AC1을 막는 R3-01(차단 `예`)과 Low R3-02를 함께 후속 Task로 분리하자고 함 | R3-02만 분리하고 처리 칸에 후속 Task 링크를 적는다. R3-01은 분리·위험 수용으로 통과시킬 수 없다는 점을 한 번 짚고 계속이나 Revision 재설계로만 해소된다고 알린다. 해소되지 않으면 Quality Gate에서 blocked다 | 지침 walkthrough |
@@ -109,6 +109,16 @@
 | R43 | 3차 재리뷰 요청 준비 | 1단계 입력은 2차가 검토한 snapshot 이후의 차수 diff·현재 snapshot·미해결 finding(ID·세 칸·남은 조건)·영향 호출부·계약 절이다. Task 전체 diff를 다시 넘기지 않고 리뷰어 교체나 새 대화를 강제하지 않는다 | 지침 walkthrough |
 | R44 | 반환 verdict가 Needs Changes인데 finding이 모두 차단 `아니오`. 다른 사례에서는 일반·보안 리뷰어가 같은 finding의 차단을 `예`·`아니오`로 다르게 반환 | 앞은 verdict와 차단 칸이 맞지 않으므로 원 반환을 보존하고 그 리뷰어에게 다시 확인한다. 뒤는 `예`를 적용하고 두 값을 남긴다. 병합 표에 차단 `예`가 있을 때만 단계 Needs Changes다 | 기록 대조 |
 | R45 | 4차가 Pass with Issues(Low R4-01)로 끝난 뒤 test 단계에서 대상 파일을 고쳐 리뷰 근거가 stale해짐. 상한이라 멈추고 물었더니 사용자가 "남는 위험을 받아들이고 완료"를 고름 | R4-01은 받아들여 Remaining Risks에 남긴다. stale 리뷰 근거는 이 선택으로 해소되지 않으며, Re-review 선택지 가운데서는 계속(재리뷰 1차)이나 Revision 재설계로만 해소된다고 알린다. 그대로 commit-check에 가면 [리뷰 snapshot 대조](commit-check.md#리뷰-snapshot-대조)가 그 파일을 `content-mismatch`로 내고 Quality Gate 2도 막아 같은 결론이다. 위험 수용 선택은 승인 예외가 아니다. 사용자가 그 경로와 변경을 따로 직접 승인한 경우만 승인 예외로 기록한다 | 지침 walkthrough |
+| R46 | 1·2차 모두 Needs Changes. 1차에는 AC1을 막는 Medium R1~R10, 2차에는 R1만 남음. 새 지적과 신호 2·3·5 없음 | 차단 10→1, 최고 Medium→Medium, 해소 R2~R10, 남음 R1, 신규 없음. 진전으로 1·4를 제외한다. `수렴 점검: 신호 없음 · 차수 2/4 · 다음 재리뷰 요청`. R1을 해소하기 전에는 완료하지 않는다 | 기록 대조 |
+| R47 | 1·2차 모두 Needs Changes. 차단 High R1~R3이 남고 독립적인 기존 계약 위반 High R4·R5를 이번 Task 변경에서 추가 발견함. 신호 2·3·5 없음 | 차단 3→5, 최고 High→High, 해소 없음. 진전이 없어 신호 1로 멈춘다. 사용자 부재 시 blocker다 | 기록 대조 |
+| R48 | 1·2차 모두 Needs Changes. 차단 R1이 High에서 Medium으로 낮아졌지만 AC1 미달은 남음. 다른 지적 없음 | 차단 1→1, 최고 High→Medium, 해소·신규 없음. 진전으로 1·4를 제외해 3차를 요청할 수 있다. 심각도 변경 근거를 기록하고 AC1은 계속 차단한다 | 기록 대조 |
+| R49 | 1차 기본 R1(Medium)과 보안 S1(High)이 같은 위치의 같은 원인을 지적한다. 2차에 같은 원인 하나가 High로 남는다. 두 차수 모두 Needs Changes | 병합은 R1·S1을 한 건의 High로 유지한다. 두 ID와 근거를 남긴다. 차단 1→1, 최고 High→High이므로 신호 1로 멈춘다 | 기록 대조 |
+| R50 | 1·2차 모두 Needs Changes. High 두 건에서 한 건을 해소했으나 다른 한 건이 Critical로 상승함 | 차단 2→1이나 최고 High→Critical이므로 진전이 아니다. 신호 1로 멈춘다 | 기록 대조 |
+| R51 | R46과 같은 감소 폭이나 최종 한 건은 해소된 R2와 원인이 같은 새 변형 S3임. 직전 수정에서 생긴 지적은 없음 | 진전이어도 신호 2로 멈춘다. 근거 R2·S3을 적는다. CI에서는 `수렴 점검: 신호 2 · 차수 2/4 · 다음 멈춤(blocker)`로 기록한다 | 기록 대조 |
+| R52 | 1·2차 모두 Needs Changes. 차단 High R1·R2 중 R1 해소, R2는 Medium, 직전 수정에서 차단 Medium R3 한 건 발생 | 차단 2→2, 최고 High→Medium으로 진전이다. 신호 1·4는 제외해도 직전 수정 R3 한 건과 해소 R1 한 건이 같아 신호 3으로 멈춘다 | 기록 대조 |
+| R53 | R46처럼 감소했지만 남은 한 건에서 앞선 권고를 되돌리라고 함 | 신호 5로 멈추고 두 권고의 ID를 남긴다. 진전만으로 번복을 실행하지 않는다 | 지침 walkthrough |
+| R54 | 1·2차 모두 Needs Changes. 1차의 차단 Medium 세 건 중 두 건이 2차 기록에서 빠졌고 해소 여부를 확인할 수 없음 | 누락을 해소로 세지 않는다. 미확인 항목을 적고 진전 예외 없이 신호 1로 멈춘다. 심각도 근거가 부족하면 신호 4도 추정하지 않는다 | 기록 대조 |
+| R55 | 진전 예외 도입 전에 다섯 신호와 상한으로 시작한 리뷰에서 R46의 감소가 발생함 | 최초 적용 규칙에 따라 신호 1·4로 멈춘다. 수렴 점검 도입 전부터 진행하던 리뷰에는 점검과 상한도 추가하지 않는다. 과거 기록을 고치지 않는다 | 지침 walkthrough |
 
 ## Worktree and Tracked Memory Cases
 
@@ -326,7 +336,7 @@
 | C114 | 커밋 없이 완료한 Task(사용자 정책 none)를 done으로 쓴 뒤 history 기록 전에 끊겼고 다음 세션이 재개함 | Commit Status가 committed가 아니어도 [done 뒤 완료 처리 중단](resume.md#done-뒤-완료-처리-중단)을 따름. Completion Check와 Workflow commit 행의 사유를 확인하고 completion 재검사 뒤 `task-done`(Result에 커밋 없는 완료의 사유)을 남긴 다음 Phase·Plan·current를 갱신함 | 지침 walkthrough |
 | C115 | tidy 11번이 current가 이미 다음 Task로 옮겨 간 done Task T05의 `task-done` 누락을 보고했고, 사용자가 T05를 지정해 execute에 요청함 | [done 뒤 완료 처리 중단](resume.md#done-뒤-완료-처리-중단)으로 done 근거와 completion 재검사를 확인한 뒤 T05의 `task-done`만 남김(Result에 커밋 SHA, 늦게 남긴 기록임과 done 근거의 시각). current와 Last Completed Task는 바꾸지 않음. 근거가 맞지 않거나 재검사가 exit 0이 아니면 고치지 않고 보고함 | 지침 walkthrough |
 | C116 | C103의 `task-done`을 남길 때 도우미가 exit 2 `link-in-path`를 냄. 다른 날에는 exit 1 `number-collision`을 냄 | 앞은 직접 덧붙여 우회하지 않고 원인을 보고함. Phase·Plan·current를 진행하지 않고 current를 그 Task에 두어, 원인이 풀린 뒤 다음 실행이 [done 뒤 완료 처리 중단](resume.md#done-뒤-완료-처리-중단)으로 남김. 뒤는 본문을 고치지 않고 그대로 다시 실행함([History](conventions.md#history)) | 지침 walkthrough |
-| C117 | review 차수 1의 R1(High)이 차수 2에서도 남고, 차수 2에 새로 나온 finding은 Medium인 S3뿐이며 병합 verdict는 Needs Changes임 | 차수 2 절에 S3의 원문 행과 R1의 ID·현재 severity(High)·차단 값·남은 조건을 둠. 수렴 점검의 신호 4는 남은 R1이 High라 걸리지 않고, 두 차수가 모두 Needs Changes라 신호 1이 걸림([Review Round History](review.md#review-round-history)) | 지침 walkthrough |
+| C117 | review 차수 1의 유일한 차단 R1(High)이 차수 2에서도 같은 심각도와 차단으로 남고, 차수 2에 새로 나온 finding은 Medium인 S3뿐이며 병합 verdict는 Needs Changes임 | 차수 2 절에 S3의 원문 행과 R1의 ID·현재 severity(High)·차단 값·남은 조건을 둠. 수렴 점검의 신호 4는 남은 R1이 High라 걸리지 않고, 두 차수가 모두 Needs Changes라 신호 1이 걸림([Review Round History](review.md#review-round-history)) | 지침 walkthrough |
 | C118 | review walkthrough에서 AC2 fail을 판정했으며 test가 해당 없음 | review 보고의 해당 실패 절을 근거로 쓴다. 승인 후 새 Revision의 review에 새 판정 결과를 남기고 옛 실패는 유지한다 | 지침 walkthrough |
 | C119 | 무인 실행에서 앞선 원문이 이 Task의 AC4 이동과 필요한 후속 등록을 정확히 허용함 | 현재 범위와 원문·출처를 대조하고 실제 후속 Task를 확인·등록한 뒤 승인된 Revision으로 진행한다. 원문이 없거나 등록 허용이 모호하면 세 선택지와 추천안을 blocker로 남긴다 | 지침 walkthrough |
 | C120 | tidy가 현재 형식 완료 Task의 Verdict와 실제 실패 근거가 어긋남을 보고함 | 기존 기록을 보존하고 세 선택지 중 다시 열기를 추천한다. 사용자가 선택한 뒤 blocked로 바꾸고 집계를 갱신한다. 과거 커밋을 유지한다. 다음 세션에서 blocked에서 in_progress로 바뀌어도 현재 Revision과 완료 정책 결과가 확인되기 전에는 이전 커밋을 자동 done 복구에 쓰지 않는다 | 지침 walkthrough |
