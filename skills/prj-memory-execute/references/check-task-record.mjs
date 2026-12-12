@@ -216,6 +216,8 @@ function scan(text, label) {
   let opened = 0;
   let afterHeading = false;
   let inTable = false;
+  let inValidation = false;
+  const scanCells = line => inValidation ? validationCells(line)?.values : cells(line);
   const physical = text.split(/\r?\n/);
   for (const [index, raw] of physical.entries()) {
     const number = index + 1;
@@ -255,9 +257,11 @@ function scan(text, label) {
       lines.push(blank);
       continue;
     }
-    afterHeading = raw.startsWith('#') && Boolean(headingOf(raw));
-    const row = cells(raw);
-    inTable = Boolean(row) && (inTable || delimiterRow(row, cells(physical[index + 1] ?? '')));
+    const heading = headingOf(raw);
+    if (heading && heading.level <= 2) inValidation = heading.level === 2 && heading.title === 'Validation';
+    afterHeading = raw.startsWith('#') && Boolean(heading);
+    const row = scanCells(raw);
+    inTable = Boolean(row) && (inTable || delimiterRow(row, scanCells(physical[index + 1] ?? '')));
     if (raw.includes('<')) {
       const views = inTable ? row : [raw, ...(row ?? [])];
       if (views.some(s => containsHtml(withoutCode(s, '\x00')))) fail('html-block');
@@ -313,15 +317,83 @@ function cells(text) {
   return values.map(value => value.trim());
 }
 
+// 두 CLI를 각각 한 파일로 배포하므로 Validation 전용 판독 규칙은 같은 입력으로 회귀 검사한다.
+function validationCells(line) {
+  if (!line.includes('|') || /^(?: {4}| {0,3}\t)/.test(line)) return null;
+  const values = [];
+  let start = 0;
+  for (let i = line.indexOf('|'); i >= 0; i = line.indexOf('|', i + 1)) {
+    let slashes = 0;
+    while (line[i - slashes - 1] === '\\') slashes++;
+    if (slashes % 2) continue;
+    values.push(line.slice(start, i).trim().replaceAll('\\|', '|'));
+    start = i + 1;
+  }
+  if (!start) return null;
+  const left = /^ {0,3}\|/.test(line);
+  const right = /^[ \t]*$/.test(line.slice(start));
+  if (left) values.shift();
+  if (!right) values.push(line.slice(start).trim().replaceAll('\\|', '|'));
+  return { values, left, right };
+}
+
+function validationTable(lines) {
+  const result = { rows: [] };
+  const candidates = lines.map(({ line }) => validationCells(line));
+  const divider = row => row && row.values.length && row.values.every(value => /^:?-{3,}:?$/.test(value));
+  const start = candidates.findIndex((row, i) => row &&
+    (row.left || row.right || row.values.includes('Criteria') || divider(candidates[i + 1])));
+  // 첫 구조 오류로 통과를 막되 뒤에 남은 Criteria를 누락된 AC로 잘못 보고하지 않는다.
+  function invalid(index, message, duplicate = false) {
+    result.error ??= { number: lines[index]?.number, message, duplicate };
+    return result;
+  }
+  // 셀 trim()이 단독 CR이나 유니코드 줄 구분자를 지우기 전에 원래 물리 줄을 확인한다.
+  const broken = candidates.findIndex((row, i) => row && (row.left || row.right) && /[\r\u2028\u2029]/.test(lines[i].line));
+  if (broken >= 0) return invalid(broken, 'Validation 표 행에 줄 구분 문자가 있습니다');
+  if (start < 0) return invalid(start, 'Validation에 Criteria 헤더가 있는 단일 표가 필요합니다.');
+  const header = candidates[start];
+  const width = header.values.length;
+  const column = header.values.indexOf('Criteria');
+  if (!header.left || !header.right) invalid(start, 'Validation 표의 양끝에 파이프가 필요합니다');
+  if (column < 0 || column !== header.values.lastIndexOf('Criteria')) return invalid(start, '표에 Criteria 열이 한 개 필요합니다');
+  const rule = candidates[start + 1];
+  if (!rule) return invalid(start, 'Validation 표 구분 행이 필요합니다');
+  if (!divider(rule) || !rule.left || !rule.right || rule.values.length !== width) {
+    invalid(start + 1, 'Validation 표 구분 행 형식 오류');
+  }
+  let ended = false;
+  for (let i = start + 2; i < lines.length; i++) {
+    const row = candidates[i];
+    if (!row) {
+      ended = true;
+      continue;
+    }
+    const next = candidates[i + 1];
+    if (row.values.includes('Criteria') && divider(next) && next.values.length === row.values.length) {
+      return invalid(i, 'Validation 표 중복', true);
+    }
+    if (divider(row)) return invalid(i, 'Validation 표에 구분 행이 더 있습니다');
+    if (ended) {
+      if (row.left || row.right) return invalid(i, 'Validation 표 뒤에 분리된 표 행이 있습니다');
+      continue;
+    }
+    const criteria = row.values[column];
+    if (!row.left || !row.right || row.values.length !== width || !criteria) invalid(i, 'Validation 표 행 형식 오류');
+    if (criteria) result.rows.push({ criteria, number: lines[i].number });
+  }
+  return result.rows.length ? result : invalid(start, 'Validation 표에 데이터 행이 필요합니다');
+}
+
 const delimiterRow = (header, rule) => Boolean(rule && rule.length === header.length && rule.every(value => /^:?-+:?$/.test(value)));
 
 // 절 안의 표(머리 행과 구분 행이 있는 것)를 차례로 모두 찾는다. accept로 머리 행을 고를 수 있다.
-function tablesIn(lines, accept = () => true) {
+function tablesIn(lines) {
   const tables = [];
   for (let index = 0; index + 1 < lines.length; index++) {
     const header = cells(lines[index].text);
     const rule = header && cells(lines[index + 1].text);
-    if (!header || !delimiterRow(header, rule) || !accept(header)) continue;
+    if (!header || !delimiterRow(header, rule)) continue;
     const rows = [];
     let row = index + 2;
     for (; row < lines.length; row++) {
@@ -692,14 +764,18 @@ function checkTaskRecord(file, mode) {
   }
   // Criteria 값에서 기준 ID(`AC4a`면 `AC4`)를 한 번 모아 두고 AC마다 찾는다.
   const validation = section('Validation');
-  const validationTables = validation ? tablesIn(validation.lines, header => header.includes('Criteria')) : [];
-  if (validationTables.length > 1) add('ac-without-validation', validationTables[1].number, '표 중복');
   const covered = new Set();
-  if (validationTables.length) {
-    const [table] = validationTables;
-    const column = table.header.indexOf('Criteria');
-    for (const { values } of table.rows) {
-      const match = (values[column] ?? '').match(/^(AC\d+)[a-z]*$/);
+  if (validation) {
+    const { rows, error } = validationTable(validation.lines.map(({ text, number }) => ({ line: text, number })));
+    if (error) {
+      add('invalid-validation-table', error.number ?? validation.heading.number);
+      if (error.duplicate) add('ac-without-validation', error.number, '표 중복');
+    }
+    const seen = new Set();
+    for (const { criteria, number } of rows) {
+      if (seen.has(criteria)) add('duplicate-criteria', number);
+      seen.add(criteria);
+      const match = criteria.match(/^(AC\d+)[a-z]*$/);
       if (match) covered.add(match[1]);
     }
   }

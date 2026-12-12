@@ -3,8 +3,6 @@ import path from 'node:path';
 
 const headings = new Set(['Validation', 'Completion Check']);
 const boundary = ' · ';
-const divider = /^:?-{3,}:?$/;
-const outerPipes = /^ {0,3}\|.*\|[ \t]*$/;
 const limit = 2 * 1024 * 1024;
 
 // 이름 앞뒤에 영문자·숫자·밑줄이 붙지 않은 경우만 그 이름의 언급으로 본다(예: invalidation은 제외).
@@ -116,49 +114,72 @@ function sections(text) {
   return { sections, variants };
 }
 
-function cells(line) {
-  if (!line.includes('|') || /^(?: {4}|\t)/.test(line)) return [];
-  // GFM 표는 이스케이프되지 않은 파이프를 셀 구분자로 사용한다.
-  const values = line.trim().split(/(?<!(?<!\\)(?:\\\\)*\\)\|/);
-  if (values[0] === '') values.shift();
-  if (values.at(-1) === '') values.pop();
-  return values.map(value => value.trim().replaceAll('\\|', '|'));
+// 두 CLI를 각각 한 파일로 배포하므로 Validation 전용 판독 규칙은 같은 입력으로 회귀 검사한다.
+function validationCells(line) {
+  if (!line.includes('|') || /^(?: {4}| {0,3}\t)/.test(line)) return null;
+  const values = [];
+  let start = 0;
+  for (let i = line.indexOf('|'); i >= 0; i = line.indexOf('|', i + 1)) {
+    let slashes = 0;
+    while (line[i - slashes - 1] === '\\') slashes++;
+    if (slashes % 2) continue;
+    values.push(line.slice(start, i).trim().replaceAll('\\|', '|'));
+    start = i + 1;
+  }
+  if (!start) return null;
+  const left = /^ {0,3}\|/.test(line);
+  const right = /^[ \t]*$/.test(line.slice(start));
+  if (left) values.shift();
+  if (!right) values.push(line.slice(start).trim().replaceAll('\\|', '|'));
+  return { values, left, right };
 }
 
-function validationRows(lines = []) {
-  const candidates = lines.map(({ line }) => cells(line));
-  const tables = [];
-  for (let index = 0; index < candidates.length - 1; index++) {
-    const header = candidates[index];
-    const rule = candidates[index + 1];
-    if (header.length && rule.length === header.length && rule.every(value => divider.test(value))) {
-      tables.push(index);
-    }
+function validationTable(lines) {
+  const result = { rows: [] };
+  const candidates = lines.map(({ line }) => validationCells(line));
+  const divider = row => row && row.values.length && row.values.every(value => /^:?-{3,}:?$/.test(value));
+  const start = candidates.findIndex((row, i) => row &&
+    (row.left || row.right || row.values.includes('Criteria') || divider(candidates[i + 1])));
+  // 첫 구조 오류로 통과를 막되 뒤에 남은 Criteria를 누락된 AC로 잘못 보고하지 않는다.
+  function invalid(index, message, duplicate = false) {
+    result.error ??= { number: lines[index]?.number, message, duplicate };
+    return result;
   }
-  if (tables.length !== 1) throw new Error('Validation에 Criteria 헤더가 있는 단일 표가 필요합니다.');
-  const start = tables[0];
+  // 셀 trim()이 단독 CR이나 유니코드 줄 구분자를 지우기 전에 원래 물리 줄을 확인한다.
+  const broken = candidates.findIndex((row, i) => row && (row.left || row.right) && /[\r\u2028\u2029]/.test(lines[i].line));
+  if (broken >= 0) return invalid(broken, 'Validation 표 행에 줄 구분 문자가 있습니다');
+  if (start < 0) return invalid(start, 'Validation에 Criteria 헤더가 있는 단일 표가 필요합니다.');
   const header = candidates[start];
-  if (!outerPipes.test(lines[start].line) || !outerPipes.test(lines[start + 1].line)) {
-    throw new Error('Validation 표의 양끝에 파이프가 필요합니다.');
+  const width = header.values.length;
+  const column = header.values.indexOf('Criteria');
+  if (!header.left || !header.right) invalid(start, 'Validation 표의 양끝에 파이프가 필요합니다');
+  if (column < 0 || column !== header.values.lastIndexOf('Criteria')) return invalid(start, '표에 Criteria 열이 한 개 필요합니다');
+  const rule = candidates[start + 1];
+  if (!rule) return invalid(start, 'Validation 표 구분 행이 필요합니다');
+  if (!divider(rule) || !rule.left || !rule.right || rule.values.length !== width) {
+    invalid(start + 1, 'Validation 표 구분 행 형식 오류');
   }
-  const column = header.indexOf('Criteria');
-  if (column < 0 || column !== header.lastIndexOf('Criteria')) {
-    throw new Error('표에 Criteria 열이 한 개 필요합니다 (줄 ' + lines[start].number + ').');
-  }
-
-  const rows = [];
-  for (let index = start + 2; candidates[index]?.length; index++) {
-    const values = candidates[index];
-    if (!outerPipes.test(lines[index].line) || values.length !== header.length || !values[column]) {
-      throw new Error('Validation 표 행 형식 오류 (줄 ' + lines[index].number + ').');
+  let ended = false;
+  for (let i = start + 2; i < lines.length; i++) {
+    const row = candidates[i];
+    if (!row) {
+      ended = true;
+      continue;
     }
-    rows.push({ criteria: values[column], number: lines[index].number });
+    const next = candidates[i + 1];
+    if (row.values.includes('Criteria') && divider(next) && next.values.length === row.values.length) {
+      return invalid(i, 'Validation 표 중복', true);
+    }
+    if (divider(row)) return invalid(i, 'Validation 표에 구분 행이 더 있습니다');
+    if (ended) {
+      if (row.left || row.right) return invalid(i, 'Validation 표 뒤에 분리된 표 행이 있습니다');
+      continue;
+    }
+    const criteria = row.values[column];
+    if (!row.left || !row.right || row.values.length !== width || !criteria) invalid(i, 'Validation 표 행 형식 오류');
+    if (criteria) result.rows.push({ criteria, number: lines[i].number });
   }
-  if (!rows.length) throw new Error('Validation 표에 데이터 행이 필요합니다.');
-  if (lines.slice(start + 2 + rows.length).some(({ line }) => /^ {0,3}\|/.test(line) || /\|[ \t]*$/.test(line))) {
-    throw new Error('Validation 표 뒤에 분리된 표 행이 있습니다.');
-  }
-  return rows;
+  return result.rows.length ? result : invalid(start, 'Validation 표에 데이터 행이 필요합니다');
 }
 
 // 정규식이 받아들이는 값은 모두 `)`로 끝나고 줄 구분 문자가 없다. 이 둘을 먼저 확인해 긴 값의 역추적을 막는다.
@@ -293,7 +314,8 @@ function compare(text) {
     }
     return sectionsByName.get(name);
   };
-  const rows = validationRows(section('Validation'));
+  const { rows, error } = validationTable(section('Validation') ?? []);
+  if (error) throw new Error(error.number ? error.message + ' (줄 ' + error.number + ')' : error.message);
   const completion = section('Completion Check');
   if (!completion) throw new Error('Completion Check 섹션이 필요합니다.');
   const results = validationResults(completion);

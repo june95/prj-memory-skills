@@ -71,7 +71,9 @@ node "<이 문서가 있는 디렉터리>/check-task-record.mjs" "<선택한 Tas
 | registration | `invalid-metadata` | Metadata의 `Plan ID`·`Phase ID`·`Task ID`·`Type`·`Source`·`Blueprint Revision`·`Commit Policy` 줄이 없거나 두 번 있거나 값이 형식에 맞지 않는다(값: 키). 형식은 [Paths](conventions.md#paths)와 [Task Fields](conventions.md#task-fields)를 따른다. Plan ID는 `YYYY-MM-DD-{slug}`, Phase ID는 `P{2자리}-{slug}`, Task ID는 `P{2자리}-T{2자리}`, Revision은 1 이상의 정수, Commit Policy는 `auto / none / check_only`다. Type은 비지 않은 값이고, Source는 같은 줄의 값이나 바로 아래 들여쓴 목록이 있어야 한다 |
 | registration | `invalid-enum` | 상태 칸이 [Task Fields](conventions.md#task-fields)의 값 하나가 아니거나 그 칸이 없다(값: 칸 이름). `## Status:`, Workflow의 Applicability·Status 열, Progress의 `Commit Status`·`Resume Stage`를 본다. Resume Stage는 표준 단계, Workflow 표에 선언한 커스텀 단계, `없음` 중 하나다. `passed (…)`·`done(제한)`처럼 수식어나 괄호 설명을 붙인 값도 해당한다. Progress 필드가 두 번 있으면 둘째 줄에 값 끝 ` 중복`을 붙여 알린다 |
 | registration | `ac-id` | Acceptance Criteria의 최상위 목록 항목이 체크 상자(`- [ ] `·`- [x] `) 바로 뒤 `AC<번호>`로 시작하지 않거나, 같은 ID가 두 번 있거나, 항목이 하나도 없다(값: 중복 ID) |
-| registration | `ac-without-validation` | AC ID에 대응하는 Validation 표 행이 없다(값: AC ID). Criteria가 그 ID와 같거나 `AC4a`처럼 소문자 접미를 붙인 행이 대응한다. Validation 절에 `Criteria` 열이 있는 표가 없으면 모든 AC가 해당한다. 그런 표가 둘 이상이면 첫 표만 대조하고 둘째 표의 머리 행 줄에 값 `표 중복`을 알린다 |
+| registration | `ac-without-validation` | AC ID에 대응하는 Validation 표 행이 없다(값: AC ID). Criteria가 그 ID와 같거나 `AC4a`처럼 소문자 접미를 붙인 행이 대응한다. Criteria 열을 찾지 못하면 모든 AC가 해당한다. Criteria 표가 둘 이상이면 첫 표만 대조하고 둘째 표의 머리 행에 `표 중복`도 알린다 |
+| registration | `invalid-validation-table` | Validation 표의 구조가 잘못된 줄을 알린다. 표가 없으면 절 제목, 구분 행이나 데이터가 없으면 해당 표의 머리 행을 가리킨다. 아래 표 규칙은 completion에도 적용한다 |
+| registration | `duplicate-criteria` | 앞에서 쓴 Criteria 값이 다시 등장한 데이터 행이다. 같은 AC의 서로 다른 접미 값은 허용한다 |
 | registration | `workflow-row` | Workflow 표가 없거나 열이 `Stage \| Applicability \| Reason / Trigger \| Status \| Evidence`가 아니다. 표준 단계 행이 없거나 두 번 있거나 순서가 다르다. 커스텀 단계 이름이 표준 단계와 겹치지 않는 소문자 kebab-case가 아니다. skipped 행의 Reason / Trigger가 비었다(`없음`·`-`·`—`도 빈 것으로 본다). 값은 단계 이름이고, 순서가 다르거나 두 번 있으면 끝에 ` 순서`·` 중복`을 붙인다. 표가 없으면 `표`, 열이 다르면 `열`, Workflow 절에 표가 둘 이상이면 둘째 표의 머리 행 줄에 `표 중복`이다 |
 | completion | `invalid-enum` | 위에 더해 Completion Check의 `Verdict`가 `pending / ready / blocked` 하나가 아니거나 없다. 두 번 있으면 둘째 줄에 `Verdict 중복`을 알린다 |
 | completion | `incomplete-at-done` | `## Status: done`인데 Verdict가 ready가 아니거나, Commit Status가 committed·skipped가 아니거나, 필수 단계가 passed가 아니거나, 다른 단계가 passed·skipped가 아니다(값: `Verdict`·`Commit Status`·단계 이름) |
@@ -85,7 +87,9 @@ node "<이 문서가 있는 디렉터리>/check-task-record.mjs" "<선택한 Tas
 - 요청 줄은 review.md의 코드 펜스·HTML 주석 밖에서 `1단계 요청:`으로 시작하는 줄이다. 목록·인용 표시 뒤에 둔 줄도 센다. 이런 줄은 하나뿐이어야 하고, 줄 전체가 `1단계 요청: <시각 또는 미확인(<이유>)> · 보류: <비지 않은 값>`이어야 한다. 형식이 틀린 줄을 건너뛰고 다른 줄로 대신 비교하지 않는다. 재리뷰 요청은 [차수 기록](review.md#review-round-history)에 남기고 이 형식의 줄을 더하지 않는다.
 - 두 줄의 시각은 실제 날짜·시각이어야 한다. 월·일(윤년 반영)·시·분·초와 offset이 범위를 벗어나면 형식이 틀린 줄이다.
 - 검사기가 보는 필드 줄(`- 키: 값`. Metadata 키, Progress의 Commit Status·Resume Stage, Completion Check의 Verdict·Staging·Working File Cleanup)은 절마다 하나다. 다른 글머리표(`*`·`+`), 순서 목록·인용 표시, 1~3칸 들여쓰기 뒤에 같은 키와 콜론이 있으면 같은 필드로 센다. 굵게 표시한 키는 세지 않는다. 둘 이상이면 둘째 줄을 알리고 어느 값도 판정에 쓰지 않는다. 그런 변형 줄 하나뿐이면 값이 형식에 맞지 않는 것으로 본다.
-- 표 칸은 GFM처럼 나눈다. 바로 앞이 백슬래시인 파이프는 칸 구분자가 아니다. 탭을 4칸 단위로 펼쳐 4칸 이상 들여쓴 줄은 표 행이 아니다.
+- Validation 절에는 표 한 개와 데이터 행을 하나 이상 둔다. 머리 행·구분 행·각 데이터 행은 양끝에 파이프가 있고 열 수가 같다. 구분 행의 각 칸에는 하이픈이 3개 이상 필요하며 양끝에 정렬 표시 `:`를 붙일 수 있다. 머리 행의 `Criteria` 열은 정확히 하나다. 이 열의 값은 앞뒤 공백을 제거한 뒤 비어 있지 않고 서로 달라야 한다. 분리된 표 행은 허용하지 않는다.
+- Validation에서는 파이프 바로 앞의 연속 백슬래시가 홀수이면 마지막 하나가 파이프를 문자로 만든다. 짝수이면 파이프는 구분자다. 문자로 처리한 파이프는 행을 닫지 않는다. Workflow 등 다른 표에서는 종전처럼 바로 앞이 백슬래시인 파이프를 나누지 않는다. 탭을 4칸 단위로 펼쳐 4칸 이상 들여쓴 줄은 표 행이 아니다.
+- Task 기록 검사는 registration과 completion에서 표 구조·중복 위반을 exit 1로 알린다. [Validation 대조](#validation-대조)는 같은 표에서 구조 오류면 exit 2, 중복 Criteria나 결과 누락·실패는 exit 1이다. 결과와 예외의 대조는 완료 때만 수행한다.
 - 읽기 경계: 검사기는 선택한 task.md와 같은 폴더의 review.md·commit.md만 읽는다. review.md는 review 행이 passed일 때, commit.md는 Commit Status가 committed일 때만 연다. passed 행이 가리키는 Task 폴더 안의 파일은 있는지만 확인하고 내용을 읽지 않는다. 기록 속 링크나 명령을 실행하지 않으며, 파일을 쓰지 않는다.
   - 파일을 열기 전에 경로를 위에서부터 구성요소마다 상태만 확인하고, 링크·junction이 있으면 열지 않고 `link-in-path`로 멈춘다. 하드 링크는 구별하지 않는다.
   - Windows의 8.3 짧은 이름이나 subst 드라이브를 거친 경로는 실제 경로와 달라 `link-in-path`가 된다. 실제 긴 경로를 넘긴다.

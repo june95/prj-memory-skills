@@ -685,6 +685,93 @@ function expectRecord({ run }, exit, issues = [], warnings = []) {
   return result;
 }
 
+test('standalone checkers agree on Validation table boundaries, escapes and keys', t => {
+  const { root, skill } = installedExecute(t);
+  const base = registeredTask(root);
+  const original = base.match(/^\| Criteria \|[\s\S]*?^\| AC2 \| .*$/m)[0];
+  const header = '| Criteria | Method |';
+  const rule = '| :--- | ---: |';
+  const rows = ['| AC1 | first |', '| AC2 | second |'];
+  const table = [header, rule, ...rows].join('\n');
+  // 두 파일을 각각 따로 복사한다. 이웃 스크립트나 개발 저장소가 없어도 실행할 수 있어야 한다.
+  const standalone = name => {
+    const file = path.join(root, 'tools', name, name);
+    write(file, fs.readFileSync(path.join(skill, 'references', name)));
+    return file;
+  };
+  const record = recordRunner(root, standalone('check-task-record.mjs'));
+  const map = standalone('check-validation-map.mjs');
+  const result = key => '  - 검증: ' + key + ' · 결과: pass · 근거: test.md · 예외: 없음';
+  const pair = (input, { issue, row, keys = ['AC1', 'AC2'], mapIssue } = {}) => {
+    const results = keys.map(result).join('\n');
+    const task = swap(swap(base, original, input), /^- Validation Map:.*$/m,
+      '- Validation Map:\n' + (mapIssue === 'failed-validation' ? results.replace('pass', 'fail') : results));
+    const first = lineOf(task, '## Validation') + 2;
+    const unsafeLine = issue === 'line-separator';
+    for (const mode of ['registration', 'completion']) {
+      const { run, folder } = record(task, mode);
+      assert.equal(run.status, unsafeLine ? 2 : issue ? 1 : 0, input + '\n' + run.stdout);
+      const verdict = JSON.parse(run.stdout);
+      if (unsafeLine) assert.deepEqual(verdict.error, { code: issue, line: first + row, file: 'task.md' });
+      else if (issue) assert(verdict.issues.some(i => i.code === issue && i.line === first + row), run.stdout);
+      if (mode === 'registration') continue;
+      const before = snapshot(folder);
+      const checked = spawnSync(process.execPath, [map, path.join(folder, 'task.md')],
+        { cwd: folder, encoding: 'utf8', timeout: 5000 });
+      assert.deepEqual(snapshot(folder), before);
+      const status = unsafeLine || issue === 'invalid-validation-table' ? 2 : issue || mapIssue ? 1 : 0;
+      assert.equal(checked.status, status, input + '\n' + checked.stdout);
+      const output = JSON.parse(checked.stdout);
+      if (status === 2) assert(output.message.includes('줄 ' + (first + row) + ')'), checked.stdout);
+      if (issue === 'duplicate-criteria') assert(output.issues.some(i => i.code === issue && i.line === first + row));
+      if (mapIssue) assert.deepEqual(output.issues.map(i => i.code), [mapIssue]);
+    }
+  };
+  pair(table);
+  // 열 수가 다른 구분 행 때문에 직전 정상 AC를 둘째 표의 머리로 잘못 읽지 않는다.
+  for (const tail of ['| --- |', '| --- | --- | --- |', '| --- | --- |']) {
+    const bad = table + '\n' + tail;
+    pair(bad, { issue: 'invalid-validation-table', row: 4 });
+    const doc = swap(base, original, bad);
+    expectRecord(record(doc, 'registration'), 1, [['invalid-validation-table', lineOf(doc, rows[1]) + 1]]);
+  }
+  for (const separator of ['\r', '\u2028', '\u2029']) {
+    for (const [input, row] of [
+      [table.replace('Method', 'Met' + separator + 'hod'), 0],
+      [table.replace('---:', separator + '---:'), 1],
+      [table.replace('first', 'first' + separator + 'part'), 2]
+    ]) pair(input, { issue: 'line-separator', row });
+  }
+  const malformed = swap(base, original, table.replace(rows[0], '| AC1 |'));
+  const brokenLine = lineOf(malformed, '| AC1 |');
+  expectRecord(record(malformed, 'registration'), 1, [['invalid-validation-table', brokenLine]]);
+  pair(table + '\n\n표 설명에만 쓰인 | 기호는 추가 표가 아니다.');
+  pair(table.replace(rows[1], '| AC2 | ' + '\\'.repeat(20000) + '|'));
+  pair(table, { keys: ['AC1'], mapIssue: 'missing-result' });
+  pair(table, { mapIssue: 'failed-validation' });
+  const suffixes = [header, rule, '| AC1a | a\\|b |', '| AC1b | c\\\\\\|d |', '| AC2 | backslashes\\\\|'].join('\n');
+  pair(suffixes, { keys: ['AC1a', 'AC1b', 'AC2'] });
+  pair('| Method | Criteria |\n' + rule + '\n| a\\\\| AC1 |\n| b | AC2 |');
+  pair(table + '\n|  AC1  | extra |', { issue: 'duplicate-criteria', row: 4 });
+  pair(suffixes + '\n| AC1a | extra |', { issue: 'duplicate-criteria', row: 5, keys: ['AC1a', 'AC1b', 'AC2'] });
+  for (const [input, row] of [
+    [table.replace(header, '| Criteria | Criteria |'), 0],
+    [table.replace(header, 'Criteria | Method |'), 0],
+    [table.replace(rule, '| - | -- |'), 1],
+    [table.replace(rule, '| --- | ---'), 1],
+    [table.replace(rule, '| --- |'), 1],
+    [table.replace(rows[0], 'AC1 | first |'), 2],
+    [table.replace(rows[0], '| AC1 | first'), 2],
+    [table.replace(rows[0], '| AC1 | first \\|'), 2],
+    [table.replace(rows[0], '| AC1 | first \\\\| extra |'), 2],
+    [table.replace(rows[0], '| AC1 |'), 2],
+    [table.replace(rows[0], '|   | first |'), 2],
+    [table + '\n\n| AC3 | detached |', 5],
+    [table + '\n\n| X | Notes |\n' + rule + '\n| y | other |', 5],
+    [header + '\n' + rule, 0]
+  ]) pair(input, { issue: 'invalid-validation-table', row });
+});
+
 test('installed task record checker reports registration and completion issues by line', async t => {
   const { root, skill } = installedExecute(t);
   const guide = path.join(skill, 'references/commit-check.md');
@@ -812,7 +899,8 @@ test('installed task record checker reports registration and completion issues b
   expectRecord(check(text, 'registration'), 1, [['workflow-row', linesOf(text, '| Stage | Applicability |')[1], '표 중복']]);
   const validationTable = base.match(/^\| Criteria \|[\s\S]*?^\| AC2 \| .*\n/m)[0];
   text = swap(base, validationTable, validationTable + '\n' + validationTable);
-  expectRecord(check(text, 'registration'), 1, [['ac-without-validation', linesOf(text, '| Criteria |')[1], '표 중복']]);
+  const secondHeader = linesOf(text, '| Criteria |')[1];
+  expectRecord(check(text, 'registration'), 1, [['ac-without-validation', secondHeader, '표 중복'], ['invalid-validation-table', secondHeader]]);
   // 표 칸: 바로 앞이 백슬래시인 파이프는 칸을 나누지 않는다. 탭으로 4칸 이상 들여쓴 줄은 표 행이 아니다.
   text = swap(swap(base, '- [ ] AC2. ', '- [ ] AC9. 들여쓴 행만 있음\n- [ ] AC2. '), validationTable, validationTable + ' \t| AC9 | 명령 | 저장소 root | 통과 |\n');
   expectRecord(check(text, 'registration'), 1, [['ac-without-validation', lineOf(text, '- [ ] AC9.'), 'AC9']]);

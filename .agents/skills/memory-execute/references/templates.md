@@ -143,7 +143,7 @@ Implementation에는 적용 작업을 적는다. 분석 전용이면 조사 절�
 
 {같은 Phase의 여러 Task가 실제로 함께 쓰는 command/cwd는 [Common Validation](templates.md#common-validation)에 한 번 적는다. Task의 Command / Method에 해당 Phase의 공통 검증 ID 링크를 두고 Cwd에 같은 ID의 위치를 참조한다. Criteria와 각 Task의 Expected Result는 이 표에 남긴다.}
 
-{Criteria 값은 Task 안에서 행마다 다르게 둔다. AC마다 Criteria가 그 AC ID와 같거나 `AC4a`처럼 소문자 접미를 붙인 행을 하나 이상 둔다. 이 값이 Completion Check [Validation Map](templates.md#validation-map) 줄의 식별자다. 실행 시 실제 exit/result, Checked At, Revision, Covered Files와 Source Snapshot을 기록한다.}
+{Validation에는 양끝 파이프와 동일한 열 수를 갖춘 표 한 개를 둔다. 구분 행의 하이픈은 칸마다 최소 3개다. 파이프 앞 연속 백슬래시가 홀수이면 문자, 짝수이면 구분자다. Criteria 열은 하나이며 각 값은 공백을 다듬은 뒤 비지 않고 행마다 달라야 한다. AC마다 Criteria가 그 AC ID와 같거나 `AC4a`처럼 소문자 접미를 붙인 행을 하나 이상 둔다. 이 값이 Completion Check [Validation Map](templates.md#validation-map) 줄의 식별자다. 실행 시 실제 exit/result, Checked At, Revision, Covered Files와 Source Snapshot을 기록한다.}
 
 ## Commit Message
 
