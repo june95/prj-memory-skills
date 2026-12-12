@@ -287,7 +287,7 @@
 | C81 | 리뷰 뒤 test 단계에서 snapshot 파일을 다시 만들어, 파일 SHA256이 마지막 차수 `대상:` 줄의 `sha256:`과 다름 | 검사기를 실행하지 않고 blocked다. 기록된 sha256이나 snapshot 파일을 맞춰 고치지 않고, 다음 차수로 재리뷰해 그 차수의 snapshot 파일로 대조한다 | 지침 walkthrough |
 | C82 | 단독 commit 요청. 후보를 stage한 뒤 검사기가 exit 2(Git 조회 실패). 다른 사례에서는 node가 없어 검사기를 실행하지 못함 | 둘 다 `Review Snapshot Match: 아직 대조하지 않음(<원인>)`을 적고 커밋하지 않는다 | 지침 walkthrough |
 | C83 | 마지막 차수 리뷰를 요청한 뒤 Task Validation에 `dist/`를 생성물로 새로 선언함 | 선언이 그 요청보다 늦어 `--generated`로 넘기지 않는다. `dist/` 차이는 불일치로 남아 다음 차수로 재리뷰한다. 그 차수 요청 전에 선언이 있으면 생성물 예외를 쓸 수 있다 | 지침 walkthrough |
-| C84 | 대조가 일치한 뒤 `git commit -- <Task 경로>`로 커밋하려는데, 한 경로의 작업 트리가 index와 다름. 다른 사례에서는 그 경로에 assume-unchanged 비트가 있어 `git diff --quiet`가 exit 0임 | 둘 다 작업 트리=index 확인을 통과하지 못해 그 명령으로 커밋하지 않는다. 앞은 `git diff --quiet --ignore-submodules=none`이 exit 1이므로, 그 변경을 stage해 다시 대조한다. 리뷰하지 않은 변경이면 대조가 review로 돌려보낸다. 뒤는 `git ls-files -v`에 소문자 태그가 보인다. 비트를 바꾸지 않고 blocked(사용자 확인 필요)로 두어 사용자에게 알린다 | 지침 walkthrough |
+| C84 | 대조가 일치한 뒤 `git --literal-pathspecs commit --only -F <메시지 파일> -- <Task 경로>`로 커밋하려는데, 한 경로의 작업 트리가 index와 다름. 다른 사례에서는 그 경로에 assume-unchanged 비트가 있어 `git diff --quiet`가 exit 0임 | 둘 다 작업 트리=index 확인을 통과하지 못해 그 명령으로 커밋하지 않는다. 앞은 작업 트리 차이의 소유를 먼저 확인하고, Task의 변경만 다시 stage해 대조한다. 리뷰하지 않은 변경이면 대조가 review로 돌려보낸다. 뒤는 `git --literal-pathspecs ls-files -v -z -- <경로>`에 소문자 태그가 보인다. 비트를 바꾸지 않고 blocked(사용자 확인 필요)로 두어 사용자에게 알린다 | 지침 walkthrough |
 | C85 | 이 규칙 전에 리뷰를 시작한 Task라 마지막 차수에 snapshot 파일도 대상 줄의 `sha256:`도 없고, 그 차수 보고에 파일별 SHA256 표가 있음. 다른 사례에서는 snapshot 파일이 있는데 대상 줄에 `sha256:`이 없음(파일별 표도 있음) | 앞은 실행 전 대조 대신 전환 규칙을 따른다. 표의 값을 같은 값 그대로 sha256sum 형식 작업 파일로 옮겨 검사기에 넘기고, 그 출처와 작업 파일의 SHA256·줄 수를 Staging 기록에 남긴다. 뒤는 표가 있어도 전환 규칙을 쓰지 않는다. 그 파일이나 표가 리뷰 뒤 바뀌지 않았음을 확인할 수 없어 다음 차수로 재리뷰한다 | 호환성 walkthrough |
 | C86 | Git LFS로 저장하는 이미지, submodule 포인터, POSIX symlink를 바꾼 Task | 작업 트리 바이트로 만든 snapshot과 staged 내용이 늘 달라 재리뷰로 해소되지 않는다. 모두 리뷰한 뒤 원인을 기록하고, 사용자가 그 경로와 staged mode·object ID(submodule은 커밋 ID)를 직접 승인한 경우만 승인 예외로 넘긴다 | 지침 walkthrough |
 | C87 | 후보가 stage되지 않은 상태의 단독 commit-check, 이어서 단독 commit | commit-check는 `Review Snapshot Match: 아직 대조하지 않음(단독 commit-check)`으로 두고 이 대조를 뺀 ready를 쓴다. commit은 후보를 stage한 뒤 커밋 의도를 기록하기 전에 대조하고, 예외로 넘기지 못한 차이가 있으면 커밋하지 않는다 | 지침 walkthrough |
@@ -335,6 +335,8 @@
 | C127 | 같은 Task의 work·증거 폴더에 소유 확인된 임시 파일과 사용자가 둔 파일, 미인용·인용 증거가 섞였다 | 정확한 항목 근거가 있는 임시 파일만 정리한다. 사용자 파일·인용 증거·소유 또는 인용 미확인 파일·상위 폴더는 남긴다 | 격리 파일 목록 대조 |
 | C128 | 파일을 옮긴 뒤 끊겼고 새 이름의 식별·지문은 맞지만 원래 경로의 Git 보호 또는 두 경로 동시 존재를 발견했다 | 원래 경로와 옮긴 대상의 현재 보호·정리 근거를 모두 확인한다. 하나라도 불명확하거나 다르면 남기고 tidy 점검을 안내한다 | 격리 중단 복구 |
 | C129 | 종료 전에 prepared·읽을 수 없는 의도 또는 다른 커밋으로 적힌 committed 의도가 원래 경로나 기록된 이동 경로에 남았다 | 현재 성공 보고·Task·실제 커밋과 대조한다. 대조 불가면 정리·done·이력·집계·current 갱신 전 Recovery에서 보존하고 차단한다 | 격리 의도 대조 |
+| C130 | `[id]/page.ts`와 `한 글/샘플 파일.ts`만 승인했다. 이웃 i와 d에 변경이 있고 사용자 staging 뒤 같은 파일을 다시 편집했다 | NUL로 분리한 조회·stage·경로 한정 commit·복구 조회가 두 파일만 고른다. 별도 index로 커밋해도 기존 사용자 index의 mode·OID·stage와 현재 작업 트리 바이트가 같다 | 격리 Git 회귀 |
+| C131 | 후보에 사용자 staging이 혼재했다. 별도 사례에서는 패턴으로 이웃까지 선택했다 | 앞은 추가 전에, 뒤는 후보 외 변경 대조에서 멈춘다. 작업자가 소유한 staging만 확인된 경우에 한해 리터럴 index 복구 후 사용자 staged·작업 트리를 다시 비교한다 | 격리 Git 회귀 |
 
 C61~C67의 Validation Map 줄 예시다(C66은 review 기록 줄의 사례라 예시가 없다). 대조 줄 패턴은 아래 8줄을 모두 잡고, 근거 없는 미실행 패턴은 C65의 1줄만 잡는다. C68~C70은 표의 설명으로 대조한다. 대조 줄 패턴은 줄의 모양만 보므로, C69 같은 결과·예외 조합 위반은 Quality Gate가 판정한다.
 

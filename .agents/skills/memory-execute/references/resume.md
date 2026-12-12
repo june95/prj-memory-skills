@@ -93,13 +93,13 @@ current Status의 보류 줄이 가리키는 실제 task.md의 `Status: done`을
 - pending(의도 파일 없음)은 아직 준비하지 않은 상태다. Task의 다음 적용 단계로 진행한다.
 - Commit Status가 prepared·failed인데 의도 파일이 없거나 읽을 수 없으면 성공·실패를 추정하지 않는다. Base HEAD 이후 Git 기록을 확인하고 blocked로 남긴다.
 - failed는 실제 commit 실패다. 원인·staged 상태·후보 내용이 그대로 유효한지 확인하고 필요한 조치를 수행한다. 검증 대상이 바뀌면 먼저 evidence를 갱신한다.
-- prepared이고 Base HEAD 이후 성공 근거가 없으면 실제로 커밋하지 않았는지 확인한다. unrelated commit이나 사용자 index 변경을 단정적으로 되돌리지 않는다.
+- prepared이고 Base HEAD 이후 성공 근거가 없으면 실제로 커밋하지 않았는지 확인한다. [Staging](commit-check.md#staging)의 중단 시 조건을 다시 확인하고, 이전 index·후보 소유·작업 트리 지문이 불확실하면 사용자 변경을 보존한 채 복구와 재시도를 멈춘다.
 
 ### 성공한 커밋 뒤 로컬 상태 누락
 
 1. 의도 파일의 `task`와 현재 대상이 일치하는지 확인한다.
 2. Base HEAD 이후의 commit 중 아래 Commit Message Identity 규칙으로 Plan/Phase/Task가 일치하는 후보를 찾는다. 현재 HEAD가 다르더라도 해당 실제 commit을 확인한다.
-3. 후보 commit의 실제 changed path·added/modified/deleted 상태와 `git ls-tree <commit> -- <후보>`의 Git mode/blob ID를 prepared staged entry에 대조한다. 줄바꿈·clean filter 정규화와 shell 텍스트 변환을 거친 로컬 hash를 commit blob 비교에 쓰지 않는다. 삭제 entry는 없어야 하고 승인된 index deletion의 로컬 파일은 보존되어야 한다.
+3. 후보 커밋과 실제 부모를 확인한다. `git --no-replace-objects diff --no-ext-diff --no-textconv --no-renames --name-status -z <부모> <커밋>`의 전체 경로·A/M/D 상태를 의도 파일과 대조한다. 첫 커밋은 빈 트리를 기준으로 본다. 경로별로 `git --no-replace-objects --literal-pathspecs ls-tree -z <커밋> -- <후보>`의 정확한 이름·mode·object ID를 prepared 항목과 비교한다. NUL로 레코드를 구분하며 줄바꿈·필터 변환 전의 작업 트리 해시로 blob 비교를 대신하지 않는다. 삭제는 부모에 있고 결과에 없어야 하며 승인된 추적 해제의 로컬 파일은 유지해야 한다. 추가 경로·누락·불일치·조회 실패가 있으면 완료와 재시도를 보류한다. 기존 사용자 index와 작업 트리는 [Staging](commit-check.md#staging)의 보존 근거와 비교하고, 후속 사용자 변경은 되돌리지 않는다.
 4. 기록된 관련 파일 내용과 현재 작업 트리를 비교한다. 성공 이후 새 scope 변경이 있다면 이미 완료한 commit의 복구와 새로운 변경을 구분한다.
 5. 일치가 확인되면 committed SHA를 의도 파일·commit 보고·task.md에 기록한다([Commit Intent](commit-check.md#commit-intent)의 성공 순서). 구현·검증·커밋을 다시 하지 않고 누락된 완료/집계/포인터 단계만 복구한다.
 6. 확인이 불충분하거나 실제 commit 내용이 검증 snapshot과 다르면 blocked로 기록하고 차이를 설명한다. trailer만으로 성공을 인정하거나 중복 commit을 시도하지 않는다.

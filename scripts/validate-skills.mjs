@@ -966,7 +966,22 @@ function isolatedGit(directory) {
   env.GIT_CONFIG_NOSYSTEM = '1';
   env.GIT_CONFIG_GLOBAL = path.join(directory, 'global.gitconfig');
   fs.writeFileSync(env.GIT_CONFIG_GLOBAL, '');
-  return (args, options = {}) => spawnSync('git', args, { cwd: directory, env, encoding: 'utf8', timeout: 15000, ...options });
+  return (args, { taskIndex = false, input, missingCwd = false } = {}) => spawnSync('git', args, {
+    cwd: missingCwd ? path.join(directory, 'not-existing') : directory,
+    input, encoding: 'utf8', timeout: 15000,
+    env: taskIndex ? { ...env, GIT_INDEX_FILE: path.join(directory, '.git', 'task-index') } : env
+  });
+}
+
+/** 호출자가 cleanupGitDirectory로 정리할 독립 저장소 경로와 실행기다. */
+export function createGitFixture() {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), tempPrefix));
+  try {
+    return { directory, git: isolatedGit(directory) };
+  } catch (error) {
+    cleanupGitDirectory(directory);
+    throw error;
+  }
 }
 
 /** shell 없이 실행하도록 따옴표만 해석하고 연산자·확장 문자는 거부한다. */
@@ -1010,10 +1025,9 @@ export function extractSecretScanCommand(text) {
  * 실패 메시지에는 명령 출력 원문을 넣지 않는다.
  */
 export function runSecretScanCheck(args, out = result()) {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), tempPrefix));
+  const { directory, git } = createGitFixture();
   const sentinel = 'grill-sentinel-' + randomUUID();
   const converter = 'grill-textconv-' + randomUUID();
-  const git = isolatedGit(directory);
   const mustSucceed = (run, message) => { if (run.error || run.status !== 0) throw new Error(message); };
   const scan = () => {
     const run = git(args);
@@ -1033,7 +1047,7 @@ export function runSecretScanCheck(args, out = result()) {
     fs.writeFileSync(path.join(directory, 'upper.env'), `API_KEY=${sentinel}\n`);
     fs.writeFileSync(path.join(directory, 'lower.env'), `password: ${sentinel}\n`);
     fs.writeFileSync(path.join(directory, 'plain.md'), 'ordinary text\n');
-    mustSucceed(git(['add', '--', '.gitattributes', 'upper.env', 'lower.env', 'plain.md']), 'secret 검사 fixture stage 실패');
+    mustSucceed(git(['--literal-pathspecs', 'add', '--', '.gitattributes', 'upper.env', 'lower.env', 'plain.md']), 'secret 검사 fixture stage 실패');
     const names = scan().stdout.split(/\r?\n/).filter(Boolean).sort();
     out.checked++;
     if (names.join('\n') !== 'lower.env\nupper.env') throw new Error(`secret 검사 파일명 출력 불일치: ${names.length}줄`);
@@ -1045,10 +1059,33 @@ export function runSecretScanCheck(args, out = result()) {
   return out;
 }
 
-export function checkGitCases({ commitCheckText } = {}) {
+/** 고정된 명령 형식만 대조한다. 문서에서 읽은 인자를 Git에 넘기지 않는다. */
+function checkCandidateCommands(commitCheck, resume) {
+  const commands = [
+    'git --literal-pathspecs add -- <명시적 파일 목록>',
+    'git --literal-pathspecs ls-files --stage -z -- <후보>',
+    'git --literal-pathspecs ls-files -v -z -- <경로>',
+    'git --literal-pathspecs -c core.fsmonitor=false diff --quiet --ignore-submodules=none -- <경로>',
+    'git --literal-pathspecs ls-files --others -z -- <경로>',
+    'git --literal-pathspecs commit --only -F <메시지 파일> -- <경로>',
+    'git --literal-pathspecs restore --staged -- <확인된 파일>',
+    'git --literal-pathspecs rm --cached -- <승인 파일 경로> ...'
+  ];
+  const guides = [
+    [commitCheck, commands],
+    [resume, ['git --no-replace-objects --literal-pathspecs ls-tree -z <커밋> -- <후보>']]
+  ];
+  for (const [text, required] of guides) {
+    const body = markdownOutside(text);
+    for (const command of required) {
+      if (!body.includes('`' + command + '`')) throw new Error('리터럴 경로 명령 누락: ' + command);
+    }
+  }
+}
+
+export function checkGitCases({ commitCheckText, resumeText } = {}) {
   const out = result();
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), tempPrefix));
-  const git = isolatedGit(directory);
+  const { directory, git } = createGitFixture();
   function requireSuccess(run) { if (run.error || run.status !== 0) throw new Error(run.error?.message || run.stderr || `Git exit ${run.status}`); return run.stdout; }
   function expect(condition, message) { if (!condition) throw new Error(message); }
   try {
@@ -1071,12 +1108,12 @@ export function checkGitCases({ commitCheckText } = {}) {
     });
     const batch = git(['check-ignore', '-v', '-z', '--no-index', '--stdin'], { input: `${files.join('\0')}\0` });
     expect(!batch.error && batch.status === 0 && decodeIgnoreOutput(batch.stdout).size === 6, 'mixed NUL batch'); out.checked++;
-    requireSuccess(git(['add', '--', 'keep.txt']));
+    requireSuccess(git(['--literal-pathspecs', 'add', '--', 'keep.txt']));
     const tracked = git(['check-ignore', '-v', '-z', '--no-index', '--stdin'], { input: 'keep.txt\0' });
     expect(tracked.status === 0 && decodeIgnoreOutput(tracked.stdout).get('keep.txt')?.ignored === false, 'tracked 부정 예외'); out.checked++;
     const bad = git(['check-ignore', '--invalid-skill-check-option']);
     expect(bad.status > 1, 'Git 명령 오류 인식'); out.checked++;
-    expect(Boolean(git(['status'], { cwd: path.join(directory, 'not-existing') }).error), '없는 cwd 오류 인식'); out.checked++;
+    expect(Boolean(git(['status'], { missingCwd: true }).error), '없는 cwd 오류 인식'); out.checked++;
     const target = { plan: '2026-09-30-project-memory-task-workflow', phase: 'P01-memory-workflow', task: 'P01-T04', folder: 'T04-docs-examples-validation' };
     const standard = `test(skills): fixture\n\nPlan: ${target.plan}\nPhase: ${target.phase}\nTask: ${target.task}\n`;
     const parsed = requireSuccess(git(['interpret-trailers', '--parse'], { input: standard }));
@@ -1095,6 +1132,9 @@ export function checkGitCases({ commitCheckText } = {}) {
   }
   try {
     const text = commitCheckText ?? fs.readFileSync(path.join(projectRoot, secretScanSource), 'utf8');
+    const resume = resumeText ?? fs.readFileSync(path.join(projectRoot, path.dirname(secretScanSource), 'resume.md'), 'utf8');
+    try { checkCandidateCommands(text, resume); out.checked++; }
+    catch (error) { diagnostic(out, 'git', null, null, error.message); }
     const args = extractSecretScanCommand(text);
     out.checked++;
     runSecretScanCheck(args, out);

@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   collectDocuments, readFences, checkLinks, checkTaskMessages, checkExamples, checkSkillFrontmatter, checkHtmlIds,
-  identifyMessage, decodeIgnoreOutput, cleanupGitDirectory, checkGitCases, extractSecretScanCommand, runSecretScanCheck,
+  identifyMessage, decodeIgnoreOutput, cleanupGitDirectory, createGitFixture, checkGitCases, extractSecretScanCommand, runSecretScanCheck,
   extractMarkdownAnchors, extractTaskTemplateContract, checkMemoryExamples, checkOfflineHtmlResources
 } from '../scripts/validate-skills.mjs';
 
@@ -463,7 +463,7 @@ test('fixture process returns exit 1 for a broken link and preserves its files',
   const run = spawnSync(process.execPath, ['--input-type=module', '-e', source], { cwd: root, encoding: 'utf8', timeout: 30000 });
   assert.equal(run.status, 1, run.stderr);
   assert.match(run.stdout, /\[FAIL links\].*README.md:1/);
-  assert.match(run.stdout, /git: checked=20, skipped=0, errors=0/);
+  assert.match(run.stdout, /git: checked=21, skipped=0, errors=0/);
   assert.equal(fs.readFileSync(path.join(root, '.memory/current.md'), 'utf8'), before);
   assert.equal(fs.existsSync(path.join(root, '.git')), false);
 });
@@ -512,7 +512,7 @@ test('isolated Git checks discard inherited repository/config/index environment'
     }
   });
   assert.equal(run.status, 0, run.stdout + run.stderr);
-  assert.equal(JSON.parse(run.stdout).checked, 20);
+  assert.equal(JSON.parse(run.stdout).checked, 21);
   assert.equal(fs.existsSync(index), false);
   assert.equal(fs.existsSync(path.join(root, '.git')), false);
 });
@@ -546,6 +546,126 @@ function withoutLeftovers(run) {
   assert.deepEqual(ownedCheckDirectories().filter(name => !before.has(name)), []);
 }
 
+test('Git candidate guidance requires literal staging and recovery queries', () => {
+  const commitCheckText = commitCheckSource().replace('--literal-pathspecs add --', 'add --');
+  const resumeText = fs.readFileSync(path.join(repositoryRoot, '.agents/skills/memory-execute/references/resume.md'), 'utf8')
+    .replace('--literal-pathspecs ls-tree', 'ls-tree');
+  for (const input of [{ commitCheckText }, { resumeText }]) {
+    assert.match(errors(checkGitCases(input)).map(d => d.message).join('\n'), /리터럴 경로 명령 누락/);
+  }
+});
+
+function candidateFixture(t) {
+  const { directory, git } = createGitFixture();
+  t.after(() => cleanupGitDirectory(directory));
+  const run = (args, options) => {
+    const result = git(args, options);
+    assert.equal(result.status, 0, result.error?.message || result.stderr);
+    return result.stdout;
+  };
+  const records = (args, options) => {
+    const fields = run(args, options).split('\0');
+    assert.equal(fields.pop(), '');
+    return fields.sort();
+  };
+  const selected = ['[id]/page.ts', '한 글/샘플 파일.ts'];
+  const neighbours = ['d/page.ts', 'i/page.ts'];
+  const user = 'i/page.ts';
+  const all = [...selected, ...neighbours];
+  const write = (file, value) => fs.writeFileSync(path.join(directory, file), value + '\n');
+  const literal = ['--literal-pathspecs'];
+  const add = files => run([...literal, 'add', '--', ...files]);
+  const staged = options => records(['diff', '--cached', '--no-renames', '--name-only', '-z'], options);
+  const index = (files, options) => records([...literal, 'ls-files', '--stage', '-z', '--', ...files], options);
+  const working = () => all.map(file => fs.readFileSync(path.join(directory, file)));
+  run(['init', '-q']);
+  run(['config', 'user.name', 'fixture']);
+  run(['config', 'user.email', 'fixture@example.invalid']);
+  for (const file of all) {
+    fs.mkdirSync(path.dirname(path.join(directory, file)), { recursive: true });
+    write(file, 'base');
+  }
+  add(all);
+  run(['commit', '-qm', 'base']);
+  write(user, 'user staged');
+  add([user]);
+  for (const file of all) write(file, 'working ' + file);
+  return { run, records, selected, neighbours, user, all, add, staged, index, working, literal };
+}
+
+for (const mode of ['path-limited', 'temporary index']) {
+  test('literal Git candidates preserve partial staging: ' + mode, t => {
+    const { run, records, selected, neighbours, user, add, staged, index, working, literal } = candidateFixture(t);
+    const initial = index(neighbours);
+    const bytes = working();
+    assert.deepEqual(staged(), [user]);
+    assert.deepEqual(records([...literal, 'ls-files', '-z', '--', ...selected]), selected);
+
+    add(selected);
+    const reviewed = index(selected);
+    assert.deepEqual(staged(), [...selected, user].sort());
+    assert.deepEqual(index(neighbours), initial);
+    assert.deepEqual(working(), bytes);
+    const temporary = { taskIndex: true };
+    run(['read-tree', 'HEAD'], temporary);
+    run(['update-index', '-z', '--index-info'], { ...temporary, input: reviewed.join('\0') + '\0' });
+    assert.deepEqual(index(selected, temporary), reviewed);
+    assert.deepEqual(staged(temporary), selected);
+    if (mode === 'path-limited') {
+      run([...literal, '-c', 'core.fsmonitor=false', 'diff', '--quiet', '--ignore-submodules=none', '--', ...selected]);
+      assert.deepEqual(records([...literal, 'ls-files', '-v', '-z', '--', ...selected]), selected.map(file => 'H ' + file));
+      run([...literal, 'commit', '--only', '-F', '-', '--', ...selected], { input: 'selected\n' });
+    } else {
+      run(['commit', '-qm', 'selected'], temporary);
+    }
+
+    // 복구 시에도 전체 변경 집합과 저장해 둔 stage 0 mode·OID를 각각 확인한다.
+    assert.deepEqual(records(['diff', '--no-renames', '--name-status', '-z', 'HEAD^', 'HEAD']),
+      ['M', 'M', ...selected].sort());
+    const tree = records(['--no-replace-objects', ...literal, 'ls-tree', '-z', 'HEAD', '--', ...selected]);
+    assert.deepEqual(tree, reviewed.map(row => row.replace(/^(\d+) (\w+) 0\t/, '$1 blob $2\t')));
+    assert.deepEqual(staged(), [user]);
+    assert.deepEqual(index(neighbours), initial);
+    assert.deepEqual(working(), bytes);
+  });
+}
+
+test('mixed candidates stop before add and a broad pathspec fails the index comparison', t => {
+  const { run, records, selected, neighbours, user, all, index, working, staged, literal } = candidateFixture(t);
+  const before = index(all);
+  const bytes = working();
+  const preflight = files => {
+    const existing = new Set(staged());
+    if (files.some(file => existing.has(file))) throw new Error('mixed user staging');
+  };
+  assert.throws(() => preflight([user]), /mixed user staging/);
+  assert.deepEqual(index(all), before);
+  preflight(selected);
+  // 의도적인 위반 대조는 임시 저장소의 조회와 별도 index에만 적용한다.
+  const expanded = records(['ls-files', '-z', '--', ...selected]);
+  assert.deepEqual(expanded, [...all].sort());
+  const temporary = { taskIndex: true };
+  run(['read-tree', 'HEAD'], temporary);
+  run(['add', '--', ...selected], temporary);
+  assert.deepEqual(staged(temporary), [...all].sort());
+  assert.notDeepEqual(staged(temporary), selected);
+  assert.notDeepEqual(index(neighbours, temporary), index(neighbours));
+  // 이웃에도 staged 변경이 있을 때 소유가 분명한 후보만 되돌린다.
+  run([...literal, 'add', '--', ...selected]);
+  run([...literal, 'restore', '--staged', '--', ...selected]);
+  assert.deepEqual(index(all), before);
+  assert.deepEqual(staged(), [user]);
+  assert.deepEqual(working(), bytes);
+
+  // 승인된 추적 해제 역시 실제 파일과 이웃의 index를 보존한다.
+  const preserved = index(neighbours);
+  run([...literal, 'rm', '--cached', '--', ...selected]);
+  assert.deepEqual(index(selected), []);
+  assert.deepEqual(index(neighbours), preserved);
+  assert.deepEqual(staged(), [...selected, user].sort());
+  assert.deepEqual(working(), bytes);
+});
+
 test('secret scan prints staged file names only and value-printing forms fail', () => withoutLeftovers(() => {
   const valid = runSecretScanCheck(extractSecretScanCommand(commitCheckSource()));
   assert.equal(valid.checked, 3);
@@ -576,11 +696,11 @@ test('git category fails when commit-check loses its name-only secret command', 
   const broken = checkGitCases({ commitCheckText: commitCheckSource().replace(/ --name-only`/g, '`') });
   assert.match(errors(broken).map(d => d.message).join('\n'), /정확히 하나.*0개/);
   // 위반 대조: 문서 명령에서 --no-textconv가 빠지면 git 범주가 실패한다.
-  const converter = checkGitCases({ commitCheckText: commitCheckSource().replace(' --no-textconv', '') });
+  const converter = checkGitCases({ commitCheckText: commitCheckSource().replace(' --no-textconv --no-ext-diff -i -G', ' --no-ext-diff -i -G') });
   assert.match(errors(converter).map(d => d.message).join('\n'), /textconv 변환기를 실행함/);
   const valid = checkGitCases({ commitCheckText: commitCheckSource() });
   assert.deepEqual(errors(valid), []);
-  assert.equal(valid.checked, 20);
+  assert.equal(valid.checked, 21);
 });
 
 
