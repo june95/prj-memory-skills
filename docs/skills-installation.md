@@ -1,22 +1,22 @@
 # skills CLI 설치 안내
 
-승인된 공식 설치 경로는 skills CLI와 public `prj-*` 14개다. 이 변경은 아직 공개 push 전이며 아래 GitHub 주소가 새 snapshot을 제공하는지는 공개 반영 후 별도 확인해야 한다. 로컬 후보 검증을 공개 주소 설치 성공으로 해석하지 않는다.
+공식 배포 저장소는 `june95/prj-memory-skills`다. 이전 주소는 `june95/grill-us`다. skills CLI로 `skills/`에 배포된 `prj-*` 스킬 14개 중 필요한 항목을 선택한다.
 
 ## 설치
 
 Node.js와 npx가 필요하다. 시험한 skills CLI 1.7.4는 Node.js 22.20 이상을 요구한다. 별도 저장소 빌드는 필요하지 않다.
 
 ```sh
-npx skills@latest add june95/grill-us
+npx skills@latest add june95/prj-memory-skills
 ```
 
 설치할 스킬과 에이전트를 선택한다. 기본은 현재 프로젝트이며 `-g`는 사용자 전역 설치다. 공식 지원 대상은 Codex와 Claude Code다. 다른 에이전트는 이번 호환성 확인 범위에 포함하지 않는다.
 
-개별 선택 예시:
+아래 두 명령 중 사용할 호스트에 맞는 하나를 실행하면 `prj-memory-explain`만 설치된다.
 
 ```sh
-npx skills@latest add june95/grill-us --skill prj-memory-explain -a codex
-npx skills@latest add june95/grill-us --skill prj-memory-explain -a claude-code
+npx skills@latest add june95/prj-memory-skills --skill prj-memory-explain -a codex
+npx skills@latest add june95/prj-memory-skills --skill prj-memory-explain -a claude-code
 ```
 
 공식 항목은 `prj-grill-me`, `prj-memory-intake`, `prj-memory-plan`, `prj-memory-execute`, `prj-memory-review`, `prj-memory-explain`, `prj-memory-tidy`, `prj-memory-wiki`, `prj-page-capture`, `prj-visualize`, `prj-frontend-implementation`, `prj-backend-implementation`, `prj-tester`, `prj-release-tester`의 14개다. 필요한 공통 문서는 각 스킬 안에 포함하며 다른 스킬 등록을 자동 설치하지 않는다. 후속 작업에 다른 항목이 필요하면 해당 이름을 안내한다.
@@ -38,7 +38,7 @@ npx skills@latest update prj-memory-explain --project
 npx skills@latest update prj-memory-explain --global
 ~~~
 
-시험한1.7.4의 실제 help/코드는 이름 선택과 project/global update를 제공한다. `check`도 같은 update 함수로 연결되므로 **읽기 전용 업데이트 검사로 안내하지 않는다.** 최신 CLI는 `--help`와 실제 결과를 확인한다. 로컬 source의 설치 시험은 공개 GitHub source의 원격 업데이트나 무인 갱신을 검증하지 않는다. 업데이트 명령은 선택한 scope의 다른 에이전트 연결에도 영향을 줄 수 있으므로 설치 source와 목록을 먼저 확인한다.
+skills CLI 1.7.4에서 `update`는 스킬 이름과 프로젝트·전역 범위를 선택할 수 있었다. 이 버전에서는 `check`도 같은 업데이트 함수를 호출하므로 읽기 전용 점검에 사용하지 않는다. 현재 사용하는 버전의 옵션은 `--help`로 확인한다. 연결된 다른 에이전트에도 갱신이 적용될 수 있으므로 먼저 설치 출처와 범위를 확인한다.
 
 ## 기존 plugin 사용자
 
@@ -60,12 +60,22 @@ Claude Code와 Codex는 설치된 스킬의 description을 보고 요청마다 �
   - 호스트에 기본으로 들어 있는 스킬도 마찬가지다.
   - 2026-11-03 측정에서는 대시보드 시각화 요청 3회 모두 Claude Code 번들 `dataviz`가 켜졌다. `prj-visualize`는 그중 1회만 함께 켜졌다.
 - 같은 이름을 프로젝트와 사용자 전역(`-g`)에 함께 설치했을 때 어느 쪽을 읽는지는 확인하지 않았다. 한 scope에만 두는 것을 권장한다.
-- 측정 근거와 한계는 [호환성 안내](https://github.com/june95/grill-us/blob/main/docs/skills-compatibility.md)의 "실제 발동 측정" 절에 있다. 이 저장소는 외부 팩의 description이나 본문을 저장하지 않는다.
+- 측정 근거와 한계는 [호환성 안내의 실제 발동 측정](skills-compatibility.md#실제-발동-측정)에 있다. 이 저장소는 외부 팩의 description이나 본문을 저장하지 않는다.
 
 ## 검증 범위
 
-Windows의 Node26.12.1/skills1.7.4에서 최종 후보의 기본·전체 검색9개와 두 에이전트의 전체/단독 설치 bytes를 대조했다. Codex0.166.0·Claude2.1.316의 설명·리뷰·인터뷰 각3건에서 설치된 전체 SKILL, 자체 참고 문서와 변경된 설치/작업공간 절을 읽고 fixture·Git·payload 변경이 없음을 확인했다. 실제 저장소의 최종 회귀 결과는 [호환성 안내](https://github.com/june95/grill-us/blob/main/docs/skills-compatibility.md)에 구분한다.
+### 공개 저장소와 전역 설치
 
-위 수치는 공개 스킬이 9개였던 당시 결과다. 0.6.0에서 추가한 `prj-memory-tidy`는 이 native 호출 확인에 들지 않았다. 로컬 회귀(`node scripts/validate-skills.mjs`)는 고정한 skills CLI로 현재 공개 목록의 단독·전체 설치를 대조한다. `prj-memory-tidy`의 실제 발동은 2026-11-04에 따로 측정했다([호환성 안내](https://github.com/june95/grill-us/blob/main/docs/skills-compatibility.md)의 "실제 발동 측정" 절).
+2026-12-11에 [커밋 fdf30b9](https://github.com/june95/prj-memory-skills/commit/fdf30b91ba07ab135553b40d5cda8197f1626553)를 올린 뒤 원격 `main`이 같은 커밋을 가리키는지 확인했다. 2026-12-12에는 [커밋 047bc44](https://github.com/june95/prj-memory-skills/commit/047bc449c5d5d7255e393b1e21dcd7a858e1a403)에서 다음 항목을 확인했다.
 
-공식 public 14개는 `skills/` 생성물이며 개발 source 14개와 CodeBurn의 internal 표시는 기본 검색에서 숨기는 정책이다. 명시 internal 요청/opt-in은 공식 설치 범위 밖이며 비밀 보호 수단이 아니다. 다른 OS/CLI 버전·global native 호출·전체 workflow·공개 주소 설치/업데이트는 별도 검증이다. 기존 plugin의 당시 결과를 새 방식 성공으로 확대하지 않는다.
+- Windows에서 skills CLI 1.10.1로 공개 스킬 14개 중 `prj-release-tester`를 제외한 13개를 지정해 Codex 전역 설치본을 갱신했다.
+- 설치 기록 13개의 커밋이 일치했고, 설치 파일 456개가 해당 커밋의 배포 파일과 바이트 단위로 일치했다. Claude Code의 기존 연결 13개가 각각 같은 설치 폴더를 가리키는 것도 확인했다.
+- 이 확인은 선택한 13개의 설치 상태에 한정한다. 두 호스트에서 스킬을 직접 호출하거나 `prj-release-tester`까지 포함한 전체 설치를 시험하지 않았다.
+
+### 이전 호환성 시험
+
+2026-11-03 당시 공개 스킬은 9개였다. Windows에서 Node.js 26.12.1과 skills CLI 1.7.4를 사용해 기본·전체 검색 결과와 두 호스트의 전체·단독 설치 파일을 대조했다. Codex 0.166.0과 Claude Code 2.1.316에서 각각 설명·리뷰·인터뷰를 호출해 설치된 지침을 읽고 시험 자료·Git 상태·설치 파일을 보존하는지 확인했다. [당시 호스트 호출 결과](skills-compatibility.md#실제-native-호출)와 [2026-11-04에 별도로 측정한 prj-memory-tidy](skills-compatibility.md#2026-11-04-prj-memory-tidy-추가-뒤-측정)를 참고한다.
+
+### 로컬 배포 검사
+
+공개 항목은 [배포 계약](skills-distribution.md#원본과-public-이름)에 따라 생성한다. 개발 원본과 CodeBurn은 기본 검색에서 숨긴다. `internal` 표시는 접근 제어 기능이 아니다. `node scripts/validate-skills.mjs`의 로컬 회귀 검사는 고정 버전의 skills CLI로 격리된 환경에서 설치 파일을 대조한다. 실제 GitHub 주소에서 설치한 결과와 각 호스트의 실행 동작은 별도로 검증한다.

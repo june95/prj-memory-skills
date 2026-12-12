@@ -72,7 +72,7 @@ Plan의 변경이 닿는 환경과 운영 반영 필요 여부를 프로젝트 �
 
 ## Workflow Selection
 
-AI가 [Workflow](../memory-execute/references/conventions.md#workflow)의 필수/필요 시/해당 없음과 이유를 선택한다. 표준 단계로 담을 수 없는 Task 고유 실행(예: 배포)만 같은 표에 커스텀 단계 행으로 선언하고, Reason / Trigger에 표준 단계로 담을 수 없는 이유를 적는다. 선언하지 않은 단계의 보고는 기록이 아니어서 완료 때 지워진다. 반영 Task에서는 실제 반영을 필수 커스텀 단계 `deploy`와 [`deploy.md`](../memory-execute/references/templates.md#deployment-report)로 선언하고 뒤에 smoke 확인용 필수 `test` 행을 둔다. 프로젝트 지침의 반영 선행 근거와 실행 승인을 그 단계의 조건에 적는다. 승인된 공유 계약 변경은 design-guide-update를 의존 구현 전에 배치한다. 위험·AC에 맞는 review/test와 실제 영향의 guide/refactor만 적용하며 단순 문구 변경은 필요한 대체 근거로 검증할 수 있다.
+AI가 [Workflow](../memory-execute/references/conventions.md#workflow)의 필수/필요 시/해당 없음과 이유를 선택한다. 표준 단계로 담을 수 없는 Task 고유 실행(예: 배포)만 같은 표에 커스텀 단계 행으로 선언하고, Reason / Trigger에 표준 단계로 담을 수 없는 이유를 적는다. 커스텀 단계의 보고서는 Workflow 표의 Evidence에 상대 링크로 연결한다. 선언하지 않은 단계의 보고서도 삭제 여부는 [Task 폴더의 소유 확인](../memory-execute/references/commit-check.md#task-폴더의-소유-확인)에 따라 개별 판단한다. 사용자 파일과 소유·인용 여부가 불명확한 항목은 보존한다. 반영 Task에서는 실제 반영을 필수 커스텀 단계 `deploy`와 [`deploy.md`](../memory-execute/references/templates.md#deployment-report)로 선언하고 뒤에 smoke 확인용 필수 `test` 행을 둔다. 프로젝트 지침의 반영 선행 근거와 실행 승인을 그 단계의 조건에 적는다. 승인된 공유 계약 변경은 design-guide-update를 의존 구현 전에 배치한다. 위험·AC에 맞는 review/test와 실제 영향의 guide/refactor만 적용하며 단순 문구 변경은 필요한 대체 근거로 검증할 수 있다.
 
 생략으로 AC를 입증할 수 없으면 필요한 검증을 유지한다. 아직 실행할 버전/hash/결과를 미리 채우지 않고 [Environment Evidence](../memory-execute/references/conventions.md#environment-evidence)의 관련 확인 범위만 계획한다. 공유 변경에는 commit-check가 필요하며, 커밋 유무와 무관하게 전체 완료의 공통 품질·정책 판정을 남긴다.
 

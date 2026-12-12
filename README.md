@@ -4,13 +4,13 @@ Codex·Claude Code용 스킬 14개를 제공합니다. 프로젝트 작업을 �
 
 ## 설치
 
-Node.js와 npx가 필요합니다. 시험한 skills CLI1.7.4는 Node.js22.20 이상을 요구합니다.
+Node.js와 npx가 필요합니다. 이 저장소의 설치 회귀 검사에는 Node.js 22.20 이상과 skills CLI 1.7.4를 사용합니다.
 
 ~~~sh
-npx skills@latest add june95/grill-us
+npx skills@latest add june95/prj-memory-skills
 ~~~
 
-스킬과 에이전트를 선택합니다. 기본은 현재 프로젝트이며 `-g`는 사용자 전역 설치입니다. 이 전환은 공개 push 전이므로 GitHub 주소의 새 snapshot 제공 여부는 공개 반영 후 별도 확인해야 합니다.
+설치할 스킬과 에이전트를 선택합니다. 기본 설치 위치는 현재 프로젝트입니다. 사용자 전역에 설치하려면 `-g`를 붙입니다. 저장소가 `june95/grill-us`에서 `june95/prj-memory-skills`로 이전했습니다.
 
 | 공개 스킬 | 사용할 때 |
 | :--- | :--- |
@@ -30,13 +30,13 @@ npx skills@latest add june95/grill-us
 | [prj-release-tester](.agents/skills/release-tester/SKILL.md) | 운영 릴리즈 전에 배포된 dev/test 환경의 변경 케이스를 만들고 Chrome DevTools로 검증 |
 
 ~~~sh
-npx skills@latest add june95/grill-us --skill prj-memory-explain -a codex
-npx skills@latest add june95/grill-us --skill prj-memory-explain -a claude-code
+npx skills@latest add june95/prj-memory-skills --skill prj-memory-explain -a codex
+npx skills@latest add june95/prj-memory-skills --skill prj-memory-explain -a claude-code
 ~~~
 
 Codex에서는 `$prj-memory-explain`, Claude Code에서는 `/prj-memory-explain`처럼 요청합니다. 각 스킬은 필요한 참고 문서를 포함합니다. 프로젝트 메모리 작업은 대상 프로젝트의 `.memory`에 기록합니다.
 
-목록·업데이트·제거·기존 plugin 전환은 [설치 안내](docs/skills-installation.md), 실제 확인 버전·범위와 한계는 [skills 호환성](docs/skills-compatibility.md), 이전 plugin의 당시 결과는 [과거 보고](docs/plugin-compatibility.md)를 참고합니다. 최종 후보의 두 호스트 native 호출을 확인했으며 공개 주소 재설치는 별도입니다.
+[설치 안내](docs/skills-installation.md)에서 목록 확인, 업데이트, 제거와 기존 플러그인 전환 방법을 확인할 수 있습니다. 2026-12-12에는 공개 스킬 14개 중 `prj-release-tester`를 제외한 13개를 전역에 설치하고 배포본과 대조했습니다. [검증 범위](docs/skills-installation.md#검증-범위)에 설치 결과와 한계를 정리했습니다. 이전 시험은 [호스트 호출 기록](docs/skills-compatibility.md)과 [플러그인 호환성 기록](docs/plugin-compatibility.md)을 참고하세요.
 
 ## 구현 스킬 단독 사용
 
@@ -60,13 +60,13 @@ Codex에서는 `$prj-memory-explain`, Claude Code에서는 `/prj-memory-explain`
 
 ### 프로젝트별 로컬 설치
 
-검증할 프로젝트의 루트에서 PowerShell을 열고, 아래 경로를 로컬 `grill-us` 저장소 위치로 바꾼 뒤 사용할 호스트의 명령 한 줄을 실행합니다.
+검증할 프로젝트의 루트에서 PowerShell을 엽니다. 아래 예시 경로를 `prj-memory-skills`를 내려받은 로컬 폴더로 바꾸고 사용할 호스트의 명령 한 줄을 실행합니다.
 
 ~~~powershell
 # Claude Code
-npx.cmd skills@latest add "D:/HyeonJun/personal/grill-us" --skill prj-release-tester -a claude-code --copy -y
+npx.cmd skills@latest add "D:/src/prj-memory-skills" --skill prj-release-tester -a claude-code --copy -y
 # Codex
-npx.cmd skills@latest add "D:/HyeonJun/personal/grill-us" --skill prj-release-tester -a codex --copy -y
+npx.cmd skills@latest add "D:/src/prj-memory-skills" --skill prj-release-tester -a codex --copy -y
 ~~~
 
 CI도 사용할 프로젝트는 같은 디렉터리에서 [GitHub Actions 처음 설정](#github-actions-처음-설정)을 실행하고, 생성 파일과 스킬 설치본을 함께 커밋합니다. 로컬에서만 검증할 때는 [설정 템플릿](.agents/skills/release-tester/references/settings.md#템플릿)을 따라 `release-tests/settings.md`에 dev/test URL, 운영 호스트, 배포 커밋 확인 방법과 운영 릴리즈 기준을 적고 커밋합니다.
@@ -246,9 +246,9 @@ T01부터 T03까지 순서대로 진행해줘
 │       ├── T01-first/
 │       │   ├── task.md
 │       │   ├── 실제 실행한 단계의 결과 문서
-│       │   ├── evidence/               # 보고서가 인용하는 작은 증거(완료 때 미인용은 정리)
+│       │   ├── evidence/               # 보고서가 인용하는 작은 증거
 │       │   ├── captures/               # Task 안에서 찍은 UI 캡처 최종본(page-capture)
-│       │   └── work/                   # 세션을 넘는 작은 재개 상태(완료 때 정리)
+│       │   └── work/                   # 세션을 넘는 작은 재개 상태
 │       └── T02-next/
 │           └── task.md
 ├── current.md
@@ -265,12 +265,12 @@ T01부터 T03까지 순서대로 진행해줘
 - 결정 문서는 생성일·주제로 독립 ID를 갖습니다. Plan 생성 전 인터뷰나 기존 Plan의 후속 결정도 파일명을 유지하고 Plan/Task에서 실제 경로를 링크합니다. 여러 Plan이 같은 결정을 참조할 수 있으며, 기존 파일·링크를 옮기거나 합치지 않습니다.
 - current의 Last Completed Task는 마지막 완료의 Plan/Task·확인한 커밋 또는 no-commit 사유·완료 근거입니다. 완료 이력이 없으면 없음으로 적습니다. current에는 Checkpoint 칸이 없습니다.
 - Task 등록·차단·완료 같은 사건은 history에, 단계별 검사·리뷰 결과는 해당 단계 보고와 Workflow 표에 남깁니다. 완료 이력은 Task를 완료로 기록한 뒤 Phase와 Plan의 집계나 포인터를 갱신하기 전에 추가합니다. [이력과 보고](.agents/skills/memory-execute/references/conventions.md#history)
-- 커밋 직전에 Task의 `work/commit-intent.json`(Base HEAD·후보·메시지)과 task.md Commit Status를 prepared로 먼저 기록합니다. 성공을 대조하면 commit 보고를 쓰고 완료 정리에서 의도 파일을 지웁니다. 실패·중단 때는 남겨 복구에 쓰며, 미해결 prepared/failed 의도는 덮어쓰지 않습니다. 이전 위치는 기존 Task·보고로 보존하고 매 전환 archive 사본을 만들지 않습니다.
+- 커밋 직전에 Task의 `work/commit-intent.json`(Base HEAD·후보·메시지)과 task.md Commit Status를 prepared로 먼저 기록합니다. 실제 커밋과 성공 보고가 일치하고 해당 Task가 만든 의도 파일임을 확인하면 완료 정리에서 그 파일만 지웁니다. 실패·중단 때는 남겨 복구에 쓰며, 미해결 prepared/failed 의도는 덮어쓰지 않습니다. 이전 위치는 기존 Task·보고로 보존하고 매 전환 archive 사본을 만들지 않습니다.
 - 이전 규칙의 `.memory/state/`가 남아 있으면 고치지 않습니다. 실행은 진행 중인 옛 Plan을 재개할 때 읽고, explain은 옛 기록으로 읽습니다. 다 쓴 state는 tidy가 판정해 승인 정리합니다.
 - 임시 스크립트·명령 원본 출력·리뷰 위임 원문·중간 상태·사본·빌드 산출물 같은 작업 파일은 `.memory`에 두지 않고 OS 임시 폴더의 Task 소유 폴더에 둡니다. `.memory`에는 기록과 보고서가 인용한 요약 증거만 남깁니다. 증거는 Task의 `evidence/`(UI 캡처는 `captures/`)에 처음부터 쓰고 합계 100개·20MB 안에 둡니다. 세션을 넘어 이어야 하는 작은 재개 상태만 Task의 `work/`에 둡니다. 상세는 [Working Files](.agents/skills/memory-execute/references/conventions.md#working-files)를 따릅니다.
-- Task를 완료할 때 기록 md(`task.md`, 표준 단계 보고, Workflow 표에 링크된 커스텀 단계 보고)와 인용된 `evidence/`·`captures/` 파일만 남기고, 나머지는 묻지 않고 지웁니다. `work/`와 그 Task의 OS 임시 소유 폴더도 지웁니다. 링크는 따라가지 않고, 지운 것·남긴 것·끊긴 링크는 commit 보고(커밋 없는 완료면 Task의 Completion Check)에 남깁니다. 상세는 [Working File Cleanup](.agents/skills/memory-execute/references/commit-check.md#working-file-cleanup)을 따릅니다.
-- Task 소유 임시 폴더는 정리 도구로 소유를 확인해 처리합니다. 여러 Task가 쓰는 무거운 환경은 승인된 Phase 공유 환경으로 기록하고 Phase가 끝날 때 정리합니다. [작업 파일](.agents/skills/memory-execute/references/conventions.md#working-files) · [Phase 공유 환경](.agents/skills/memory-execute/references/templates.md#shared-environments)
-- 이미 쌓인 `.memory`는 [prj-memory-tidy](.agents/skills/memory-tidy/SKILL.md)로 점검합니다. 점검은 파일을 쓰지 않고 번호 붙은 목록만 보고하며, 정리는 사용자가 번호·경로로 승인한 항목만 지웁니다. 끝난 Task는 완료 정리와 같은 기준으로 분류해, 보고서가 인용한 증거도 "인용됨(지우면 링크 끊김)" 묶음으로 보여 주고 승인하면 지웁니다. 기록 md는 지우지 않고 링크는 따라가지 않습니다. 비표준 폴더는 가장 위 폴더 단위로 한 번호이며, 정리 기록은 승인 항목당 한 줄입니다. 옛 Plan state는 파일마다 따로 분류해, done Plan이고 미해결 커밋 의도가 없는 것만 끊길 링크와 함께 승인 삭제 후보로 보여 줍니다.
+- **Task 폴더**에서는 이번 Task가 만든 것으로 확인되고 보호 대상이 아닌 작업 파일만 항목별로 정리합니다. `work/`에 있거나 보고서에서 인용하지 않았다는 이유만으로 삭제하지 않습니다. 사용자나 팀이 추가·변경한 파일, 소유나 인용 여부가 불분명한 항목, 기록 문서, 인용 증거, Git 보호 대상은 보존합니다. 삭제·보존 결과와 끊긴 링크는 커밋 보고서에 남기고 커밋이 없으면 Task의 Completion Check에 기록합니다. [완료 정리 기준](.agents/skills/memory-execute/references/commit-check.md#working-file-cleanup)
+- **OS 임시 폴더**는 정리 도구가 소유 표시와 기록된 경로·식별자를 대조합니다. Task 전용 폴더는 해당 Task 완료 시, 승인된 [공유 환경](.agents/skills/memory-execute/references/templates.md#shared-environments)은 Phase 종료 시 소유 확인을 거쳐 정리합니다. [임시 폴더 정리 절차](.agents/skills/memory-execute/references/commit-check.md#os-임시-소유-폴더와-공통-안전-절차)
+- **기존 기록 정리**는 [prj-memory-tidy](.agents/skills/memory-tidy/SKILL.md)로 요청합니다. 먼저 파일을 변경하지 않고 점검 결과를 보여 줍니다. 사용자가 번호나 경로로 승인한 항목 중 보호 기준을 통과한 것만 정리합니다. 완료된 Task의 인용 증거는 삭제하면 끊길 링크를 함께 표시합니다. 기록 문서는 보존하고 링크를 따라가지 않습니다. 사용자 파일이나 소유가 불분명한 항목이 섞인 폴더는 통째로 지우지 않습니다.
 - memory-explain은 이 기록을 읽어 설명하며 설명 결과를 보고·history로 자동 저장하지 않습니다.
 - 코드·계약·관련 검증 환경 변경 뒤에는 영향을 받은 증거의 최신성을 확인합니다.
 - 제품 테스트와 공유 가이드는 해당 프로젝트의 기존 디렉터리에 둡니다.
