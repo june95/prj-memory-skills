@@ -4,6 +4,7 @@ test가 적용되거나 요청됐을 때만 읽는다. [공통 규약](conventio
 
 ## Discovery
 
+- test를 준비할 때 [검증 근거 재사용](conventions.md#검증-근거-재사용)을 각 Criteria의 명령·수동 확인별로 적용한다. 재개 후 코드·의존·계약·환경이 달라졌으면 영향받은 항목을 다시 분류한다. 현재 Task와 요청에서 허용된 검사만 수행하고, 설정 변경이나 승인이 필요한 검사는 [Failures](#failures)를 따른다.
 - 사전 AC·현재 구현·finding과 실제 suite/fixture/명령을 확인한다. 실행 전에 필요한 런타임·도구의 위치와 버전, 관련 설정·권한, 지정 환경·작업 위치를 설치나 설정 변경을 일으키지 않는 방법으로 점검한다. 필요한 도구가 없거나 버전·환경이 맞지 않으면 [Failures](#failures)를 따른다. 실제 상태는 관련 항목만 [Environment Evidence](conventions.md#environment-evidence)에 기록한다.
 - 적용 선행 구현/리뷰는 유효한 evidence가 필요하다. review 생략은 실제 이유·Task 근거로 판단하며 파일 부재만으로 차단하지 않는다. 단독 test는 부족한 선행 단계를 자동 실행하지 않는다.
 
@@ -81,6 +82,8 @@ test가 적용되거나 요청됐을 때만 읽는다. [공통 규약](conventio
 6. 같은 기준 커밋과 환경에서 이미 만든 비교 근거는 원 비교 절을 링크해 재사용할 수 있다. 검사 범위·명령 및 현재 결과의 최신성도 확인한다. 현재 대상의 실행 증거가 달라졌으면 유효한 기준 실행 증거만 재사용하고 현재 결과와 다시 비교한다. 기존 실패를 상설 목록으로 관리하지 않는다.
 
 ## Evidence
+
+[재사용 판단 기록](templates.md#검증-근거-재사용-기록)에 각 Criteria의 원 보고와 절, 입력·환경 대조 근거, 권고와 최소 재검사 목록을 남긴다. 처음 실행할 때도 이후 대조할 수 있도록 명령과 실제 범위·대상·공유 입력을 Source Snapshot 및 Environment Evidence에 연결한다. 재실행한 결과에는 새 시각과 exit를 쓰고 재사용한 결과에는 원래 실행 시각과 이번 대조 시각을 구별한다. 같은 test.md에 근거가 있으면 인용한 절을 지우거나 분류표 자체를 근거로 돌려 쓰지 않는다.
 
 test.md의 Pass / Pass with Issues / Fail / Blocked는 해당 목적의 결과다. [Stage Report](templates.md#stage-report)에 AC coverage·새/변경 테스트·실제 command/cwd/exit·제약·다음 행동을 기록한다. 조사 목적에는 관측 실패와 Objective Assessment를 함께 표시해 검사 통과로 오해하지 않게 한다.
 

@@ -15,6 +15,7 @@
 3. task.md의 Progress에 현재 실행의 [완료 직후 Task 기록 재검사](commit-check.md#완료-직후-task-기록-재검사)로 되돌린 근거가 있고 Status·Resume Stage가 그 근거와 일치하면 그 Resume Stage와 제품 변경 blocker를 먼저 처리한다. 단계 보고 쓰기 전에 중단됐으면 Task 근거로 보고를 보완한다. current는 이 Task를 계속 가리키며, 아직 반영하지 않은 Active Stage보다 Task에서 확인한 단계가 우선한다. 재검사 exit 0 전에는 완료 집계와 다음 Task 전환을 보류한다.
 4. Commit Status가 prepared·failed면 그 Task의 `work/commit-intent.json`([Commit Intent](commit-check.md#commit-intent)). committed인데 Task가 done이 아니면 현재 실행의 commit 보고를 확인한다([커밋 확인 뒤 완료 처리 중단](#커밋-확인-뒤-완료-처리-중단)). 완료 근거가 있는 Task의 상태 칸이 enum 밖이면 [이미 done인 Task](conventions.md#이미-done인-task)에 따라 사실과 사용자 선택을 먼저 확인한다. 사용자 선택으로 다시 연 Task도 그 절에서 현재 Revision·재판정 근거를 먼저 확인한다. Task가 done인데 완료 기록이나 Phase·Plan·current 갱신이 끝나지 않았으면 [done 뒤 완료 처리 중단](#done-뒤-완료-처리-중단). 커밋한 Task와 커밋 없이 완료한 Task가 모두 해당한다.
 5. 의도가 있으면 Git과 대조한다([Recovery](#recovery)).
+6. 진행 중인 Task의 다음 단계를 고르기 전에 [검증 근거 재사용](conventions.md#검증-근거-재사용) 기준으로 Validation 행과 명령을 자동 분류한다. 원 보고와 대조할 수 없는 항목은 보류 이유와 재개 조건을 적고, [최소 재검사 목록](templates.md#검증-근거-재사용-기록)을 기존 기록에 연결한다. 최초 실행, 중단 뒤 누락된 자료, 실제 실패를 구분한다. 성공한 커밋의 누락 기록만 복구하거나 완료된 Task를 설명하는 경우에는 분류를 이유로 새 실행을 시작하지 않는다.
 
 진행 중인 옛 Plan에 옛 state가 남아 있으면 [옛 Plan state](#legacy-plan-state)를 먼저 확인한다.
 
@@ -61,10 +62,10 @@ done Plan의 옛 state는 재개 대상이 아니다. 정리는 [prj-memory-tidy
 
 1. 명시 Task 경로 또는 current Active Task를 확인하고 Task의 Revision·Status·workflow·Resume Stage를 읽는다.
 2. 필요한 관련 파일과 적용 단계의 evidence를 확인한다. placeholder·없는 링크·실제 done Task를 새로 구현하지 않는다.
-3. [Evidence and Completion](conventions.md#evidence-and-completion)의 Revision/snapshot 및 관련 환경을 현재 대상과 비교하고 영향받은 결과만 stale로 판정한다. 실제 checkout/cwd를 확인하며 HEAD/경로 이름만 바뀐 동일 내용은 무효화하지 않는다.
+3. [검증 근거 재사용](conventions.md#검증-근거-재사용) 분류로 영향이 확인된 결과만 stale로 판정한다. 실제 checkout/cwd를 확인하며 HEAD/경로 이름만 바뀐 동일 내용은 무효화하지 않는다.
 4. 같은 내용의 코드가 커밋되어 HEAD만 바뀐 것은 내용 검증 실패가 아니다. 준비 시 Base HEAD는 commit recovery에 사용하고 내용 유효성은 파일 snapshot으로 판단한다.
 5. stale/failed/blocked를 passed나 skipped로 자동 변환하지 않는다. 실제 필요한 단계로 재개한다. 환경·설계 blocker가 해결되지 않으면 근거를 남기고 멈춘다.
-6. stage-only 요청은 선행 증거가 부족해도 전체 workflow를 자동 실행하지 않는다. 필요한 다음 행동을 보고한다.
+6. 단독 단계에서는 부족한 선행 근거와 재개 행동을 해당 범위에서만 보고한다. 단독 commit-check는 추천한 검사나 staging을 실행하지 않는다. 단독 test는 허용된 테스트만 수행하고 제품 수정이나 재리뷰로 넘어가지 않는다.
 
 과거 환경 근거 부재는 [Environment Evidence](conventions.md#environment-evidence)의 AC 영향·한계 판단을 따른다. 임의 실패/통과를 만들지 않으며 단독 단계의 부족한 선행 근거는 [Stage Isolation](conventions.md#stage-isolation)에 따라 다음 행동만 남긴다.
 

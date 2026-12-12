@@ -415,6 +415,7 @@ current에는 위 절만 두고 150줄 이하로 유지한다.
 | Actions | review-action 보고 | Details 안 |
 | Working File Cleanup | commit 보고 | Details 안 |
 | Deployment Report | `deploy`를 실행한 반영 Task의 `deploy.md` | Details 안 |
+| [검증 근거 재사용 기록](#검증-근거-재사용-기록) | 재개 또는 test 준비에서 기존 결과를 대조할 때 | Details 안 |
 | Baseline Comparison | 기준선 대비 새 실패를 검증하는 test 보고. 비교 근거가 부족하면 빠진 항목과 실제 판정을 기록 | Details 안 |
 | 조사 판정(Observed Result·Objective Assessment) | 조사 목적 Task에서 검사 결과와 목표 달성이 다를 수 있을 때 | Details 안 |
 | Environment Evidence | 결과가 도구·runtime·설정에 따라 달라질 수 있을 때 | Details 다음 |
@@ -526,6 +527,18 @@ current에는 위 절만 두고 150줄 이하로 유지한다.
 
 {필수. 완료 또는 구체적 재개 단계}
 ```
+
+### 검증 근거 재사용 기록
+
+[검증 근거 재사용](conventions.md#검증-근거-재사용)을 적용할 때 같은 보고의 Details에 아래 항목을 표나 짧은 목록으로 남긴다. 재개 시 아직 단계 보고가 없으면 기존 Task의 Progress에 다음 행동을 요약하고, 단독 점검은 허용된 보고 위치만 쓴다. 이 기록만을 위해 보고 파일을 만들지 않는다.
+
+| Criteria | 명령·수동 확인별 권고 | 원 근거와 판단 이유 | 최소 재검사 또는 재개 조건 |
+| :--- | :--- | :--- | :--- |
+| AC1 | 재사용 가능 | 원 보고 절과 시각 참조. 같은 대상·입력·환경이고 HEAD만 변경 | 없음 |
+| AC2 | 재실행 필요 | 원 보고 절 참조. 공유 fixture 내용 변경 | 영향받은 검사와 연결된 Criteria |
+| AC3 | 판단 보류 | 원 근거 누락. 실행 범위 확인 불가 | 기존 로그에서 범위 확인 후 재분류 |
+
+원 근거는 실제 링크와 절로 식별한다. 없는 경우 최초 실행인지 자료가 누락됐는지 구분한다. 명령별 적용 파일·의존 경로와 환경은 Source Snapshot·Environment Evidence를 참조한다. 같은 파일의 지문은 한 번만 기록한다. 권고는 Validation Map의 실제 결과와 분리한다.
 
 ### Baseline Comparison
 

@@ -48,6 +48,8 @@ Workflow에서 운영 반영용 `deploy`를 선언했으면 [반영 Task](refere
 
 ## Task Mode
 
+재개와 test 준비 시 [검증 근거 재사용](references/conventions.md#검증-근거-재사용) 기준을 자동 적용한다. Criteria별로 재사용 가능·재실행 필요·판단 보류와 원 근거·이유·최소 재검사를 [기존 보고](references/templates.md#검증-근거-재사용-기록)에 남긴다. 단독 단계에서는 범위 밖 검사를 다음 행동으로만 제시한다.
+
 1. 새 단계/staging/commit 전에 intent의 실제 결과부터 확인한다. 사용자 선택으로 다시 연 Task는 현재 실행의 새 Revision·재판정·완료 정책 결과가 확인되기 전까지 이전 성공을 자동 완료 복구로 해석하지 않는다. [이미 done인 Task](references/conventions.md#이미-done인-task)와 [재개 순서](references/resume.md#resume-order)에서 현재 실행의 근거를 확인한다. 그 밖에 이미 성공한 같은 commit이면 [Recovery](references/resume.md#recovery)로 tree를 확인하고 누락 finalize만 복구한다.
 2. 아직 필요한 첫 적용 단계의 선행 근거와 승인을 확인하고 running으로 기록한다. 해당 지침만 읽어 수행하며 실제 결과·현재 Revision/snapshot/관련 환경 근거를 남긴다.
    적용 review와 재리뷰는 기본 위임하며 사용자 자체 리뷰 지시가 우선이다. 실행 담당만 결과·상태를 기록하고 위임 불가 시 사유 알림 후 자체 리뷰로 계속한다. 실제 finding/Needs Changes는 대체 사유가 아니다([Review Delegation](references/review.md#review-delegation)).
