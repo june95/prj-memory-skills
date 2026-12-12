@@ -20,9 +20,9 @@
     ".agents/skills/memory-execute/references/resume.md": "28dda7328dd8d4625adbffc62e0cb9f4f4cc636d1d6486e64dd8500b639c353a",
     ".agents/skills/memory-execute/references/review-line-stamp.mjs": "feede88b58c63836410dc9859d81a075623900a528f69fa3f1dee49150adc1d5",
     ".agents/skills/memory-execute/references/review.md": "5b505cfa76e83773e96053ba1e4b8ea8a3b265b0551b6e5f02beec988e43e730",
-    ".agents/skills/memory-execute/references/scenarios.md": "90e81b62afdbf8bc588efcacffabce19d7c4e44070838d88f7b98ea2a28f31da",
-    ".agents/skills/memory-execute/references/templates.md": "43e0c470c8fd3f6e8114674d20eefbacdbc068ed21fa98a16d464f1e59cd0b27",
-    ".agents/skills/memory-execute/references/testing.md": "36cb93d676cc384f64677ddcdc9d4dd29f92641853720a63efad4b2ec4887e35",
+    ".agents/skills/memory-execute/references/scenarios.md": "41cad709c9bda967bd35fb288040511b608ebfe9a4df505c42988b95bec9c657",
+    ".agents/skills/memory-execute/references/templates.md": "32babc1e2e53d8eb4850cacc12c6b8a7c8485c59df5346ba01d4afa7309f3743",
+    ".agents/skills/memory-execute/references/testing.md": "9f45cc9980b9046cdf4dea6bad75fedecff20483f50ffd57eef2b238bd9a3dd1",
     ".agents/skills/memory-execute/references/validation-scope.md": "a3a1f82b606556f5a76ee25a276388e5aaab4948ba18797cc6d55282901e2f00",
     ".agents/skills/memory-execute/references/working-files.mjs": "660f20ed4fd2f51154a20283a87008e788d2ee876fcc62b8e91329847f1eba2b",
     ".agents/skills/memory-explain/SKILL.md": "e519821433560fdddd841328b2503dcb9ff7c7105997d123bbdfd2466c1b34bc",
@@ -50,7 +50,7 @@
     ".agents/skills/release-tester/references/run.md": "3919f82078aae2819a5ec02261e91f83199a2b33977dbc64e6d168357c0351fa",
     ".agents/skills/release-tester/references/settings.md": "8730277549699f4eb8a5dafc0ee5dae7046937ffb197558c5c6e9b3a1e18223a",
     ".agents/skills/release-tester/references/setup.md": "df7eb67bbac74b796ec2c38852d5e2b0f87d1a6d40300d1d1989fbd7402fe3a1",
-    ".agents/skills/tester/SKILL.md": "4b988f2cc9a2ea00fe338a33d691a5a72160d6027416cea2bbc9733dd66b58fa",
+    ".agents/skills/tester/SKILL.md": "725ce6a7cdae051da7af0a8817b71e91525ff4ec42c42b9efccc3a260c85e00f",
     ".agents/skills/visualize/SKILL.md": "792a16b3622faa60facec17e56b442e77200956399b92d61072f12102ef3679b",
     ".agents/skills/visualize/references/animations.md": "ff55dc58fbad105d8c06d742c354e8fca0cac3e13abf15e718d493365a7b7877",
     ".agents/skills/visualize/references/anthropic-skill-guide-notes.md": "951e56b3cdc9f095c2184d80177ffe8840f3b02685f553fb56a2711a72f2e80e",
@@ -139,11 +139,11 @@
     },
     {
       "path": "prj-grill-me/references/bundled/memory-execute/references/templates.md",
-      "sha256": "9ef04fbecae9f6167e6f365532042026c24609f4e314d7a0db20a6dd4fb241f4"
+      "sha256": "588f390da9238736ca6c41256095dbca6a6cccba1f47370b9ada7c8bac3653f6"
     },
     {
       "path": "prj-grill-me/references/bundled/memory-execute/references/testing.md",
-      "sha256": "1be829de76eecf8121289486c379874faf9e9333cb2346ebabd0f1c24c9a221a"
+      "sha256": "a58035705088c4c2b6c1ad28dd2f5dfe666f3f21ed8b6d6b916c330a816a9813"
     },
     {
       "path": "prj-grill-me/references/bundled/memory-execute/references/working-files.mjs",
@@ -215,7 +215,7 @@
     },
     {
       "path": "prj-grill-me/references/bundled/tester/guide.md",
-      "sha256": "3dd332a20c73c72925f05760134f31a8dca814f93259aacd1aaf2f091de8640c"
+      "sha256": "87124e4d99f33a3948f3de3a146ee21e1e9c816333d753e835a3792d122dbc3a"
     },
     {
       "path": "prj-grill-me/references/bundled/visualize/guide.md",
@@ -355,7 +355,7 @@
     },
     {
       "path": "prj-memory-execute/references/bundled/tester/guide.md",
-      "sha256": "3dd332a20c73c72925f05760134f31a8dca814f93259aacd1aaf2f091de8640c"
+      "sha256": "87124e4d99f33a3948f3de3a146ee21e1e9c816333d753e835a3792d122dbc3a"
     },
     {
       "path": "prj-memory-execute/references/bundled/visualize/guide.md",
@@ -451,11 +451,11 @@
     },
     {
       "path": "prj-memory-execute/references/templates.md",
-      "sha256": "c2668fdf05f5e7d517d727a48e8219668653c510fbd52b317272f0830d8e17b0"
+      "sha256": "b075a2ad25dc1021582a4723774a47a820d293ad0b696cac89ec866d485a712a"
     },
     {
       "path": "prj-memory-execute/references/testing.md",
-      "sha256": "edf04e77e93e1c14daa56c9d1c2936c666d94dbb896d1ff7a2d654676d29c001"
+      "sha256": "861e2fc39aea12337a41cd6a00378f917a1e7aa7fdeb1dfb3472c105521f5753"
     },
     {
       "path": "prj-memory-execute/references/working-files.mjs",
@@ -535,11 +535,11 @@
     },
     {
       "path": "prj-memory-explain/references/bundled/memory-execute/references/templates.md",
-      "sha256": "9ef04fbecae9f6167e6f365532042026c24609f4e314d7a0db20a6dd4fb241f4"
+      "sha256": "588f390da9238736ca6c41256095dbca6a6cccba1f47370b9ada7c8bac3653f6"
     },
     {
       "path": "prj-memory-explain/references/bundled/memory-execute/references/testing.md",
-      "sha256": "1be829de76eecf8121289486c379874faf9e9333cb2346ebabd0f1c24c9a221a"
+      "sha256": "a58035705088c4c2b6c1ad28dd2f5dfe666f3f21ed8b6d6b916c330a816a9813"
     },
     {
       "path": "prj-memory-explain/references/bundled/memory-execute/references/working-files.mjs",
@@ -603,7 +603,7 @@
     },
     {
       "path": "prj-memory-explain/references/bundled/tester/guide.md",
-      "sha256": "3dd332a20c73c72925f05760134f31a8dca814f93259aacd1aaf2f091de8640c"
+      "sha256": "87124e4d99f33a3948f3de3a146ee21e1e9c816333d753e835a3792d122dbc3a"
     },
     {
       "path": "prj-memory-explain/references/bundled/visualize/guide.md",
@@ -731,11 +731,11 @@
     },
     {
       "path": "prj-memory-intake/references/bundled/memory-execute/references/templates.md",
-      "sha256": "9ef04fbecae9f6167e6f365532042026c24609f4e314d7a0db20a6dd4fb241f4"
+      "sha256": "588f390da9238736ca6c41256095dbca6a6cccba1f47370b9ada7c8bac3653f6"
     },
     {
       "path": "prj-memory-intake/references/bundled/memory-execute/references/testing.md",
-      "sha256": "1be829de76eecf8121289486c379874faf9e9333cb2346ebabd0f1c24c9a221a"
+      "sha256": "a58035705088c4c2b6c1ad28dd2f5dfe666f3f21ed8b6d6b916c330a816a9813"
     },
     {
       "path": "prj-memory-intake/references/bundled/memory-execute/references/working-files.mjs",
@@ -803,7 +803,7 @@
     },
     {
       "path": "prj-memory-intake/references/bundled/tester/guide.md",
-      "sha256": "3dd332a20c73c72925f05760134f31a8dca814f93259aacd1aaf2f091de8640c"
+      "sha256": "87124e4d99f33a3948f3de3a146ee21e1e9c816333d753e835a3792d122dbc3a"
     },
     {
       "path": "prj-memory-intake/references/bundled/visualize/guide.md",
@@ -927,11 +927,11 @@
     },
     {
       "path": "prj-memory-plan/references/bundled/memory-execute/references/templates.md",
-      "sha256": "9ef04fbecae9f6167e6f365532042026c24609f4e314d7a0db20a6dd4fb241f4"
+      "sha256": "588f390da9238736ca6c41256095dbca6a6cccba1f47370b9ada7c8bac3653f6"
     },
     {
       "path": "prj-memory-plan/references/bundled/memory-execute/references/testing.md",
-      "sha256": "1be829de76eecf8121289486c379874faf9e9333cb2346ebabd0f1c24c9a221a"
+      "sha256": "a58035705088c4c2b6c1ad28dd2f5dfe666f3f21ed8b6d6b916c330a816a9813"
     },
     {
       "path": "prj-memory-plan/references/bundled/memory-execute/references/working-files.mjs",
@@ -999,7 +999,7 @@
     },
     {
       "path": "prj-memory-plan/references/bundled/tester/guide.md",
-      "sha256": "3dd332a20c73c72925f05760134f31a8dca814f93259aacd1aaf2f091de8640c"
+      "sha256": "87124e4d99f33a3948f3de3a146ee21e1e9c816333d753e835a3792d122dbc3a"
     },
     {
       "path": "prj-memory-plan/references/bundled/visualize/guide.md",
@@ -1123,11 +1123,11 @@
     },
     {
       "path": "prj-memory-review/references/bundled/memory-execute/references/templates.md",
-      "sha256": "9ef04fbecae9f6167e6f365532042026c24609f4e314d7a0db20a6dd4fb241f4"
+      "sha256": "588f390da9238736ca6c41256095dbca6a6cccba1f47370b9ada7c8bac3653f6"
     },
     {
       "path": "prj-memory-review/references/bundled/memory-execute/references/testing.md",
-      "sha256": "1be829de76eecf8121289486c379874faf9e9333cb2346ebabd0f1c24c9a221a"
+      "sha256": "a58035705088c4c2b6c1ad28dd2f5dfe666f3f21ed8b6d6b916c330a816a9813"
     },
     {
       "path": "prj-memory-review/references/bundled/memory-execute/references/working-files.mjs",
@@ -1191,7 +1191,7 @@
     },
     {
       "path": "prj-memory-review/references/bundled/tester/guide.md",
-      "sha256": "3dd332a20c73c72925f05760134f31a8dca814f93259aacd1aaf2f091de8640c"
+      "sha256": "87124e4d99f33a3948f3de3a146ee21e1e9c816333d753e835a3792d122dbc3a"
     },
     {
       "path": "prj-memory-review/references/bundled/visualize/guide.md",
@@ -1319,11 +1319,11 @@
     },
     {
       "path": "prj-memory-tidy/references/bundled/memory-execute/references/templates.md",
-      "sha256": "4e8ab07e583897b5fada78dc38e01b5f618cebf8dace335e25606917fc53321f"
+      "sha256": "5f890e5e97a064a9a977290fe4f6c1e66c016f86d9ac94e3d217000d4afbf19e"
     },
     {
       "path": "prj-memory-tidy/references/bundled/memory-execute/references/testing.md",
-      "sha256": "1be829de76eecf8121289486c379874faf9e9333cb2346ebabd0f1c24c9a221a"
+      "sha256": "a58035705088c4c2b6c1ad28dd2f5dfe666f3f21ed8b6d6b916c330a816a9813"
     },
     {
       "path": "prj-memory-tidy/references/bundled/memory-execute/references/working-files.mjs",
@@ -1387,7 +1387,7 @@
     },
     {
       "path": "prj-memory-tidy/references/bundled/tester/guide.md",
-      "sha256": "3dd332a20c73c72925f05760134f31a8dca814f93259aacd1aaf2f091de8640c"
+      "sha256": "87124e4d99f33a3948f3de3a146ee21e1e9c816333d753e835a3792d122dbc3a"
     },
     {
       "path": "prj-memory-tidy/references/bundled/visualize/guide.md",
@@ -1515,11 +1515,11 @@
     },
     {
       "path": "prj-memory-wiki/references/bundled/memory-execute/references/templates.md",
-      "sha256": "9ef04fbecae9f6167e6f365532042026c24609f4e314d7a0db20a6dd4fb241f4"
+      "sha256": "588f390da9238736ca6c41256095dbca6a6cccba1f47370b9ada7c8bac3653f6"
     },
     {
       "path": "prj-memory-wiki/references/bundled/memory-execute/references/testing.md",
-      "sha256": "1be829de76eecf8121289486c379874faf9e9333cb2346ebabd0f1c24c9a221a"
+      "sha256": "a58035705088c4c2b6c1ad28dd2f5dfe666f3f21ed8b6d6b916c330a816a9813"
     },
     {
       "path": "prj-memory-wiki/references/bundled/memory-execute/references/working-files.mjs",
@@ -1571,7 +1571,7 @@
     },
     {
       "path": "prj-memory-wiki/references/bundled/tester/guide.md",
-      "sha256": "3dd332a20c73c72925f05760134f31a8dca814f93259aacd1aaf2f091de8640c"
+      "sha256": "87124e4d99f33a3948f3de3a146ee21e1e9c816333d753e835a3792d122dbc3a"
     },
     {
       "path": "prj-memory-wiki/references/bundled/visualize/guide.md",
@@ -1711,11 +1711,11 @@
     },
     {
       "path": "prj-page-capture/references/bundled/memory-execute/references/templates.md",
-      "sha256": "9ef04fbecae9f6167e6f365532042026c24609f4e314d7a0db20a6dd4fb241f4"
+      "sha256": "588f390da9238736ca6c41256095dbca6a6cccba1f47370b9ada7c8bac3653f6"
     },
     {
       "path": "prj-page-capture/references/bundled/memory-execute/references/testing.md",
-      "sha256": "bda60bd0bbab99d8b2c62bd17c06d5a8ab7997d05f9de20f3722233ac37c5e4b"
+      "sha256": "d213f26228069f9b76a8c6d39710a0ab74fe38912e7fd419933a0b3f7237afb2"
     },
     {
       "path": "prj-page-capture/references/bundled/memory-execute/references/working-files.mjs",
@@ -1775,7 +1775,7 @@
     },
     {
       "path": "prj-page-capture/references/bundled/tester/guide.md",
-      "sha256": "3dd332a20c73c72925f05760134f31a8dca814f93259aacd1aaf2f091de8640c"
+      "sha256": "87124e4d99f33a3948f3de3a146ee21e1e9c816333d753e835a3792d122dbc3a"
     },
     {
       "path": "prj-page-capture/references/bundled/visualize/guide.md",
@@ -1875,7 +1875,7 @@
     },
     {
       "path": "prj-tester/SKILL.md",
-      "sha256": "4b1d5c0b538d8ec9747e19a61fd359b32a299eeafda824d99ccad49a9f0d2c38"
+      "sha256": "05582a25a9038d775961bf8a9aa96d5c166fdac86bd0a44fbb280a2c33d4773c"
     },
     {
       "path": "prj-visualize/references/animations.md",
