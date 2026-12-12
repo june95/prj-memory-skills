@@ -325,6 +325,7 @@ test('installed review snapshot checker compares staged content with the last re
   const marker = 'content-marker-never-printed';
   const oldText = 'old ' + marker + '\n';
   git('init', '-q');
+  put('src/.gitattributes', 'app.js text eol=crlf\n');
   put('src/app.js', 'export const reviewed = 1;\n// ' + marker + '\n');
   put('src/old.js', oldText);
   put('skills/out.md', 'generated v1\n');
@@ -350,16 +351,16 @@ test('installed review snapshot checker compares staged content with the last re
     .map(entry => path.join(entry.parentPath, entry.name)).map(file => path.relative(dir, file) + ' ' + hash(fs.readFileSync(file))).sort();
   const state = () => [hash(fs.readFileSync(path.join(repo, '.git', 'index'))), git('ls-files', '--stage'),
     git('--no-optional-locks', 'status', '--porcelain', '--untracked-files=all'), files(repo), files(evidence)];
-  const run = (file, args, cwd) => {
+  const run = (file, args, cwd, nodeArgs = []) => {
     const before = state();
-    const result = spawnSync(process.execPath, [checker, file, ...args], { cwd, env, encoding: 'utf8', windowsHide: true, timeout: 15000 });
+    const result = spawnSync(process.execPath, [...nodeArgs, checker, file, ...args], { cwd, env, encoding: 'utf8', windowsHide: true, timeout: 15000 });
     assert.deepEqual(state(), before);
     assert(!result.stdout.includes(marker) && !result.stderr.includes(marker));
     return result;
   };
-  const check = (lines, exit, issues, { args = [], cwd = repo } = {}) => {
+  const check = (lines, exit, issues, { args = [], cwd = repo, nodeArgs } = {}) => {
     write(snapshotFile, lines.join('\n') + '\n');
-    const result = run(snapshotFile, args, cwd);
+    const result = run(snapshotFile, args, cwd, nodeArgs);
     assert.equal(result.status, exit, result.error?.message ?? result.stdout);
     const output = JSON.parse(result.stdout);
     assert(Object.keys(output).every(key => ['status', 'checked', 'issues', 'message'].includes(key)));
@@ -511,6 +512,77 @@ test('installed review snapshot checker compares staged content with the last re
   assert.equal(linkedRun.status, 2, linkedRun.stdout);
   assert.match(JSON.parse(linkedRun.stdout).message, /junction/);
   fs.unlinkSync(linked);
+
+  // 별도 index에만 시험 blob을 넣는다. 같은 OID라도 경로마다 속성이 다르다.
+  env.GIT_INDEX_FILE = path.join(repo, '.git', 'review-index');
+  git('read-tree', 'HEAD');
+  git('config', 'core.autocrlf', 'true');
+  git('config', 'filter.probe.clean', 'echo invoked > unexpected-filter');
+  git('config', 'filter.probe.smudge', 'echo invoked > unexpected-filter');
+  const attributes = [
+    '*.txt text eol=crlf', '*.auto text=auto', '*.lf eol=lf',
+    '*.bin -text', '*.raw binary', '*.opaque text -diff', '*.filtered text filter=probe',
+    '*.encoded text working-tree-encoding=UTF-8', '*.ident text ident', '*.custom text=custom',
+    '*.unknown text filter=unspecified', '*.bare text', '*.named text=set', '*.driver text diff=set', ''
+  ].join('\n');
+  put('cases/.gitattributes', '*.txt -text\n*.bin text\n'); // 작업 트리의 반대 규칙은 무시한다.
+  const plain = Buffer.from('첫 줄\n' + marker + '\n');
+  const samples = [
+    ['한 글.txt', true], ['example.auto', true], ['example.lf', true],
+    ['no-nul.bin'], ['data.raw'], ['binary.opaque'], ['ambiguous'], ['example.custom'],
+    ['bad.txt', false, Buffer.from([0xff, 10])], ['zero.txt', false, Buffer.from([65, 0, 10])],
+    ['control.txt', false, Buffer.from([65, 27, 10])], ['mixed.txt', false, Buffer.from('a\r\nb\n')],
+    ['bare-cr.txt', false, Buffer.from('a\rb\n')], ['example.filtered'], ['example.encoded'],
+    ['example.ident'], ['example.unknown'], ['example.bare', true], ['example.named'], ['example.driver'],
+    ['link.txt', false, plain, '120000']
+  ];
+  const installBlob = (file, bytes, mode = '100644') => {
+    const raw = path.join(root, 'raw');
+    write(raw, bytes);
+    const oid = git('hash-object', '--no-filters', '-w', raw).trim();
+    indexInfo(rawEntry(Buffer.from(file), mode, oid));
+    return line(bytes, file);
+  };
+  const rules = installBlob('cases/.gitattributes', attributes);
+  const exact = [rules], converted = [rules], expectedIssues = [];
+  for (const [name, allowed, bytes = plain, mode] of samples) {
+    const file = 'cases/' + name;
+    exact.push(installBlob(file, bytes, mode));
+    const crlf = Buffer.from(bytes.toString('latin1').replace(/(?<!\r)\n/g, '\r\n'), 'latin1');
+    converted.push(line(crlf, file));
+    expectedIssues.push([allowed ? 'line-ending-only' : 'content-mismatch', file, null]);
+  }
+  expectedIssues.sort((a, b) => a[1] < b[1] ? -1 : 1);
+  check(exact, 0, []);
+  check(converted, 1, expectedIssues);
+  assert(!fs.existsSync(path.join(repo, 'unexpected-filter')));
+
+  // 조회가 필요 없는 정확한 일치는 통과하고, 필요한 조회 실패는 내용 불일치와 구분한다.
+  const hook = path.join(root, 'fail-attr.mjs');
+  write(hook, `
+    import cp from 'node:child_process';
+    import { syncBuiltinESMExports } from 'node:module';
+    const spawn = cp.spawnSync;
+    cp.spawnSync = (file, args, options) => args.includes('check-attr')
+      ? { status: 1, stderr: Buffer.from('${marker}') }
+      : spawn(file, args, options);
+    syncBuiltinESMExports();
+  `);
+  const failAttr = { nodeArgs: ['--import', pathToFileURL(hook).href] };
+  check(exact, 0, [], failAttr);
+  assert.match(check(converted, 2, [], failAttr).message, /check-attr/);
+
+  // 사용자 속성이 작업 트리를 가리켜도 text 근거가 될 수 없다. bare text와 문자열 set도 구분한다.
+  git('config', 'core.autocrlf', 'false');
+  put('user-attrs', 'ambiguous text\n');
+  git('config', 'core.attributesFile', path.join(repo, 'user-attrs'));
+  check(exact, 0, []);
+  check(converted, 1, expectedIssues);
+  const forced = expectedIssues.map(([, file]) => ['content-mismatch', file, null]);
+  // info/attributes는 index의 -text를 덮을 수 있으므로 정확한 지문만 허용한다.
+  put('.git/info/attributes', '*.bin text\n');
+  check(exact, 0, []);
+  check(converted, 1, forced);
 });
 
 /** 설치본 prj-memory-execute를 fixture 안에 복사해 배포된 그대로 쓴다. */

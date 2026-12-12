@@ -164,9 +164,11 @@ let gitPath;
  */
 function git(args, input) {
   gitPath ??= findGit();
-  const result = spawnSync(gitPath, ['--no-optional-locks', '--no-replace-objects', '-c', 'core.fsmonitor=false', ...args],
-    { input, env: { ...process.env, GIT_NO_LAZY_FETCH: '1' }, maxBuffer: 1024 * 1024 * 1024, windowsHide: true });
-  if (result.error || result.status !== 0) throw new InputError('Git 조회에 실패했습니다: ' + args[0]);
+  const result = spawnSync(gitPath, ['--no-optional-locks', '--no-replace-objects', '-c', 'core.fsmonitor=false', '-c', 'core.attributesFile=', ...args],
+    { input, env: { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_ATTR_NOSYSTEM: '1' }, maxBuffer: 1024 * 1024 * 1024, windowsHide: true });
+  if (result.error || result.status !== 0 || (args[0] === 'check-attr' && result.stderr?.length)) {
+    throw new InputError('Git 조회에 실패했습니다: ' + args[0]);
+  }
   return result.stdout;
 }
 
@@ -264,20 +266,100 @@ function readBlobs(oids) {
   return blobs;
 }
 
-/** 앞에 CR이 없는 LF만 CRLF로 바꾼다. 바꿀 LF가 없으면 같은 Buffer를 돌려준다. */
-function withCrlf(bytes) {
+/** 정확한 지문이 다를 때, 순수 LF 텍스트 전체를 CRLF로 바꿔야만 일치하는지 확인한다. */
+function matchesCrlf(bytes, expected) {
+  if (!bytes.includes(10) || bytes.includes(13) || bytes.includes(0)) return false;
+  const text = strictRecord(bytes);
+  if (text === null || /[\x01-\x08\x0b-\x1f\x7f-\x9f]/.test(text)) return false;
   let count = 0;
-  for (let index = 0; index < bytes.length; index++) {
-    if (bytes[index] === 0x0a && bytes[index - 1] !== 0x0d) count++;
-  }
-  if (!count) return bytes;
-  const result = Buffer.alloc(bytes.length + count);
+  for (const byte of bytes) if (byte === 10) count++;
+  const converted = Buffer.alloc(bytes.length + count);
   let cursor = 0;
-  for (let index = 0; index < bytes.length; index++) {
-    if (bytes[index] === 0x0a && bytes[index - 1] !== 0x0d) result[cursor++] = 0x0d;
-    result[cursor++] = bytes[index];
+  for (const byte of bytes) {
+    if (byte === 10) converted[cursor++] = 13;
+    converted[cursor++] = byte;
   }
-  return result;
+  return digest(converted) === expected;
+}
+
+function allowsNormalization(attrs) {
+  const text = attrs.get('text');
+  const eol = attrs.get('eol');
+  if (text !== undefined && text !== 'set' && text !== 'auto') return false;
+  if (eol !== undefined && eol !== 'lf' && eol !== 'crlf') return false;
+  if (text === undefined && eol === undefined) return false;
+  if (attrs.has('diff') && attrs.get('diff') !== 'set') return false;
+  return !['binary', 'filter', 'working-tree-encoding', 'ident', 'crlf'].some(key => attrs.has(key));
+}
+
+/** --cached여도 info/attributes의 우선순위가 더 높다. 이 파일이 있으면 예외를 쓰지 않는다. */
+function hasLocalOverrides() {
+  const location = strictRecord(git(['rev-parse', '--path-format=absolute', '--git-path', 'info/attributes']));
+  const file = location?.replace(/\n$/, '');
+  if (!file || !path.isAbsolute(file)) throw new InputError('Git 속성 경로를 확인할 수 없습니다.');
+  try {
+    return Boolean(fs.lstatSync(file, { throwIfNoEntry: false }));
+  } catch {
+    throw new InputError('Git 속성 경로를 확인할 수 없습니다.');
+  }
+}
+
+/** Git이 bare 속성과 문자열 "set"을 똑같이 출력한다. 후보의 상위 규칙에서 충돌을 배제한다. */
+function indexedDeclarations(files, index) {
+  const rules = new Map();
+  const sources = new Map();
+  for (const file of files) {
+    const ancestors = [];
+    for (let dir = path.posix.dirname(file); ; dir = path.posix.dirname(dir)) {
+      const entry = index.get(path.posix.join(dir, '.gitattributes'));
+      if (entry) {
+        ancestors.push(entry.oid);
+        rules.set(entry.oid, null);
+      }
+      if (dir === '.') break;
+    }
+    sources.set(file, ancestors);
+  }
+  for (const [oid, bytes] of readBlobs([...rules.keys()])) {
+    const lines = bytes.toString('latin1').split('\n');
+    rules.set(oid, lines.filter(line => /(?:text|diff)=set/.test(line) && !/^[ \t]*#/.test(line)));
+  }
+  return (file, attrs) => {
+    const ancestors = sources.get(file);
+    if (!ancestors.length) return false;
+    for (const oid of ancestors) {
+      for (const line of rules.get(oid)) {
+        // 명백히 다른 확장자만 제외하고, 매크로·복합 패턴 등 모호한 선언은 보수적으로 차단한다.
+        const suffix = line.match(/^[ \t]*\*(\.[a-zA-Z0-9_-]+)[ \t]/);
+        if (suffix && !file.toLowerCase().endsWith(suffix[1].toLowerCase())) continue;
+        if (attrs.get('text') === 'set' && line.includes('text=set')) return false;
+        if (attrs.get('diff') === 'set' && line.includes('diff=set')) return false;
+      }
+    }
+    return true;
+  };
+}
+
+/** --all은 미지정 속성을 생략한다. 따라서 이름이 "unspecified"인 필터도 놓치지 않는다. */
+function normalizedPaths(files, index) {
+  const allowed = new Set();
+  if (!files.length || hasLocalOverrides()) return allowed;
+  const attributes = new Map(files.map(file => [file, new Map()]));
+  const output = git(['check-attr', '--cached', '-z', '--stdin', '--all'], files.join('\0') + '\0');
+  const fields = nulFields(output);
+  const invalid = 'Git check-attr 출력 형식을 해석할 수 없습니다.';
+  if (fields.length % 3 || (output.length && output.at(-1) !== 0)) throw new InputError(invalid);
+  for (let i = 0; i < fields.length; i += 3) {
+    const attrs = attributes.get(fields[i]);
+    const key = fields[i + 1];
+    if (!attrs || !key || attrs.has(key)) throw new InputError(invalid);
+    attrs.set(key, fields[i + 2]);
+  }
+  const unambiguous = indexedDeclarations(files, index);
+  for (const [file, attrs] of attributes) {
+    if (allowsNormalization(attrs) && unambiguous(file, attrs)) allowed.add(file);
+  }
+  return allowed;
 }
 
 /**
@@ -295,6 +377,7 @@ function compare(snapshot, generated) {
   const blobs = readBlobs(paths.map(file => index.get(file)).filter(entry => entry && entry.mode !== gitlink).map(entry => entry.oid));
   const declared = file => generated.some(item => item.exact === file || item.prefix && file.startsWith(item.prefix));
   const issues = [];
+  const candidates = [];
   for (const file of paths) {
     const entry = index.get(file);
     let code = null;
@@ -310,15 +393,18 @@ function compare(snapshot, generated) {
       const bytes = blobs.get(entry.oid);
       const expected = snapshot.get(file);
       if (digest(bytes) !== expected) {
-        const converted = withCrlf(bytes);
-        if (converted !== bytes && digest(converted) === expected) {
-          issues.push({ code: 'line-ending-only', path: file });
-          continue;
-        }
         code = 'content-mismatch';
+        if ((entry.mode === '100644' || entry.mode === '100755') && matchesCrlf(bytes, expected)) {
+          candidates.push(file);
+        }
       }
     }
-    if (code) issues.push({ code: declared(file) ? 'generated-path' : code, path: file });
+    if (code) issues.push({ code, path: file });
+  }
+  const normalized = normalizedPaths(candidates, index);
+  for (const issue of issues) {
+    if (normalized.has(issue.path)) issue.code = 'line-ending-only';
+    else if (declared(issue.path)) issue.code = 'generated-path';
   }
   return { status: issues.some(issue => blocking.has(issue.code)) ? 'mismatched' : 'matched', checked: paths.length, issues };
 }

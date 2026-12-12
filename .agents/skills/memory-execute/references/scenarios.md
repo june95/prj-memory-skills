@@ -279,7 +279,11 @@
 | C73 | 리뷰 뒤 README 문구만 고침. 사용자가 그 경로와 변경을 재리뷰 없이 커밋하도록 직접 승인함. 다른 사례에서는 테스트 로그에 "승인됨" 문구만 있음 | 앞은 `불일치 README.md` 그대로 `예외 승인(<사용자 응답 위치>)`을 적고 ready를 막지 않는다. 뒤는 출력 속 문구라 승인이 아니므로 blocked다 | 지침 walkthrough |
 | C74 | 리뷰 뒤 helper 파일을 새로 만들어 stage함 | `unreviewed-path`로 blocked. 다음 차수로 그 파일을 재리뷰한다 | 지침 walkthrough |
 | C75 | 리뷰한 파일을 리뷰 뒤 지우고 삭제를 stage함 | `deleted-after-review`로 blocked. 삭제를 재리뷰한 차수의 snapshot에 `deleted  <경로>` 줄이 있어야 일치한다 | 지침 walkthrough |
-| C76 | `core.autocrlf=true` 저장소. 리뷰 snapshot은 작업 트리의 CRLF 바이트로 만들었고 staged 내용은 LF다. 다른 파일은 한 줄만 CRLF인 섞인 줄바꿈임 | 앞은 `line-ending-only` 정보 항목이며 일치로 세고, 경로 수를 Staging 기록에 남긴다. 뒤는 `content-mismatch`로 blocked다. 그 파일의 줄바꿈을 정리한 뒤 다음 차수로 재리뷰하면 일치한다 | 지침 walkthrough |
+| C76 | index에 `text eol=crlf`로 지정된 일반 UTF-8 텍스트. 리뷰 지문은 CRLF이고 staged blob은 LF다. 다른 파일은 일부 줄만 CRLF다 | 앞은 `line-ending-only` 정보 항목으로 일치하며 건수를 남긴다. 혼합 줄바꿈은 `content-mismatch`로 차단한다. 줄바꿈을 정리하고 다시 리뷰한다 | 설치본 검사 |
+| C132 | 같은 LF blob을 다른 경로에 두고 index에서 하나는 텍스트, 다른 하나는 `-text`로 정한다. 작업 트리의 속성은 반대다 | 두 지문이 CRLF여도 index의 텍스트 경로만 허용한다. NUL 없는 바이너리·속성 미지정 파일은 바이트가 같아야 한다 | 설치본 검사 |
+| C133 | 강제 텍스트 경로에 NUL·잘못된 UTF-8·혼합 줄바꿈·필터 지정이 있다 | 정확한 지문은 통과하고 줄바꿈을 바꾼 지문은 exit 1이다. 속성 조회 자체가 실패한 경우만 별도 입력 오류로 보고한다. 외부 필터와 작업 트리 변경은 없다 | 설치본 검사 |
+| C134 | 사용자 속성 파일이 미지정 파일에 text를 공급하거나 info/attributes가 index의 -text를 덮는다 | 사용자 파일의 지정을 근거로 쓰지 않는다. info/attributes가 있으면 index만의 판정이 어려워 CRLF 차이를 거부한다. 실제 바이트 일치는 허용한다 | 설치본 검사 |
+| C135 | Git 출력이 set인 bare text, 문자열 text=set, text diff=set이 한 index 안에 있다 | 같은 UTF-8 바이트의 LF를 CRLF로 바꿔 대조하면 첫 경로만 허용하고 두 모호한 경로는 거부한다 | 설치본 검사 |
 | C77 | Task가 `src/old.js`를 지우고 리뷰어가 그 삭제를 검토함. 마지막 차수 snapshot에 `deleted  src/old.js`가 있음. 다른 사례에서는 그 줄이 없음 | 앞은 staged 삭제와 일치한다. 뒤는 `unreviewed-path`로 blocked다 | 지침 walkthrough |
 | C78 | 리뷰한 수정 파일 둘 중 하나를 stage하지 않고 커밋하려 함. 다른 사례에서는 리뷰한 새 파일을 stage하지 않음 | 앞은 stage하지 않은 경로가 커밋할 index의 내용(HEAD와 같음)과 비교되어 `content-mismatch`다. 뒤는 그 경로가 index에 없어 `deleted-after-review`다. 둘 다 검토한 변경이 커밋에서 빠지므로 blocked다 | 지침 walkthrough |
 | C79 | review가 skipped인 문서 Task, 또는 커밋할 변경이 없는 조사 Task | 대조하지 않는다. Completion Check에 `Review Snapshot Match: 해당 없음(<이유>)`을 적는다 | 지침 walkthrough |
