@@ -1,6 +1,6 @@
 ---
 name: memory-explain
-description: Find and explain recorded decisions, designs, plans, progress, and completed work from .memory and relevant code or Git evidence. Use for decision lookup by ID, topic or scope, rationale, plan-versus-result comparisons, and explanatory handover requests. Read only; do not change records, code, or Git state. Not for auditing or cleaning up .memory files; use memory-tidy.
+description: Find and explain recorded decisions, designs, plans, progress, and completed work from .memory and relevant code or Git evidence. Use for per-plan progress, blockers and next steps, decision lookup by ID, topic or scope, rationale, plan-versus-result comparisons, and explanatory handover requests. Read only. Do not change records, code, or Git state. Use memory-tidy for audits and cleanup of .memory files.
 metadata:
   internal: true
 ---
@@ -16,6 +16,8 @@ metadata:
 결정 검색은 Decision ID, 문서와 DNN, 주제·키워드, 연결 Plan/Task, 적용 모듈·상황으로 요청할 수 있다. 별도 검색 스킬·CLI·색인 DB를 요구하지 않는다.
 
 ## Resolve Target
+
+**[Plan별 진행률](#plan-progress)**은 명시한 Plan만 각각 집계한다. 하나를 읽지 못해도 그 이유를 밝히고 확인 가능한 나머지를 설명한다. 지정이 없으면 current의 Active Plan만 본다. 활성 Plan이 없거나 링크를 확인할 수 없으면 Plan ID나 경로를 요청한다. 마지막 완료 Plan으로 대체하지 않는다.
 
 1. 명시 대상이 우선이다. 비활성/완료 Task도 그 자료를 읽으며 current로 전환하지 않는다. 중복 T 번호는 Plan/Phase/실제 경로로 구분한다.
 2. 대상이 없으면 대화와 current의 실제 Active Task/Plan을 확인한다. 완료 설명은 [State Ownership](../memory-execute/references/conventions.md#state-ownership)의 Last Completed Task와 실제 근거(Task·commit 보고·history)를 읽는다. 누락 항목은 확인 가능한 Task/보고로 한정하고 가짜 완료나 state 경로를 만들지 않는다. 남아 있는 옛 Plan state(`.memory/state/`)와 옛 current의 Checkpoint 줄은 이전 규칙의 기록으로 읽는다. 지금 정본은 task.md·commit 보고·history이고, 둘이 다르면 차이를 함께 설명한다. 결정은 실제 독립 ID 링크로 읽는다.
@@ -73,6 +75,18 @@ Wiki 자료에 대한 명시 질의는 [prj-memory-wiki](../memory-wiki/SKILL.md
 
 리뷰 설명은 [Review Delegation](../memory-execute/references/review.md#review-delegation)의 실제 Review Mode·Reviewer·Attempt·Fallback Reason·Reviewed Snapshot·Limitations를 읽어 독립/자체 리뷰와 부분 결과를 구분한다. 기록이 없으면 미확인으로 한정하고 독립 검토를 추정하지 않는다. 실행 담당만 상태를 쓴다는 [State Ownership](../memory-execute/references/conventions.md#state-ownership)을 설명하되 설명 호출에서 리뷰 위임이나 상태 쓰기를 새로 수행하지 않는다.
 
+### Plan Progress
+
+[상태 정본](../memory-execute/references/conventions.md#state-ownership)을 기준으로 다음 순서로 읽는다. 결과는 채팅 한 화면 분량으로 요약한다. 집계 파일을 만들거나 current·이력·진행률을 갱신하지 않는다.
+
+1. Plan의 **Phases → 각 phase.md의 Tasks → task.md** 순으로 읽는다. 링크는 해당 문서 기준으로 풀고 선택한 기록 범위를 벗어나면 따라가지 않는다. Plan ID와 경로, Phase의 상위 Plan 링크, 표의 번호와 Task의 Plan ID·Phase ID·Task ID를 대조한다. 순서표나 Dependencies에서 다시 인용한 Task는 추가하지 않는다.
+2. **전체 Plan ID와 Task ID**가 같고 실제 경로도 같은 항목은 한 번만 세고 중복을 알린다. 다른 Plan의 같은 번호는 별개다. 같은 ID의 경로 충돌, 소속·상태 불명, Plan에 명시된 Task의 Phase 표 누락은 임의로 해소하지 않는다. 문제 위치와 확인한 Task 수, 미확인 수를 나눈다. Phase 자체가 빠져 수를 모르면 ‘미확인 수 불명’으로 둔다.
+3. task.md의 **Status**별로 done·in_progress·pending·blocked를 센다. 완료는 done만 센다. `Verdict: ready`나 커밋 준비만으로 상태를 올리지 않는다. 전체와 상태를 모두 확인했고 전체가 1개 이상이면 `done/전체`와 `100 × done ÷ 전체`를 소수 첫째 자리까지 표시한다. 빈 Plan은 0건, 일부만 확인했으면 확인분의 상태별 수만 적고 두 경우 모두 전체 백분율을 내지 않는다. 요약 숫자나 표의 상태만 낡았으면 실제 집계와 차이를 함께 밝힌다.
+4. **현재 단계**는 해당 Plan의 Active Task·Active Stage와 task.md의 Workflow·Resume Stage를 대조한다. 수행 중과 다음 대기를 구분하고 불일치는 양쪽을 표시한다. 비활성 Plan에 다른 Plan의 현재 단계를 붙이지 않는다. Blocker·Next Step과 current의 해당 보류 기록에서 이유·재개 조건을 찾고, 없으면 미기록으로 둔다. 보류는 실제 상태에 덧붙이며 별도 건수로 합산하지 않는다.
+5. **다음 행동**은 미완료 Task의 Dependencies와 Phase의 Depends On을 대조해 정한다. 선행이 없거나 모두 done으로 확인된 작업 중 차단·보류되지 않은 것만 Plan 순서대로 제시한다. 미완료 선행은 먼저 표시하고 뒤의 일은 조건부로 구분한다. 순환·누락·범위 밖 선행·의존 충돌은 확인할 조건으로 남긴다. 후보가 없으면 완료인지 무엇을 먼저 풀어야 하는지 밝힌다. 조회로 작업을 시작하거나 보류를 해제하지 않는다.
+
+Plan마다 **전체 Plan ID와 완료율 → 상태별 수와 남은 일 → 현재 단계·차단·보류 사유 → 다음 후보와 선행 순서**를 담는다. 수치 옆에 Plan·Phase를, 현재·차단·다음 행동 옆에 실제 Task ID와 상대 링크를 둔다. 누락된 파일은 확인한 상위 표의 행을 출처로 쓴다.
+
 ## Explanation Depth
 
 목표와 결론을 먼저 설명한다. 기본은 일반·간결, 비개발자는 사용자 동작/가치, 개발자 상세는 path::symbol·흐름/계약·검증 한계·의존 관계를 포함한다. 이유/비교는 기록된 근거를 우선하고 자료가 없는 비교는 제한한다. 작은 질문에 모든 항목을 출력하거나 설명 중 자동 재설계하지 않는다.
@@ -93,6 +107,8 @@ Wiki 자료에 대한 명시 질의는 [prj-memory-wiki](../memory-wiki/SKILL.md
 
 ~~~text
 $prj-memory-explain 현재 계획을 짧게 설명해줘
+$prj-memory-explain 현재 계획의 완료율과 막힌 일, 다음에 진행할 수 있는 작업을 알려줘
+prj-memory-explain 2026-08-22-product-api와 2026-08-23-product-ui의 진행률을 계획별로 나눠 보여줘
 $prj-memory-explain 마지막 완료 작업은 무엇이 바뀌었어?
 prj-memory-explain 설계를 선택한 이유와 계획 대비 결과를 알려줘
 prj-memory-explain 비개발자 요약 또는 개발자 인수인계용 흐름·검증 한계를 설명해줘

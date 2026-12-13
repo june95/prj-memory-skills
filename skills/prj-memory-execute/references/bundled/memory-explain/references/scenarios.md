@@ -18,6 +18,31 @@
 | X12 | 설명 또는 명시적 HTML 도식 요청 | 관련 기록, HTML 요청이면 기존 visualize | 기본 채팅; 명시 요청일 때만 별도 HTML 산출물 | 자동 visualize, memory/history/current·Git 변경 금지 |
 | X13 | ready 또는 prepared intent와 집계 충돌 | Task Completion Check·intent, 필요한 실제 Git tree | ready와 done 구분, 불일치 영향·별도 복구 권고 | intent를 성공으로 추정, 자동 finalize/복구 금지 |
 
+## Plan Progress Cases
+
+[진행률 요약](../guide.md#plan-progress)에 다음 합성 기록을 적용한다. 각 행은 원래 조건에서 따로 시작한다. 출력은 전체 Plan ID와 실제 Plan·Phase·Task 상대 링크를 붙여 대조한다.
+
+- 활성 Plan A(`2026-08-22-product-api`)의 P01-T01과 T02는 done이다. P01-T03은 T02에 의존하며 in_progress, Verdict ready, 커밋 대기다.
+- 비활성 Plan B(`2026-08-23-product-ui`)의 P01-T01은 done, T02는 계정 발급 대기로 blocked, T03은 in_progress지만 current에서 장비 반납까지 보류했다. P02-T01은 P01-T02를 기다리는 pending이다.
+
+| 사례 | 요청 또는 변경 | 예상 설명 |
+| :--- | :--- | :--- |
+| PG01 | 대상 없이 진행률 질문 | A만 2/3(66.7%). done 2, in_progress 1, pending 0, blocked 0. T02 완료로 T03의 커밋 절차를 이어 갈 수 있다. ready를 done으로 올리지 않는다 |
+| PG02 | B만 명시 | B만 1/4(25.0%). 네 상태 각 1개, 활성 단계 없음. 계정 발급과 장비 반납 조건을 구분한다. 지금 실행 후보는 없고 T02 완료 뒤 P02-T01이 가능하다 |
+| PG03 | A와 B 또는 B와 누락된 Plan을 지정 | 같은 T01도 Plan과 Phase에 따라 분리한다. 누락된 Plan은 이유를 알리고 B는 그대로 설명한다 |
+| PG04 | A의 Phase와 Task가 명시적으로 비어 있음 | 등록 0건, 비율 없음. 활성 위치가 남아 있으면 그 차이를 알린다 |
+| PG05 | A의 같은 Phase 링크와 T01 행을 각각 반복 | 같은 ID·같은 경로는 한 번씩만 계산한다. 중복을 밝히고 2/3(66.7%)을 유지한다 |
+| PG06 | A의 T02 파일이 없거나 그 행의 링크가 없음 | 확인 2건 중 done 1, in_progress 1. T02 미확인 1건과 표의 위치를 적는다. 전체 비율을 내거나 T03을 실행 가능으로 단정하지 않는다 |
+| PG07 | A의 요약은 3/3, Phase 표에는 T03도 done | task.md 기준 2/3(66.7%)과 두 불일치를 함께 알린다. 집계와 포인터를 고치지 않는다 |
+| PG08 | A의 T01과 같은 ID를 다른 경로에서도 쓰거나 소속 ID가 다름 | 충돌 후보를 선택·합산하지 않는다. 확인분과 미확인 위치를 분리하고 전체 비율은 보류한다 |
+| PG09 | Phase 링크가 끊겼거나 상위 Plan 링크가 다른 Plan을 가리킴 | 해당 Phase의 소속·분모를 확정하지 않는다. 수를 알 수 없으면 불명으로 적고 다른 Plan이나 전체 폴더를 탐색하지 않는다 |
+| PG10 | A의 T02도 pending으로 바뀌고 T01 완료가 선행 조건임 | 1/3(33.3%). T02가 먼저이며 T03은 T02 완료 조건부다. 현재 위치만으로 선행을 건너뛰지 않는다 |
+| PG11 | T02와 T03이 서로 기다리거나 범위 밖 선행만 남음 | 의존 순환 또는 미확인 선행을 밝힌다. 가능한 순서를 지어내거나 보류를 해제하지 않는다 |
+| PG12 | Active Plan이 없고 마지막 완료만 있음 | 기본 요청에는 Plan ID나 경로를 묻는다. 명시 대상은 비활성이어도 그 Plan만 읽는다 |
+| PG13 | A의 세 Task가 모두 pending 또는 모두 done으로 확인됨 | 각각 0/3(0.0%) 또는 3/3(100.0%)이다. 빈 Plan 및 미확인 분모와 구분한다 |
+
+조회 전후에는 선택한 기록·current·이력과 작업 트리·index의 동일성을 [대조 절차](#walkthrough-method)대로 확인한다. 조회 중 쓰기·복구·Task 실행이나 전체 메모리 점검은 하지 않는다.
+
 ## Decision Search Cases
 
 [Decision Fields](../../../conventions.md#decision-fields)와 [Decision Search](../guide.md#decision-search)를 함께 대조한다. 다음은 의미 검토용 입력이며 실제 모델 실행 결과가 아니다.

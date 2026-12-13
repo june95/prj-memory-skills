@@ -487,6 +487,7 @@ AC가 `fail`로 남은 Task를 그 상태로 마무리하는 길은 하나다. �
   - 150줄을 넘거나 템플릿 밖 내용이 있으면, current를 쓰는 실행이 다음 상태 쓰기 때 묻지 않고 [current 압축](resume.md#current-compaction)을 한다.
 - Last Completed Task는 활성 위치와 별개로 마지막 완료의 Plan ID·Task ID, 확인한 commit hash 또는 명시 no-commit/변경 없음 사유, 실제 완료 evidence를 가리킨다. 완료 이력이 없으면 없음으로 기록하고 가짜 경로·hash를 만들지 않는다. 과거 current에 이 정보가 없으면 Task/보고로 확인 가능한 범위만 읽는다.
 - Phase의 done count와 Plan의 요약은 Task 실제 상태로 갱신한다. 커밋 실패 전에 done을 쓰지 않는다.
+- [Plan별 진행률 설명](bundled/memory-explain/guide.md#plan-progress)은 요청한 Plan의 Phase·Task 링크와 task.md를 대조한 읽기 전용 집계다. current의 위치나 보류 표시는 Task 상태와 구분한다. 요약과 실제 상태가 달라도 조회 중에는 기록을 고치거나 작업을 실행하지 않는다.
 - 새 등록은 기존 활성 작업을 유지한다. 우선 처리 지시가 있을 때만 이전 Task의 재개 지점을 task.md에 먼저 보존하고 current를 전환한다.
 - 초기 placeholder·실제 작업 없는 링크·완료 Task를 진행 중으로 취급하지 않는다. 실제 진행 위치가 손상됐다는 근거가 있으면 새 active 없음으로 덮지 않고 [Switch](resume.md#switch)의 복원 절차를 먼저 수행한다. 확인 불충분한 손상은 다음 행동을 남기며 새 등록의 활성화로 우회하지 않는다.
 - 기본 실행은 활성 Task 하나다. 연속 실행은 요청한 범위를 따른다. 단계만 요청한 실행은 그 단계만 수행하고 포인터를 자동 전진하지 않는다.

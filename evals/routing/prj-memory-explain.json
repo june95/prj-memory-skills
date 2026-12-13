@@ -11,6 +11,10 @@
       },
       {
         "prompt": "Compare the plan with what was actually completed in this phase."
+      },
+      {
+        "prompt": "Summarize progress, blockers and next steps for each of these two plans.",
+        "top_k": 1
       }
     ],
     "negative": [
