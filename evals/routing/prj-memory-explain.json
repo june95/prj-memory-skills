@@ -15,6 +15,10 @@
       {
         "prompt": "Summarize progress, blockers and next steps for each of these two plans.",
         "top_k": 1
+      },
+      {
+        "prompt": "Compare the installed skill versions with the published files and report differences without updating anything.",
+        "top_k": 1
       }
     ],
     "negative": [

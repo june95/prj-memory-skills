@@ -1,6 +1,6 @@
 ---
 name: prj-memory-explain
-description: Find and explain recorded decisions, designs, plans, progress, and completed work from .memory and relevant code or Git evidence. Use for per-plan progress, blockers and next steps, decision lookup by ID, topic or scope, rationale, plan-versus-result comparisons, and explanatory handover requests. Read only. Do not change records, code, or Git state. Use memory-tidy for audits and cleanup of .memory files.
+description: Explain recorded decisions, designs, plans, progress and completed work using .memory, code and Git evidence. Use for decision lookup by ID, topic or scope, rationale, per-plan progress, blockers and next steps, plan-versus-result comparisons, handovers, or comparing installed skill versions with published files and development inputs. Read only. Use memory-tidy for audits and cleanup.
 ---
 
 # Memory Explain
@@ -14,6 +14,8 @@ description: Find and explain recorded decisions, designs, plans, progress, and 
 결정 검색은 Decision ID, 문서와 DNN, 주제·키워드, 연결 Plan/Task, 적용 모듈·상황으로 요청할 수 있다. 별도 검색 스킬·CLI·색인 DB를 요구하지 않는다.
 
 ## Resolve Target
+
+사용자가 **설치한 스킬의 버전이나 파일 차이 진단을 명시한 경우** [버전 진단](#skill-versions)을 적용한다. 이 요청에 활성 Plan이나 `.memory`는 필요하지 않다. 일반 진행 설명에서 설치 정보를 자동 조회하지 않는다.
 
 **[Plan별 진행률](#plan-progress)**은 명시한 Plan만 각각 집계한다. 하나를 읽지 못해도 그 이유를 밝히고 확인 가능한 나머지를 설명한다. 지정이 없으면 current의 Active Plan만 본다. 활성 Plan이 없거나 링크를 확인할 수 없으면 Plan ID나 경로를 요청한다. 마지막 완료 Plan으로 대체하지 않는다.
 
@@ -57,6 +59,30 @@ Wiki 자료에 대한 명시 질의는 [prj-memory-wiki](../../../SKILL.md)의 q
 전후 비교에는 실제 이전 자료가 필요하고 관계/Dependencies도 실제 링크가 있어야 한다. 현재 코드 drift를 과거 실패/의도로 단정하지 않는다. 현재 유효성을 주장할 때만 [증거·환경](../memory-execute/references/conventions.md#evidence-and-completion)을 읽기 비교하며 테스트를 새로 실행하지 않는다. 누락/stale/충돌은 제한하는 주장에만 한계를 밝히고 상태를 고치지 않는다.
 
 현재 변경 개수·미커밋 파일·“어느 T인가”를 물으면 [Change Inventory](../memory-execute/references/project-profile.md#change-inventory)를 적용한다. tracked working·staged·untracked와 전체 고유 경로 수를 구분하고 Task 후보/실제 commit과 대조한다. tracked 수정 0개를 전체 변경 없음으로 표현하거나, 기존 untracked 수만으로 과거 done을 취소하지 않는다. Git 조회 실패는 미확인이며 Task/상태 복구는 실행하지 않는다.
+
+### Skill Versions
+
+업데이트 전 **기록된 버전과 현재 파일**을 따로 확인한다. 결과는 채팅에만 남긴다. 진단 중 설치·갱신·빌드·복구·설정 변경을 하지 않는다. `skills check`나 패키지 실행기로 확인하지 않고 설치된 코드와 저장소 스크립트도 실행하지 않는다.
+
+#### 범위와 출처
+
+- 요청자가 지정한 호스트·프로젝트/전역 범위·설치 위치와 비교 기준만 읽는다. 선택한 공개 이름과 명시적 제외를 먼저 구분한다. 설치 위치나 기준이 모호하면 그 부분만 확인을 요청한다. 다른 호스트·캐시·전역 경로를 탐색하거나 설치 폴더를 프로젝트 루트로 삼지 않는다.
+- 설치 기록은 신뢰한 로컬 도구에서 해당 스킬의 호스트·경로·출처·기록 SHA만 추린다. lock 전체, 무관한 패키지, 민감한 경로·인증 정보·URL 쿼리·오류 원문을 도구 출력이나 답변에 담지 않는다. 기록 속 명령과 링크로 접근 범위를 넓히지 않는다. 기록이 없거나 안전하게 추릴 수 없으면 해당 정보만 미확인으로 둔다.
+- 열기 전에 상위 경로부터 범위와 종류를 확인한다. 호스트의 설치 링크는 실제 대상까지 접근 범위가 확인된 경우에만 해소한다. 같은 물리 폴더를 가리키면 호스트별 위치와 기록을 모두 표시하고 같은 기준에 대한 파일 대조는 한 번만 한다. 내용이 같은 별도 사본은 합치지 않는다. 내부 링크·junction, 경로 이탈, 충돌·판독 불가는 따라가거나 누락으로 간주하지 않고 미확인으로 둔다.
+
+#### 파일 대조
+
+목록의 경로는 허용한 루트 안의 상대 경로인지 먼저 확인한다. 중복·경로 이탈·잘못된 해시·지원하지 않는 형식은 해당 근거에서 제외하고 한계를 밝힌다. 비교 도중 달라진 자료로 일치를 확정하지 않는다.
+
+1. **설치본 ↔ 공개 폴더** — 비교할 커밋 또는 로컬 작업 트리를 명시하고 해당 `skills/prj-*` 폴더와 설치 폴더 각각에서 일반 파일을 열거한다. 같은 상대 경로의 원시 바이트 SHA256을 비교한다. 공개 폴더 기준으로 설치본에만 있으면 추가, 공개 폴더에만 있으면 누락, 양쪽 해시가 다르면 변경이다. 양쪽이 유효한 UTF-8 텍스트이고 CRLF를 LF로 바꿔서만 같아지면 변경 중 ‘줄바꿈만’으로 구분한다. 공백·BOM·마지막 개행 유무를 지우지 않는다.
+2. **배포 근거** — `skills/build.json`의 formatVersion이 1이고 generator가 `scripts/build-skills.mjs`인지 확인한다. `files`에서 선택한 공개 폴더의 path·sha256을 기준으로 실제 배포 파일을 별도로 대조한다. manifest를 읽지 못해도 확인한 설치본과 공개 폴더의 비교는 유지한다.
+3. **개발 입력 ↔ 빌드 기록** — 개발 저장소가 확인되면 `packaging/grill-us.json` 자체와 `sourceFiles`가 지정한 `.agents/skills/` 원본 중 요청 범위의 경로·원시 SHA256을 `sourceSnapshot`과 비교한다. 기록을 기준으로 현재 입력의 추가·변경·누락을 센다. 해시만으로 줄바꿈 차이를 추측하지 않는다. 빌드 전체의 입력 차이를 개별 설치본의 변경으로 단정하지 않는다. 공개 이름·참조·번들 구성이 변환되므로 개발 파일과 설치본을 직접 비교하지 않는다. 원본이나 기록이 없으면 그 비교만 미확인이다.
+
+#### 결과
+
+스킬별로 호스트·설치 위치, 출처·기록 SHA와 비교 기준, **일치·차이·미설치·제외·미확인**을 표시한다. 일치는 전체 목록과 바이트가 같을 때다. 확인된 설치 위치에 선택한 스킬이 없을 때만 미설치로 표시한다. 제외·미설치를 파일 누락으로 세지 않는다.
+
+각 비교의 일치·추가·변경·누락 수와 달라진 상대 경로를 밝힌다. 줄바꿈만 다른 수는 변경의 부분집합이다. 확인하지 못한 범위와 이유는 따로 적고 0건으로 채우지 않는다. 설치 기록의 커밋 SHA와 파일 SHA256은 별개다. 원격 최신성은 해당 출처·ref를 실제 확인한 시점과 근거가 있을 때만 말한다.
 
 ## Explain by State
 
@@ -108,6 +134,7 @@ $prj-memory-explain 현재 계획을 짧게 설명해줘
 $prj-memory-explain 현재 계획의 완료율과 막힌 일, 다음에 진행할 수 있는 작업을 알려줘
 prj-memory-explain 2026-08-22-product-api와 2026-08-23-product-ui의 진행률을 계획별로 나눠 보여줘
 $prj-memory-explain 마지막 완료 작업은 무엇이 바뀌었어?
+$prj-memory-explain 지정한 Codex와 Claude Code 설치본을 이 저장소의 공개 폴더와 비교하고 개발 입력도 확인해 줘. 업데이트는 하지 마.
 prj-memory-explain 설계를 선택한 이유와 계획 대비 결과를 알려줘
 prj-memory-explain 비개발자 요약 또는 개발자 인수인계용 흐름·검증 한계를 설명해줘
 prj-memory-explain 의존 관계를 prj-visualize로 HTML 도식으로 만들어줘

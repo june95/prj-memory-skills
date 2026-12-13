@@ -25,6 +25,16 @@ Codex에서는 `$prj-memory-explain`, Claude Code에서는 `/prj-memory-explain`
 
 ## 목록·제거·업데이트
 
+### 업데이트 전 버전 진단
+
+변경하기 전에 [`prj-memory-explain`의 버전 진단](../.agents/skills/memory-explain/SKILL.md#skill-versions)을 요청할 수 있다. 호스트와 설치 범위, 확인할 설치 위치·스킬, 비교할 공개 폴더나 커밋을 지정한다. 다음은 경로를 지정한 뒤의 요청 예시다.
+
+> 지정한 Codex와 Claude Code 설치본을 이 저장소의 `skills/`와 비교해 줘. `prj-release-tester`는 제외하고, 개발 입력과 빌드 기록도 따로 확인해 줘. 업데이트는 하지 마.
+
+두 호스트가 한 설치 폴더를 공유하면 파일은 한 번만 비교한다. 설치 기록의 커밋과 실제 파일 차이, 개발 원본과 `skills/build.json`의 차이를 각각 확인한다. 진단 중 설치·빌드·업데이트는 실행하지 않는다. 로컬 파일 일치만으로 원격 최신 여부를 판단할 수 없다.
+
+### 목록과 변경 명령
+
 ```sh
 npx skills@latest list
 npx skills@latest remove prj-memory-explain -a codex
