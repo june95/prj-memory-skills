@@ -14,6 +14,10 @@
       },
       {
         "prompt": "Execute only the implementation stage of the registered task touching both API and UI."
+      },
+      {
+        "prompt": "Run a read-only preflight of the current task and its commit intent before resuming.",
+        "top_k": 1
       }
     ],
     "negative": [

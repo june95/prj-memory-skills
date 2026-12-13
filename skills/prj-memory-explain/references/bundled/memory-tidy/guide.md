@@ -20,6 +20,8 @@ description: Audit an existing .memory for nonstandard or unreferenced files, li
 
 ## Inspect
 
+선택한 Task를 시작하거나 재개할 수 있는지만 묻는다면 [실행 전 점검](../memory-execute/references/resume.md#resume-preflight)으로 연결하고 여기서 전체 순회를 시작하지 않는다. 해당 점검 결과는 정리 승인으로 사용하지 않는다.
+
 점검은 무쓰기다. `.memory`·프로젝트·OS 임시 폴더 어디에도 파일을 만들거나 바꾸지 않고, current·history·Git도 쓰지 않는다. 결과는 채팅 보고로만 낸다.
 
 ### 읽는 방법

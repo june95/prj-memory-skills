@@ -1,6 +1,6 @@
 ---
 name: memory-execute
-description: Execute or resume a .memory task using its selected workflow stages, or run only a requested review, test, or commit check. Use for memory-execute and current 보고 이어서 requests.
+description: Execute or resume the active .memory task and update its workflow status, or run only the requested review, test, or commit check stage. Use for memory-execute, current 보고 이어서, and read-only task preflight before resuming.
 metadata:
   internal: true
 ---
@@ -16,6 +16,7 @@ Task 폴더의 task.md를 계약으로 선택한 단계만 실행한다. 기본 
 /prj-memory-execute --stage review
 /prj-memory-execute --stage test --task .memory/phases/<plan>/<phase>/<task>/task.md
 /prj-memory-execute --stage commit-check
+지금 Task를 재개해도 되는지 기록과 커밋 의도만 사전 점검해 줘
 현재 보고 이어서 해줘
 T01부터 T03까지 순서대로 진행해줘
 현재 Task 구현과 검증만 하고 커밋은 하지 마
@@ -25,14 +26,16 @@ T01부터 T03까지 순서대로 진행해줘
 
 사용자가 **회귀 테스트 제안만** 요청하면 단계 선택과 상태 기록 전에 [테스터의 제안 전용 요청](../tester/SKILL.md#제안-전용-요청)을 따른다. Task를 지정했다면 해당 계약과 대상만 읽고, 채팅 답변으로 마친다. 이 요청으로 단계를 시작하거나 재개하지 않는다.
 
+**실행 전 점검만** 요청하면 아래 Resolve Task의 1~2에서 [사전 점검](references/resume.md#resume-preflight) 결과만 반환한다. 단독 commit-check와 구분한다. `.memory` 전체 점검·정리 요청은 [prj-memory-tidy](../memory-tidy/SKILL.md#inspect)로 연결한다.
+
 “이번 오탈자 수정은 경량으로 진행해 줘”처럼 명시한 경우에만 [경량 실행](references/conventions.md#경량-실행) 조건을 확인한다. 단독 단계도 요청 범위 안에서만 적용한다.
 
 사용자가 실행과 함께 시간·리뷰 차수·토큰 중 하나라도 측정해 달라고 하면 해당 단계를 시작하기 전에 [단계별 측정](references/templates.md#단계별-측정)을 확인한다. 시간 측정은 실제 시작과 종료 시각을 사용한다. 측정을 요청하지 않으면 별도 집계나 조회를 하지 않는다.
 
 ## Resolve Task
 
-1. 명시 Task 경로가 우선, 없으면 current의 실제 Active Task를 읽는다. 누락/가짜 링크/활성 Task 없음이면 임의로 Task를 만들지 않고 등록·계획 요청을 안내한다.
-2. 현재 작업공간을 확인하고 [추적 메모리 보호](references/conventions.md#tracked-memory-guard)의 실행 시작 점검을 수행한다(재개 포함). Task·Revision·Dependencies·승인·기존 working/index와 task.md Commit Status(prepared·failed면 `work/commit-intent.json`)를 확인한다. 프로젝트가 불명확할 때만 [Discovery](references/project-profile.md#discovery)를 추가로 읽는다.
+1. 확인한 작업공간에서 [사전 점검](references/resume.md#resume-preflight)을 시작한다. 프로젝트가 불명확할 때만 [Discovery](references/project-profile.md#discovery)를 추가로 읽는다. 명시 Task가 우선이고 없으면 current의 실제 Active Task를 본다. 둘 다 없으면 등록된 대상을 요청한다. 진행 중인 링크가 끊겼다면 위치 확인을 우선하며 임의로 Task를 만들지 않는다.
+2. current·이력 경합, Plan·Phase·Task와 필수 의존·보고, 커밋 의도와 실제 Git 근거를 한 번에 대조한다. **점검만 요청하면 반환 직전에 [경합을 재확인](references/resume.md#결과와-다음-행동)하고 여기서 끝낸다.** 실행 요청은 확인한 결과를 재사용한다. 핵심 경로 손상·경합·의도 불확실성이 있으면 일반 진행을 보류한다. [재개 순서](references/resume.md#resume-order)에 따라 허용된 작업도 첫 쓰기 직전에는 다시 [경합을 확인](references/conventions.md#같은-memory에-대한-동시-쓰기-감지)한다.
 3. 이미 done이면 실제 성공 근거를 확인하고 반복 구현/커밋하지 않는다. 완료 근거의 Verdict·Validation Map·상태가 어긋나면 [이미 done인 Task](references/conventions.md#이미-done인-task)에 따라 사실과 사용자 선택을 먼저 확인한다. 완료 기록이나 Phase·Plan·current 갱신이 끊겼으면 [done 뒤 완료 처리 중단](references/resume.md#done-뒤-완료-처리-중단)의 남은 단계만 한다. 명시 사후 단계는 검토할 버전을 확인하며 새 scope는 별도 등록으로 연결한다.
 4. 우선 처리 전환은 [Switch](references/resume.md#switch), 비활성 Task의 단독 단계는 [Stage Isolation](references/conventions.md#stage-isolation)을 따른다. 과거 완료와 활성 위치를 보존한다.
 
