@@ -25,6 +25,8 @@ T01부터 T03까지 순서대로 진행해줘
 
 사용자가 **회귀 테스트 제안만** 요청하면 단계 선택과 상태 기록 전에 [테스터의 제안 전용 요청](../tester/SKILL.md#제안-전용-요청)을 따른다. Task를 지정했다면 해당 계약과 대상만 읽고, 채팅 답변으로 마친다. 이 요청으로 단계를 시작하거나 재개하지 않는다.
 
+“이번 오탈자 수정은 경량으로 진행해 줘”처럼 명시한 경우에만 [경량 실행](references/conventions.md#경량-실행) 조건을 확인한다. 단독 단계도 요청 범위 안에서만 적용한다.
+
 사용자가 실행과 함께 시간·리뷰 차수·토큰 중 하나라도 측정해 달라고 하면 해당 단계를 시작하기 전에 [단계별 측정](references/templates.md#단계별-측정)을 확인한다. 시간 측정은 실제 시작과 종료 시각을 사용한다. 측정을 요청하지 않으면 별도 집계나 조회를 하지 않는다.
 
 ## Resolve Task
@@ -51,6 +53,8 @@ T01부터 T03까지 순서대로 진행해줘
 Workflow에서 운영 반영용 `deploy`를 선언했으면 [반영 Task](references/conventions.md#deployment-task)의 승인·대상 식별·보고·뒤따르는 smoke 기준을 적용한다. 적용/상태는 [Workflow](references/conventions.md#workflow), 증거 최신성은 [Evidence and Completion](references/conventions.md#evidence-and-completion)을 따른다. 필수 실패·blocked·stale를 skipped로 덮지 않고, 실행하지 않은 빈 보고서는 만들지 않는다. 흔한 생략·완료 오판 핑계의 반론은 [Common Rationalizations](references/conventions.md#common-rationalizations)에 있다. 유효한 같은 결과는 재사용하되 관련 환경 영향도 확인한다.
 
 ## Task Mode
+
+경량 요청이 있으면 시작·재개 때 위험을 판단하고 실제 변경도 대조한다. 저위험일 때만 [경량 보고](references/templates.md#경량-보고)를 쓴다. 도중에 범위를 벗어나거나 영향이 불분명해지면 표준으로 전환하고 사유를 남긴다. 아래 절차는 동일하다.
 
 재개와 test 준비 시 [검증 근거 재사용](references/conventions.md#검증-근거-재사용) 기준을 자동 적용한다. Criteria별로 재사용 가능·재실행 필요·판단 보류와 원 근거·이유·최소 재검사를 [기존 보고](references/templates.md#검증-근거-재사용-기록)에 남긴다. 단독 단계에서는 범위 밖 검사를 다음 행동으로만 제시한다.
 

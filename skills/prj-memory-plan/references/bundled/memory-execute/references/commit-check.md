@@ -11,6 +11,7 @@
    - 적용된 review가 passed여도 [passed 전 자체 점검](review.md#selection-and-authority)을 다시 적용한다. [차수 기록](review.md#review-round-history)에 따라 최초 판정·요청의 대상·형식, 최초 차수의 실제 시각 순서와 미확인·늦은 기록 처리, 필요한 리뷰어와 실제 구성, 현재 Revision·snapshot을 검토한 차수의 근거을 확인한다. 점검에 실패하면 blocked로 판정하고 review 단계에서 보완한다.
    - [리뷰 snapshot 대조](#리뷰-snapshot-대조)의 생성물·승인 예외로 넘긴 경로는 그 예외 근거가 이 확인을 대신한다.
 3. [증거·환경](conventions.md#evidence-and-completion)의 현재 Revision/snapshot·변경 영향을 대조한다. 파일 존재만으로 유효하다고 보지 않고 실패·stale를 생략으로 덮지 않는다.
+   - [경량 보고](templates.md#경량-보고)에서 설명을 링크로 대신했다면 표준으로 전환한 뒤에도 연결한 절을 직접 열어 대상·범위·기대 결과가 현재 판정과 맞는지 대조한다. 기록 검사는 보고 안의 링크까지 확인하지 않는다. 필수 근거를 확인할 수 없거나 완료 조건을 막는 실패·차단이 남았다면 ready로 두지 않는다.
    - Completion Check에 [Validation Map](templates.md#validation-map)을 기록한 뒤, ready를 쓰기 직전에 [Validation 대조 명령](#validation-대조)을 실행한다. 판정에 사용한 대상과 exit를 남긴다. map을 수정했다면 같은 Task에 다시 실행한다.
    - Expected Result에 기준선 비교를 선언한 행의 `pass`는 test 보고의 [Baseline Comparison](templates.md#baseline-comparison) 절에서 같은 환경의 유효한 비교와 새 실패 0건을 확인한다.
    - 같은 때 [Task 기록 검사](#task-기록-검사)를 completion 모드로 실행하고 대상과 exit를 남긴다. exit 1이면 blocked다. exit 2이거나 실행하지 못하면 ready를 보류하고 원인을 기록한다. warnings는 Completion Check `Remaining Risks`에 코드와 줄 번호로 남긴다. task.md를 고쳤다면 다시 실행한다.

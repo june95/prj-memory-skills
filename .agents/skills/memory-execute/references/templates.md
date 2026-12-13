@@ -423,7 +423,7 @@ current에는 위 절만 두고 150줄 이하로 유지한다.
 | Shared Environment | 승인된 Phase 공유 실행 환경을 사용한 단계 | Environment Evidence 안 |
 | Blockers and Risks | 차단이나 남는 위험이 있을 때. 단계가 blocked면 반드시 | Next Action 앞 |
 
-같은 내용은 한 곳에만 둔다.
+같은 내용은 한 곳에만 둔다. [경량 실행](conventions.md#경량-실행)에서는 아래 [경량 보고](#경량-보고) 방식으로 Details의 중복 설명을 줄인다.
 
 - 파일 지문(경로별 SHA256) 목록은 처음 기록한 보고나 Task `evidence/`의 snapshot 파일 하나에 둔다. 다른 보고는 같은 목록이면 표를 다시 쓰지 않고 그곳을 링크한다. 링크할 때는 지금 파일이 그 목록과 같다는 확인(예: `sha256sum -c` 결과)을 Details에 남긴다. 하나라도 다르면 링크하지 않고 이 보고에 새로 적는다.
 - finding 원문(ID·severity·세 칸·근거·위치·권고)은 review.md의 차수 표에만 둔다([Review Round History](review.md#review-round-history)). review-action·test 보고와 Completion Check는 finding ID로 가리킨다.
@@ -528,6 +528,12 @@ current에는 위 절만 두고 150줄 이하로 유지한다.
 
 {필수. 완료 또는 구체적 재개 단계}
 ```
+
+### 경량 보고
+
+1. 같은 Task의 앞선 보고에 대상·변경 범위·기대 결과가 이미 있으면 원문과 현재 계약·지문을 대조한다. 같은 설명만 원문이 있는 절로 직접 연결한다. 예를 들어 test.md의 Details에서 세 줄을 `[대상·범위·기대 결과](./implementation.md#details)` 한 줄로 바꾼다. 단독 단계에서 앞선 보고가 없거나 설명이 달라졌으면 필요한 사실을 여기에 쓴다.
+2. 각 보고에 필수 항목과 적용되는 조건부 블록을 그대로 둔다. 현재 단계의 실제 작업과 이유, command·cwd·결과, 실패·제약·한계와 다음 행동은 링크로 대신하지 않는다. 시각·Revision·지문과 같은 근거도 기존 형식을 지킨다. Validation Map은 실제 판정 근거가 있는 절을 가리킨다.
+3. 링크를 열어 해당 내용을 확인한다. 절이 비었거나 끊겼거나 오래됐으면 확인 가능한 설명을 복원한다. 필수 근거가 없으면 설명만 보충해 통과시킬 수 없다.
 
 ### 단계별 측정
 
