@@ -8,6 +8,8 @@
 
 각 public 폴더의 `SKILL.md` name은 폴더명과 같고 description의 의미와 출처·license 고지를 보존한다. 생성물에는 개발용 `metadata.internal` 표시를 남기지 않는다. 개발 source 14개와 CodeBurn에는 `metadata.internal: true`를 지정한다. 기본 검색/전체 선택은 `skills/`의 public 14개만 노출한다. 명시 internal 선택이나 `INSTALL_INTERNAL_SKILLS` opt-in은 공식 설치 범위 밖이며 internal은 비밀 보호 수단이 아니다. CodeBurn·런타임·개발용 검증기·사용자 기록은 공식 설치 payload에 포함하지 않는다.
 
+[단계별 측정](../.agents/skills/memory-execute/references/templates.md#단계별-측정)은 별도 도구 없이 기존 보고로도 확인할 수 있다. 사용자가 지정한 로컬 집계에 CodeBurn을 쓰는 경우에도 요청 범위와 일치하는 집계만 읽는다. 이를 위해 CodeBurn을 설치하거나 공식 번들에 추가하지 않는다.
+
 ## 독립 문서 계약
 
 각 스킬의 필수 문서와 지원 Markdown anchor는 그 스킬의 설치 디렉터리 안에서 해소한다. 필요한 형제 문서는 references에 생성하고 다른 스킬의 등록 항목인 `SKILL.md`로 복제하지 않는다. 명시 allowlist 밖의 로컬 문서와 절대 파일 URI는 거부한다. 공통 문서는 원본 한 곳에서 편집하고 생성물이 자동 반영되도록 한다.
