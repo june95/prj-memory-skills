@@ -55,6 +55,8 @@ git --no-optional-locks status --porcelain=v1 -z --untracked-files=all
 
 각 주·linked worktree의 `.memory`는 그 worktree에서 한 작업의 정본이다. Plan과 Task는 작성한 worktree에 속한다. 다른 worktree의 기록을 참조할 때는 `<worktree 절대 경로>/.memory/…`와 확인한 브랜치 이름을 적고, 기록은 읽기만 한다. 브랜치 미확인 또는 detached HEAD는 실제 상태로 표시한다. Windows 절대 경로도 같은 절대 경로 표기 원칙을 쓴다. 여러 worktree에 필요한 배포 조건이나 공통 안내는 프로젝트가 이미 쓰는 Git 공유 문서(README, `docs/`, 배포 문서 등)에 둔다. 팀 Git에서 추적하는 기록의 브랜치 간 통합은 팀의 Git 절차를 따른다.
 
+확인한 작업 루트에 `.memory/worktrees/`가 있으면 사용자가 승인한 병렬 작업의 공간이다. 쓰기 전에 [Parallel Worktrees](worktrees.md#identity)의 판별로 실제 Git 작업 루트, 공통 저장소와 작업 목록, 루트와 그 공간 양쪽의 등록을 대조한다. 역할이 확인되면 위 원칙에 그 문서의 예외만 더하고, 판별이 막히면 쓰지 않는다. 추적 `.memory`나 공유 예외가 있는 프로젝트는 병렬 등록을 쓰지 않고 기존 단일 흐름의 보호 절차를 따른다. 제어 폴더가 없으면 이 문단은 적용하지 않는다.
+
 linked worktree의 제거를 다룰 때는 현재 대상 worktree 아래에 있는 `.memory`의 위치를 확인한다. worktree를 지우면 그 안의 기록도 사라지므로 먼저 사용자에게 기록 보존·이동 여부와 위치를 확인한다. worktree마다 기록을 합치거나 옮기는 것은 별도 사용자 요청의 범위다.
 
 공식 배포는 공통 원본에서 생성한 prj- 스킬을 skills CLI로 제공한다. `.agents/skills`는 개발 정본이고 source ID는 내부 주소다. 개발 source와 CodeBurn은 기본 설치 후보에서 제외하며 공개 항목은 `skills/`에 생성한다. internal opt-in은 비밀 보호 수단이 아니다. 기존 설치본은 자동 삭제·변환·덮어쓰지 않는다.

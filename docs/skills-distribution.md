@@ -14,6 +14,8 @@
 
 각 스킬의 필수 문서와 지원 Markdown anchor는 그 스킬의 설치 디렉터리 안에서 해소한다. 필요한 형제 문서는 references에 생성하고 다른 스킬의 등록 항목인 `SKILL.md`로 복제하지 않는다. 명시 allowlist 밖의 로컬 문서와 절대 파일 URI는 거부한다. 공통 문서는 원본 한 곳에서 편집하고 생성물이 자동 반영되도록 한다.
 
+문서가 아닌 실행 파일은 `scripts/build-skills.mjs`의 명시 도우미 목록(`bundledCheckers`)과 `sourceFiles`에 함께 있는 `memory-execute/references/*.mjs`만 배포한다. 문서에서 링크로 도달할 때만 그 문서 옆에 bytes 그대로 둔다. 병렬 작업 공간 판별 도우미 `worktrees.mjs`도 [Parallel Worktrees](../.agents/skills/memory-execute/references/worktrees.md#identity)에서 링크하며 이 목록으로만 포함한다. 확장자나 폴더 단위로 실행 파일을 허용하지 않는다.
+
 `prj-memory-execute`의 구현 단계는 변경 범위에 맞게 프론트엔드·백엔드 지침 사본을 읽는다. 구현과 Task 기록은 같은 실행 담당자가 맡는다. 화면과 API를 함께 바꾸는 Task는 공유 계약을 먼저 확인하고 의존 순서로 구현한다.
 
 테스트 단계는 설치본에 포함된 테스터 지침으로 Task의 범위와 완료 조건을 검증한다. 실행 담당자가 결과를 기존 `test.md`에 기록하고, 추가 검사로 기존 리뷰 근거에 영향이 있으면 재검토 범위를 남긴다.

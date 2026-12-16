@@ -9,6 +9,7 @@ Project Memory의 인터뷰, 등록, 계획, 실행이 공유하는 계약이다
 | 공통 규칙 | 상세 소유자 | 소비자가 남길 요약 |
 | :--- | :--- | :--- |
 | ID·로컬 경로·상태·활성 위치 | [Paths](#paths), [Task Fields](#task-fields), [State Ownership](#state-ownership) | 실제 대상과 현재/마지막 완료를 구분, 사용자 위치 보존 |
+| 병렬 작업 공간 신원·제어 기록 | [Parallel Worktrees](worktrees.md#identity) | 제어 폴더가 없으면 단일 흐름, 있으면 쓰기 전 판별, 판별이 막히면 쓰지 않음 |
 | 작업 파일·증거 예산·완료 시 정리 | [Working Files](#working-files), [Working File Cleanup](commit-check.md#working-file-cleanup) | 작업 파일은 `.memory` 밖 OS 임시 폴더, 재개 상태만 `work/`, 인용 증거는 `evidence/`·`captures/`와 그 합계 예산, `.memory` 안 코드 실행·링크·인증 정보 금지, 완료 때 소유 확인된 작업 항목만 정리, 기록·인용 증거·미확인 항목 보존, 링크 미추적 |
 | 등록·분할·확정 선택 | [Registration and Planning](#registration-and-planning), [Change Boundaries](#change-boundaries) | 계획/등록 구현 금지, 미결정만 질문, 충돌 선택은 한 번 지적 |
 | 단계 선택·단독 실행 경계 | [Workflow](#workflow), [Stage Isolation](#stage-isolation) | 요청한 단계만 수행, 자동 완료/전진 금지 |
@@ -48,6 +49,7 @@ Project Memory의 인터뷰, 등록, 계획, 실행이 공유하는 계약이다
 | 명시 수집한 로컬 문서 지식 | `.memory/wiki/` — 상세 형식은 memory-wiki 소유 |
 | 단독 실행한 UI 캡처 | `.memory/captures/` — 위치·형식은 prj-page-capture 계약 소유 |
 | 세션을 넘겨 이어야 하는 Task 재개 상태 | 해당 Task 폴더의 `work/` — [Working Files](#working-files) |
+| 승인된 병렬 작업의 공간 신원·등록 | `.memory/worktrees/` — 등록한 작업 공간에만. 형식은 [Parallel Worktrees](worktrees.md#identity) 소유 |
 
 - `.memory` 루트에는 위 표의 항목만 둔다. 임시 스크립트·원본 출력·사본 같은 작업 파일은 [Working Files](#working-files)를 따른다.
 - 옛 Plan state(`.memory/state/{plan-id}.md`)는 이전 규칙의 기록이다.
@@ -66,7 +68,7 @@ Project Memory의 인터뷰, 등록, 계획, 실행이 공유하는 계약이다
 - 기본적으로 `.memory`는 로컬 관리한다. 명시적인 공유 예외는 실제 Git ignore 정책과 함께 확인하며 force-add로 우회하지 않는다.
 - `.memory` 경로는 확인한 사용자 작업공간 root 기준이며 plugin 설치/cache 경로와 구분한다. 설치된 스킬·참고 문서는 읽기 전용이고 실제 작업공간 발견/미확인 시 질문은 [Skill Installation and Workspace](project-profile.md#skill-installation-and-workspace)를 따른다. cache 안에 상태를 만들지 않는다.
 
-각 worktree의 `.memory`는 그 worktree 작업의 정본이다. 하나의 Plan·Task의 기록은 작업을 수행하는 worktree에 둔다. 다른 worktree를 참조하는 기록 표기와 Git 공유 문서의 위치는 [작업공간 경계](project-profile.md#skill-installation-and-workspace)를 따른다.
+각 worktree의 `.memory`는 그 worktree 작업의 정본이다. 하나의 Plan·Task의 기록은 작업을 수행하는 worktree에 둔다. 다른 worktree를 참조하는 기록 표기와 Git 공유 문서의 위치는 [작업공간 경계](project-profile.md#skill-installation-and-workspace)를 따른다. 사용자가 승인해 `.memory/worktrees/`로 등록한 병렬 작업에서는 루트가 공통 결정·전체 계획·배정과 수집한 완료 결과를, 각 공간이 담당 Task의 실행 기록을 관리한다([Parallel Worktrees](worktrees.md#identity)).
 
 ## Working Files
 
@@ -477,8 +479,9 @@ AC가 `fail`로 남은 Task를 그 상태로 마무리하는 길은 하나다. �
 
 ## State Ownership
 
-- 같은 `.memory`를 변경하는 실행 담당은 한 번에 한 명이다. 제품·Git·보고·Task/current/history 쓰기는 실행 담당이 수행하며, 별도 읽기 전용 리뷰어는 결과만 반환한다. Codex/Claude Code 등 도구를 교체할 때 기존 실행을 끝내거나 멈추고 기록을 확인해 순차 재개한다. 단일 current를 유지하며 자동 잠금 엔진·다중 current·자동 worktree 생성으로 구현하지 않는다. 리뷰 권한·결과 기록은 [Review Delegation](review.md#review-delegation)을 따른다.
+- 같은 `.memory`를 변경하는 실행 담당은 한 번에 한 명이다. 제품·Git·보고·Task/current/history 쓰기는 실행 담당이 수행하며, 별도 읽기 전용 리뷰어는 결과만 반환한다. Codex/Claude Code 등 도구를 교체할 때 기존 실행을 끝내거나 멈추고 기록을 확인해 순차 재개한다. 각 `.memory`는 current 하나를 유지하며 같은 폴더의 다중 current·상시 잠금 엔진·승인 없는 worktree 생성으로 구현하지 않는다. 리뷰 권한·결과 기록은 [Review Delegation](review.md#review-delegation)을 따른다.
 - 현재 실행은 자기 worktree의 `.memory`에 쓴다. 같은 Git 저장소의 다른 브랜치나 linked worktree의 기록은 명시 경로로 읽기만 한다. 이 참조를 근거로 다른 worktree에 기록을 쓰거나 포인터를 전환하지 않는다.
+- 예외는 사용자가 승인해 `.memory/worktrees/`로 등록한 병렬 작업뿐이다. 그 작업 공간은 쓰기 전에 [Parallel Worktrees](worktrees.md#identity)의 판별을 따른다. 판별이 막히면 쓰지 않으며 제어 기록을 지워 단일 흐름으로 우회하지 않는다. 각 공간은 자기 current를 두고, 다른 공간의 기록에는 그 문서에 정의된 절차만 쓴다. 제어 폴더가 없는 작업 공간은 위 단일 규칙 그대로다.
 - 역할: current는 활성 위치, task.md는 Task 상태·재개 지점·Commit Status, history는 일지다. Plan별 state는 두지 않는다(옛 state는 [Paths](#paths) 아래 설명).
 - Task의 Status·Workflow·Completion Check·Progress가 작업 상태의 정본이다. 커밋 의도는 그 Task의 `work/commit-intent.json`이다.
 - current는 활성 Plan·Phase·Task와 Active Stage·Blocker·Next Step·정책의 책갈피다. 상세 청사진을 중복 보관하지 않는다.

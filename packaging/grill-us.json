@@ -55,6 +55,8 @@
     "memory-execute/references/templates.md",
     "memory-execute/references/testing.md",
     "memory-execute/references/validation-scope.md",
+    "memory-execute/references/worktrees.md",
+    "memory-execute/references/worktrees.mjs",
     "memory-explain/SKILL.md",
     "memory-explain/references/scenarios.md",
     "memory-intake/SKILL.md",
