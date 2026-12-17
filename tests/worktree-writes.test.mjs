@@ -556,6 +556,125 @@ test('a lock recording this very process is not treated as ended (busy, never ta
   assert.deepEqual(leftovers(), ['worktrees/writer.lock'.split('/').join(path.sep)]);
 });
 
+// ---------------------------------------------------------------------------------------------------------------------
+// 읽는 사이 풀리거나 바뀐 다른 요청의 잠금·이양 기록은 정상 경합이다(owner-unknown이 아님).
+
+/** 다른 요청이 살아 있는 이 프로세스로 잡은 잠금 기록이다. */
+const foreignLock = () => ({ version: 1, operationId: id(), workspaceId: fx.rootId, ownerNonce: id(), createdAt: '2026-01-01T00:00:00+09:00',
+  expectedGeneration: generation(), pid: process.pid, host: os.hostname() });
+
+/**
+ * 관문이 name 기록을 읽으려고 읽기 전용으로 여는 직전마다 action을 실행하고(처음 times번) body를 부른다. fired는 실행 횟수다.
+ * 관문은 있음을 확인(lstat)한 뒤 이 열기를 하므로, action은 확인과 읽기 사이의 해제·교체를 흉내 낸다.
+ */
+function beforeRead(name, action, body, times = 1) {
+  const original = fs.openSync;
+  const state = { fired: 0 };
+  fs.openSync = function openSync(file, flags, ...rest) {
+    if (state.fired < times && typeof file === 'string' && path.basename(file) === name &&
+        typeof flags === 'number' && (flags & (fs.constants.O_WRONLY | fs.constants.O_RDWR)) === 0) {
+      state.fired++;
+      action();
+    }
+    return original.call(this, file, flags, ...rest);
+  };
+  try { return { out: body(), fired: state.fired }; }
+  finally { fs.openSync = original; }
+}
+
+test('lock read race: a lock released between the check and the read is retried and the request applies', () => {
+  const lockFile = memoryFile('worktrees/writer.lock');
+  put(lockFile, json(foreignLock()));
+  const req = request({ kind: 'history', history: bodyFile(decisionBody('released')) });
+  const { out, fired } = beforeRead('writer.lock', () => fs.unlinkSync(lockFile), () => run(req));
+  assert(fired, 'the lock was read after the check');
+  assert.equal(applied(out).record, 6);
+  assert.deepEqual(records().map(([n]) => n), [4, 5, 6]);
+  assert.deepEqual(leftovers(), []);
+});
+
+test('lock read race: a lock replaced by another request between the check and the read answers busy and keeps that lock', () => {
+  const lockFile = memoryFile('worktrees/writer.lock');
+  put(lockFile, json(foreignLock()));
+  const replacement = json(foreignLock());
+  const req = request({ kind: 'history', history: bodyFile(decisionBody('replaced')) });
+  const historyBefore = snapshot(path.join(fx.memory, 'history'));
+  const { out, fired } = beforeRead('writer.lock', () => {
+    fs.unlinkSync(lockFile);
+    fs.writeFileSync(lockFile, replacement);
+  }, () => run(req));
+  assert(fired, 'the lock was read after the check');
+  assert.deepEqual([out.result.status, out.result.reason, out.result.operation, out.exit], ['busy', 'held', req.value.operationId, 1]);
+  assert.equal(fs.readFileSync(lockFile, 'utf8'), replacement, 'the other request\'s lock is untouched');
+  assert.deepEqual(snapshot(path.join(fx.memory, 'history')), historyBefore);
+  assert.deepEqual(leftovers(), ['worktrees/writer.lock'.split('/').join(path.sep)]);
+});
+
+test('lock read race: a lock replaced at every read is retried only up to the attempt limit and then answers busy', () => {
+  const lockFile = memoryFile('worktrees/writer.lock');
+  put(lockFile, json(foreignLock()));
+  const req = request({ kind: 'history', history: bodyFile(decisionBody('churn')) });
+  const historyBefore = snapshot(path.join(fx.memory, 'history'));
+  let last;
+  const { out, fired } = beforeRead('writer.lock', () => {
+    last = json(foreignLock());
+    fs.unlinkSync(lockFile);
+    fs.writeFileSync(lockFile, last);
+  }, () => run(req), Infinity);
+  assert.equal(fired, 8, 'one read per existing attempt, no extra attempts');
+  assert.deepEqual([out.result.status, out.result.reason, out.result.operation, out.exit], ['busy', 'held', req.value.operationId, 1]);
+  assert.equal(fs.readFileSync(lockFile, 'utf8'), last, 'the other request\'s lock is untouched');
+  assert.deepEqual(snapshot(path.join(fx.memory, 'history')), historyBefore);
+  assert.deepEqual(leftovers(), ['worktrees/writer.lock'.split('/').join(path.sep)]);
+});
+
+test('lock read race: a takeover record removed between the check and the read does not block the recovery', () => {
+  const session = startSession();
+  const req = taskWrite(session);
+  crashAt(req, { step: 'journal-prepared' });
+  crashAt(req, { step: 'locked' });
+  const [marker] = fs.readdirSync(memoryFile('worktrees')).filter(name => name.startsWith('takeover-'));
+  assert(marker, 'the crashed recoverer left its takeover record');
+  const markerFile = memoryFile(`worktrees/${marker}`);
+  let attempt;
+  for (let tries = 0; ; tries++) {
+    // 강제 종료한 PID를 다른 프로세스가 곧바로 다시 쓰면 기록을 읽기 전에 running이다. 그때만 다시 부른다.
+    attempt = beforeRead(marker, () => fs.unlinkSync(markerFile), () => run(req));
+    if (attempt.fired || attempt.out.result.reason !== 'running' || tries > 40) break;
+    sleep(50);
+  }
+  assert(attempt.fired, `the takeover record was read after the check: ${JSON.stringify(attempt.out.result)}`);
+  assert.equal(applied(attempt.out).record, 6);
+  assert.deepEqual(leftovers(), []);
+});
+
+test('lock read race: losing its own lock just before or just after the targets change still stops the request as owner-unknown', () => {
+  const lockFile = memoryFile('worktrees/writer.lock');
+  const other = json(foreignLock());
+  const loseAt = (lose, note, at = 'journal-prepared') => run(request({ kind: 'history', history: bodyFile(decisionBody(note)) }), fx.root,
+    { onStep(name) { if (name === at) lose(); } });
+  // 대상을 바꾸기 직전의 자기 잠금 확인에서 멈춘다. 대상은 그대로이고 남은 prepared journal은 같은 요청의 재실행이 이어 간다.
+  const gone = loseAt(() => fs.unlinkSync(lockFile), 'own-gone');
+  assert.deepEqual([gone.exit, gone.result.status, gone.result.reason], [1, 'blocked', 'owner-unknown']);
+  assert.deepEqual(records().map(([n]) => n), [4, 5]);
+  assert(!fs.existsSync(lockFile));
+
+  fs.rmSync(fx.memory, { recursive: true, force: true });
+  fs.cpSync(fx.rootTemplate, fx.memory, { recursive: true });
+  const replaced = loseAt(() => { fs.unlinkSync(lockFile); fs.writeFileSync(lockFile, other); }, 'own-replaced');
+  assert.deepEqual([replaced.exit, replaced.result.status, replaced.result.reason], [1, 'blocked', 'owner-unknown']);
+  assert.deepEqual(records().map(([n]) => n), [4, 5]);
+  assert.equal(fs.readFileSync(lockFile, 'utf8'), other, 'the other request\'s lock is untouched');
+
+  // 적용을 마치고 잠금을 풀 때 자기 잠금이 바뀌었으면, 대상은 이미 바뀌었고 다른 요청의 잠금은 풀지 않는다.
+  fs.rmSync(fx.memory, { recursive: true, force: true });
+  fs.cpSync(fx.rootTemplate, fx.memory, { recursive: true });
+  const afterDone = loseAt(() => { fs.unlinkSync(lockFile); fs.writeFileSync(lockFile, other); }, 'own-after-done', 'journal-done');
+  assert.deepEqual([afterDone.exit, afterDone.result.status, afterDone.result.reason], [1, 'blocked', 'owner-unknown']);
+  assert.deepEqual(records().map(([n]) => n), [4, 5, 6]);
+  assert.equal(fs.readFileSync(lockFile, 'utf8'), other, 'the other request\'s lock is untouched');
+});
+
 test('invalid requests are refused before taking the lock', () => {
   const before = snapshot(fx.memory);
   const bad = [

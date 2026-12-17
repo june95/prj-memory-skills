@@ -1011,7 +1011,38 @@ function unlinkIfPresent(file) {
 /** 잠금·이양 기록이다. 없으면 null, 읽을 수 없거나 형식이 다르면 owner-unknown이다. */
 function readOwner(file, keys) {
   const bytes = readPlain(file, recordLimit, () => blocked('owner-unknown'));
-  if (!bytes) return null;
+  return bytes ? ownerRecord(bytes, keys) : null;
+}
+
+/** 다른 요청의 잠금·이양 기록이 읽는 사이 다른 파일로 바뀌었거나 읽는 동안 바뀌었다는 표시다. */
+const changedOwner = Symbol('changed-owner');
+
+/**
+ * acquire·takeover가 다른 요청의 잠금·이양 기록을 읽는다. 확인(lstat)과 읽기 사이의 해제·재획득은 정상 경합이다.
+ * 읽기에 실패하면 다시 lstat해, 기록이 없으면 null(없는 것으로 보고 다시 배타 생성), 처음 확인한 파일과 다르면 changedOwner다.
+ * 처음 확인한 파일 그대로인데 읽지 못했거나, 링크·일반 파일 아님·크기 초과·형식 오류면 readOwner와 같이 owner-unknown이다.
+ */
+function readContended(file, keys) {
+  let before;
+  try { before = lstat(file, { bigint: true }); }
+  catch { throw blocked('owner-unknown'); }
+  if (!before) return null;
+  if (before.isSymbolicLink() || !before.isFile() || before.size > BigInt(recordLimit)) throw blocked('owner-unknown');
+  let bytes;
+  try { bytes = readHandle(file, before, recordLimit, 'unreadable-control'); }
+  catch {
+    let after;
+    try { after = lstat(file, { bigint: true }); }
+    catch { throw blocked('owner-unknown'); }
+    if (!after) return null;
+    if (!sameFile(after, before)) return changedOwner;
+    throw blocked('owner-unknown');
+  }
+  return ownerRecord(bytes, keys);
+}
+
+/** 읽은 잠금·이양 기록의 형식을 확인한다. 다르면 owner-unknown이다. */
+function ownerRecord(bytes, keys) {
   const value = parseStrict(bytes, keys);
   const lock = keys === lockKeys;
   if (!value || !isId(value.operationId) || !isId(value.ownerNonce) || typeof value.createdAt !== 'string' ||
@@ -1037,15 +1068,18 @@ function ownerState(record) {
   }
 }
 
-/** 쓰기 잠금을 얻는다. 같은 요청의 잠금이고 소유자 종료가 확인되면 이양 기록 사슬로 넘겨받는다. */
+/**
+ * 쓰기 잠금을 얻는다. 같은 요청의 잠금이고 소유자 종료가 확인되면 이양 기록 사슬로 넘겨받는다.
+ * 있는 잠금이 읽는 사이 풀렸거나 바뀌었으면 같은 시도 횟수 안에서 다시 시도하고, 그 안에 잡지 못하면 busy(held)다.
+ */
 function acquire(memory, control, request, nonce) {
   const lockFile = path.join(control, 'writer.lock');
   for (let attempt = 0; attempt < 8; attempt++) {
     const record = { version: 1, operationId: request.operationId, workspaceId: request.workspaceId, ownerNonce: nonce,
       createdAt: stampOf(new Date()), expectedGeneration: request.generation, pid: process.pid, host: os.hostname() };
     if (publish(memory, lockFile, record)) return { control, lockNonce: nonce, nonce, markers: [], mine: null, takeover: false };
-    const held = readOwner(lockFile, lockKeys);
-    if (!held) continue;
+    const held = readContended(lockFile, lockKeys);
+    if (!held || held === changedOwner) continue;
     const state = ownerState(held);
     if (held.operationId !== request.operationId) {
       throw state === 'ended' ? busy('interrupted', held.operationId) : busy('held', request.operationId);
@@ -1059,7 +1093,8 @@ function acquire(memory, control, request, nonce) {
 
 /**
  * 끝난 소유자의 nonce에 대한 이양 기록을 배타 생성해 차례를 얻는다. 그 기록의 소유자도 끝났으면 그 nonce로 이어 간다.
- * 얻은 뒤 잠금이 그대로인지 다시 본다. 바뀌었으면 자기 이양 기록을 지우고 null(처음부터 다시)이다.
+ * 얻은 뒤 잠금이 그대로인지 다시 본다. 바뀌었으면(읽는 사이 풀리거나 바뀐 경우 포함) 자기 이양 기록을 지우고 null(처음부터 다시)이다.
+ * 있는 이양 기록이 읽는 사이 풀렸거나 바뀌었어도 null이다.
  */
 function takeover(memory, control, held, request, nonce) {
   const lockFile = path.join(control, 'writer.lock');
@@ -1070,15 +1105,15 @@ function takeover(memory, control, held, request, nonce) {
     const marker = { version: 1, operationId: request.operationId, ownerNonce: nonce, previousNonce: dead,
       createdAt: stampOf(new Date()), pid: process.pid, host: os.hostname() };
     if (publish(memory, markerFile, marker)) {
-      const again = readOwner(lockFile, lockKeys);
-      if (!again || again.ownerNonce !== held.ownerNonce || again.operationId !== held.operationId) {
+      const again = readContended(lockFile, lockKeys);
+      if (!again || again === changedOwner || again.ownerNonce !== held.ownerNonce || again.operationId !== held.operationId) {
         unlinkIfPresent(markerFile);
         return null;
       }
       return { control, lockNonce: held.ownerNonce, nonce, markers: [...chain, markerFile], mine: markerFile, takeover: true };
     }
-    const existing = readOwner(markerFile, markerKeys);
-    if (!existing) return null;
+    const existing = readContended(markerFile, markerKeys);
+    if (!existing || existing === changedOwner) return null;
     if (existing.operationId !== request.operationId || existing.previousNonce !== dead) throw blocked('owner-unknown');
     if (ownerState(existing) !== 'ended') throw busy('running', request.operationId);
     chain.push(markerFile);
