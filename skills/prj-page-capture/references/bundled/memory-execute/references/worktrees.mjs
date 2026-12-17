@@ -2871,9 +2871,12 @@ const oidText = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const integerToken = /^(?:0|[1-9]\d{0,15})$/;
 const stampPattern = /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
 
-/** 기록과 그 표시를 위장할 수 있는 문자다(제어·서식·줄 구분·문단 구분). */
-const hiddenText = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
-/** 사용자 답변에서 옮긴 근거다. 1~500자이고 제어·서식·줄 구분·문단 구분 문자가 없다. */
+/**
+ * 화면의 글자를 숨기거나 순서를 뒤집어 표를 다르게 보이게 하는 숨은 문자다(worktrees.md의 배정 요청). 제어·줄 구분·문단 구분과,
+ * ZWJ(U+200D)·ZWNJ(U+200C)를 뺀 서식 문자다. ZWJ·ZWNJ는 일부 문자 체계의 정상 표기와 이모지 결합에 쓰여 받는다.
+ */
+const hiddenText = /[\p{Cc}\p{Zl}\p{Zp}]|(?![\u200C\u200D])\p{Cf}/u;
+/** 사용자 답변에서 옮긴 근거다. 1~500자이고 숨은 문자가 없다. */
 const evidenceText = value => typeof value === 'string' && value.length > 0 && [...value].length <= 500 && !hiddenText.test(value);
 /** offset을 포함한 ISO 8601 시각이다(선택적 소수 초, Z 또는 ±HH:MM). 달력에 없는 날짜는 받지 않는다. */
 const stampText = value => {
@@ -2917,8 +2920,9 @@ function checkAssignRequest(request, project) {
     if (!plainObject(space) || !exactKeys(space, assignSpaceKeys)) throw bad();
     const { role, tasks, disposable, autoRemove, cleanupApproval } = space;
     if (last ? role !== 'integration' : role !== 'worker' && role !== 'root') throw bad();
-    if (!nativeAbsolute(space.path) || hiddenText.test(space.path) || !branchName(space.branch) || typeof disposable !== 'boolean' ||
-        typeof autoRemove !== 'boolean') throw bad();
+    // root 경로는 아래에서 프로젝트 경로와 글자 그대로 대조하므로 숨은 문자 검사를 하지 않는다. 브랜치는 공용 형식에 숨은 문자 기준을 더한다.
+    if (!nativeAbsolute(space.path) || role !== 'root' && hiddenText.test(space.path) || !branchName(space.branch) ||
+        hiddenText.test(space.branch) || typeof disposable !== 'boolean' || typeof autoRemove !== 'boolean') throw bad();
     if (!Array.isArray(tasks) || (last ? tasks.length !== 0 : tasks.length < 1 || tasks.length > maxEntries)) throw bad();
     for (const task of tasks) {
       if (!plainObject(task) || !exactKeys(task, assignTaskKeys) || !isTaskKey(task.key) || !Number.isSafeInteger(task.revision) ||
@@ -3233,14 +3237,41 @@ function checkAssignment(ctx) {
   // 지문은 approval과 공간의 state를 뺀 배정이다. 기준 커밋, Task 순서·계약 지문·쓰기 범위, 공간의 역할·경로·브랜치, 정리 선택과 동의가 든다.
   const shape = { batchId: proposal.batchId, baseRef: base.ref, baseOid: base.oid, proposalHash: request.proposalHash, spaces };
   const fingerprint = hashOf({ version: 1, rootId: request.rootId, batch: shape });
+  checkRecordSize(ctx, registry, shape, location.commonDir);
   if (request.approval === null) {
     return { result: { status: 'ready', reason: null, batchId: proposal.batchId, fingerprint, generation: null, operation: null,
       spaces: shownSpaces(spaces), changes: [] } };
   }
   if (request.approval.fingerprint !== fingerprint) throw blocked('approval-mismatch');
-  const batch = { batchId: shape.batchId, baseRef: shape.baseRef, baseOid: shape.baseOid, proposalHash: shape.proposalHash,
-    approval: approvalOf(request.approval), spaces: spaces.map(space => ({ ...space, state: 'reserved' })) };
-  return { registry, batch, commonDir: location.commonDir };
+  return { registry, batch: batchOf(shape, approvalOf(request.approval)), commonDir: location.commonDir };
+}
+
+/** 기록할 배정이다. 지문의 모양에 승인과 공간의 state(reserved)를 더한다. */
+const batchOf = (shape, approval) => ({ batchId: shape.batchId, baseRef: shape.baseRef, baseOid: shape.baseOid, proposalHash: shape.proposalHash,
+  approval, spaces: shape.spaces.map(space => ({ ...space, state: 'reserved' })) });
+
+/** 크기를 잴 때 쓰는 가장 긴 승인이다. 근거 500자가 JSON에서 각 6바이트(짝 없는 서로게이트의 이스케이프)이고 시각이 가장 긴 형식이다. */
+const longestApproval = { evidence: '\ud800'.repeat(500), fingerprint: '0'.repeat(64), checkedAt: '0000-01-01T00:00:00.000000000+00:00' };
+
+/** 적용 원장에 이 요청을 더한 내용이다. 최근 ledgerLimit개만 남긴다. */
+const ledgerBytesOf = (ledger, request, fingerprint) => Buffer.from(JSON.stringify({ version: 1,
+  operations: [...(ledger?.value.operations ?? []), { operationId: request.operationId, fingerprint, record: null }].slice(-ledgerLimit) }) + '\n');
+
+/**
+ * 배정 처리 순서 7의 크기 확인이다. 기록할 registry나 적용 원장이 판독 한도를 넘으면 record-too-large다. registry는 generation을 가장 큰
+ * 안전 정수로, 승인을 가장 긴 형태로 잡아 잰다. 그래서 승인 없는 확인과 기록이 같은 결과를 내고, 예약 뒤 관문이 generation만 올려 같은
+ * 형식으로 다시 써도 한도를 넘지 않는다. 최초 등록은 저장소 ID를 32자리 값으로 잡아 저장소 ID를 쓰기 전에 잰다. 아무것도 쓰지 않는다.
+ */
+function checkRecordSize(ctx, registry, shape, commonDir) {
+  const { project, request } = ctx;
+  const batch = batchOf(shape, longestApproval);
+  const generation = Number.MAX_SAFE_INTEGER;
+  const value = registry
+    ? { ...registry.value, generation, batches: [...registry.value.batches, batch] }
+    : { version: 1, rootId: request.rootId, rootPath: project, commonDir, repositoryId: '0'.repeat(32), generation, batches: [batch] };
+  const registrySize = Buffer.byteLength(JSON.stringify(value, null, 2) + '\n');
+  const ledgerSize = ledgerBytesOf(registry ? readLedger(ctx.control) : null, request, requestFingerprint(request)).length;
+  if (registrySize > recordLimit || ledgerSize > recordLimit) throw blocked('record-too-large');
 }
 
 /** journal이 이 배정 요청의 것인지 본다(종류·공간·대상 경로, history 없음). */
@@ -3284,9 +3315,9 @@ function recordAssignment(ctx, value, before, ledger, fingerprint, batch) {
   const parsed = parseStrict(registryBytes, registryKeys);
   if (!parsed) throw broken('internal');
   checkRegistry(parsed);
-  const operations = [...(ledger?.value.operations ?? []), { operationId: request.operationId, fingerprint, record: null }].slice(-ledgerLimit);
-  const ledgerBytes = Buffer.from(JSON.stringify({ version: 1, operations }) + '\n');
+  const ledgerBytes = ledgerBytesOf(ledger, request, fingerprint);
   // 판별·관문이 읽는 한도를 넘는 기록은 쓰지 않는다. 적용 뒤 읽지 못하면 잠금이 남고 모든 기록 쓰기가 멈추기 때문이다.
+  // 처리 순서 7이 더 큰 기준으로 이미 확인했으므로 여기서 걸리지 않는다. 방어로 둔다.
   if (registryBytes.length > recordLimit || ledgerBytes.length > recordLimit) throw blocked('record-too-large');
   const items = [
     { path: assignTargets[0], before: before ? digest(before.bytes) : null, bytes: registryBytes },
@@ -3402,16 +3433,22 @@ function onlyOwnItems(control, request) {
 }
 
 /**
- * 최초 등록 임시 폴더에서 이 실행의 잠금(ownerNonce가 nonce)만 지우고, 빈 폴더를 지운다. 다른 실행의 잠금은 두며 그러면 폴더도 남는다.
- * 남으면 같은 요청의 다시 실행이 지운다.
+ * 최초 등록 임시 폴더에서 이 실행의 기록만 지우고, 빈 폴더를 지운다. 잠금은 이 실행이 잡은 nonce(넘겨받았으면 넘겨받은 잠금의 nonce)가
+ * 적힌 것만 지운다. 이양 기록은 되돌림이 이름을 바꾼 제어 폴더에서 이 실행이 거치거나 만든 것이다. 거친 것은 이양할 때 같은 요청이고
+ * 소유자가 끝났음을 확인했고 이름 바꾸기 뒤 임시 폴더에 새로 쓰는 경로가 없으므로, release처럼 그대로 지운다. 자기 이양 기록을 마지막에
+ * 지워, 그 전까지 같은 요청의 다른 실행이 살아 있는 소유자를 보고 기다리게 한다. 지우지 못한 기록이 있으면 폴더도 남고, 같은 요청의
+ * 다시 실행이 소유자 종료를 확인하고 지운다.
+ * @param {string} init 임시 폴더
+ * @param {{lockNonce:string, markers:string[]}} own 이 실행의 잠금 nonce와 이양 기록(제어 폴더 안 경로, 거친 것 뒤에 자기 것)
  */
-function dropInit(init, nonce) {
+function dropInit(init, own) {
   try {
     const lock = path.join(init, 'writer.lock');
-    if (readOwner(lock, lockKeys)?.ownerNonce === nonce) unlinkIfPresent(lock);
+    if (readOwner(lock, lockKeys)?.ownerNonce === own.lockNonce) unlinkIfPresent(lock);
+    for (const marker of own.markers) unlinkIfPresent(path.join(init, path.basename(marker)));
     fs.rmdirSync(init);
   } catch {
-    // 같은 요청을 다시 실행하면 자기 잠금만 든 임시 폴더를 지우고 처음부터 한다.
+    // 같은 요청을 다시 실행하면 이 요청의 끝난 기록만 든 임시 폴더를 지우고 처음부터 한다.
   }
 }
 
@@ -3419,25 +3456,46 @@ function dropInit(init, nonce) {
 const initFolder = (memory, operationId) => path.join(memory, `.worktrees.${operationId}.init`);
 
 /**
- * 멈춘 같은 요청의 임시 폴더를 지운다(이름 바꾸기 전에 멈췄거나, 되돌림이 이름을 바꾼 뒤 멈춘 경우). 이 요청의 잠금만 들었고 그 소유자의
- * 종료가 확인될 때만이다. 빈 폴더는 잠금을 넣기 전의 실행 것일 수 있지만, 그 실행은 잠금을 넣지 못하고 write-failed로 멈출 뿐이라 지운다.
+ * 멈춘 같은 요청의 임시 폴더를 지운다(이름 바꾸기 전에 멈췄거나, 되돌림이 이름을 바꾼 뒤 멈춘 경우). 이 요청의 잠금·이양 기록만 들었고
+ * 그 소유자가 모두 끝났을 때만이다. 지우기 직전에 각 기록의 nonce가 확인한 값 그대로인지 다시 본다. 살아 있는 소유자가 있거나 그사이
+ * 기록이 바뀌거나 사라지거나 생겼으면 busy(running), 다른 요청의 기록이나 읽을 수 없는 항목이 있으면 owner-unknown이다. 그사이 같은
+ * 요청의 다른 실행이 폴더까지 지웠으면 그대로 진행한다.
+ * 빈 폴더는 잠금을 넣기 전의 실행 것일 수 있지만, 그 실행은 잠금을 넣지 못하고 write-failed로 멈출 뿐이라 지운다.
+ * @param {(name:string)=>void} [step] 테스트가 목록·확인·지우기 사이를 관측하는 콜백이다.
  */
-function clearOwnInit(init, operationId) {
+function clearOwnInit(init, operationId, step) {
   const stat = lstat(init);
   if (!stat) return;
   if (stat.isSymbolicLink() || !stat.isDirectory()) throw blocked('owner-unknown');
   let names;
   try { names = fs.readdirSync(init); }
   catch { throw blocked('owner-unknown'); }
-  if (names.length > 1 || names.length === 1 && names[0] !== 'writer.lock') throw blocked('owner-unknown');
-  if (names.length === 1) {
-    const record = readOwner(path.join(init, 'writer.lock'), lockKeys);
-    if (!record || record.operationId !== operationId) throw blocked('owner-unknown');
-    if (ownerState(record) !== 'ended') throw busy('running', operationId);
-    unlinkIfPresent(path.join(init, 'writer.lock'));
+  step?.('init-listed');
+  const records = names.map(name => {
+    const keys = name === 'writer.lock' ? lockKeys : /^takeover-[0-9a-f]{32}\.json$/.test(name) ? markerKeys : null;
+    if (!keys) throw blocked('owner-unknown');
+    const file = path.join(init, name);
+    const record = readOwner(file, keys);
+    // 확인 사이에 사라졌으면 같은 요청의 다른 실행이 정리하는 중이다.
+    if (!record) throw busy('running', operationId);
+    if (record.operationId !== operationId) throw blocked('owner-unknown');
+    return { file, keys, nonce: record.ownerNonce, state: ownerState(record) };
+  });
+  if (records.some(item => item.state !== 'ended')) throw busy('running', operationId);
+  step?.('init-checked');
+  for (const { file, keys, nonce } of records) {
+    let again = null;
+    try { again = readOwner(file, keys); }
+    catch { again = null; }
+    if (again?.ownerNonce !== nonce) throw busy('running', operationId);
+    unlinkIfPresent(file);
   }
+  step?.('init-cleared');
   try { fs.rmdirSync(init); }
-  catch { throw broken('write-failed'); }
+  catch (error) {
+    if (error.code === 'ENOENT') return;
+    throw error.code === 'ENOTEMPTY' || error.code === 'EEXIST' ? busy('running', operationId) : broken('write-failed');
+  }
 }
 
 /**
@@ -3492,7 +3550,7 @@ function firstRegistration(ctx) {
     try { fs.renameSync(init, control); }
     catch { throw lstat(control) ? busy('held', request.operationId) : broken('write-failed'); }
   } catch (caught) {
-    dropInit(init, nonce);
+    dropInit(init, { lockNonce: nonce, markers: [] });
     throw caught;
   }
   ctx.control = control;
@@ -3552,9 +3610,10 @@ function firstLocked(ctx) {
 
 /**
  * 최초 등록이 registry를 바꾸기 전에 멈출 때의 정리다. 제어 폴더에 이 요청의 항목만 있으면 원래 상태(single)로 돌린다.
- * pending·임시 파일·이양 기록을 지우고 journal을 마지막에 지운 뒤, 잠금만 남은 제어 폴더를 이 요청의 임시 폴더 이름으로 바꿔 한 번에
- * 제어 폴더를 없앤다. 그다음 잠금과 임시 폴더를 지운다. 어느 지점에서 멈춰도 남는 것은 이 요청의 잠금이 든 제어 폴더(같은 요청이 이어 감)나
- * 임시 폴더(같은 요청이 지움)뿐이다. 다른 항목이 있거나 대상을 바꾸기 시작한 journal이 있으면 지우지 않고 잠금을 남긴다.
+ * pending·임시 파일을 지우고 journal을 지운 뒤, 잠금과 이양 기록만 남은 제어 폴더를 이 요청의 임시 폴더 이름으로 바꿔 한 번에
+ * 제어 폴더를 없앤다. 그다음 자기 잠금, 거친 이양 기록, 임시 폴더를 지운다. 어느 지점에서 멈춰도 남는 것은 이 요청의 기록이 든 제어 폴더
+ * (같은 요청이 이어 감)나 임시 폴더(같은 요청이 소유자 종료를 확인하고 지움)뿐이다. 다른 항목이 있거나 대상을 바꾸기 시작한 journal이
+ * 있으면 지우지 않고 잠금을 남긴다.
  */
 function abandonFirst(ctx) {
   const { own, control, memory, request } = ctx;
@@ -3574,15 +3633,20 @@ function abandonFirst(ctx) {
       return true;
     }
     // journal이 먼저 사라지면 남은 pending을 다시 실행이 정리하지 못해(배타 생성 실패) 한 번 더 멈추므로 journal을 마지막에 지운다.
-    const rank = name => name === 'journal.json' ? 2 : name.startsWith('takeover-') ? 1 : 0;
-    const names = fs.readdirSync(control).filter(name => name !== 'writer.lock').sort((a, b) => rank(a) - rank(b));
-    for (const name of names) unlinkIfPresent(path.join(control, name));
+    // 이양 기록은 이름 바꾸기 뒤 임시 폴더에서 지운다. 그 전에 지우면 같은 요청의 다른 실행이 새 이양 기록을 만들고, 그 기록이 임시 폴더로
+    // 옮겨져 이후 같은 요청이 이어 가지 못한다. 남겨 두면 그 실행은 살아 있는 이양 기록을 보고 기다린다(busy running).
+    const names = fs.readdirSync(control).filter(name => name !== 'writer.lock' && !name.startsWith('takeover-'))
+      .sort((a, b) => (a === 'journal.json') - (b === 'journal.json'));
+    for (const name of names) {
+      unlinkIfPresent(path.join(control, name));
+      ctx.step('cleared', { path: name });
+    }
     ctx.step('releasing');
     const init = initFolder(memory, request.operationId);
     fs.renameSync(control, init);
     ctx.phase = 'released';
     ctx.step('control-removed');
-    dropInit(init, own.lockNonce);
+    dropInit(init, own);
     ctx.step('released');
     return true;
   } catch {
@@ -3613,7 +3677,7 @@ export function assign(args, hooks = {}) {
     let result;
     // 승인한 요청은 멈춘 자기 최초 등록 임시 폴더를 먼저 지운다. 그사이 다른 요청이 루트를 만들었어도 같다. 확인(approval null)은 쓰지 않는다.
     if (identity.exit === 0 && ['single', 'root'].includes(identity.result.mode) && request.approval !== null) {
-      clearOwnInit(initFolder(ctx.memory, request.operationId), request.operationId);
+      clearOwnInit(initFolder(ctx.memory, request.operationId), request.operationId, step);
     }
     if (identity.exit === 0) {
       if (identity.result.mode === 'single') result = firstRegistration(ctx);

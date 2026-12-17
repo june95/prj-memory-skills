@@ -59,7 +59,7 @@ const T = {
 const taskFolder = (project, name) => path.join(project, '.memory', ...folderOf(T[name].key, T[name].slug).split('/'));
 const declare = name => ({ key: T[name].key, writes: T[name].writes, reads: [], contracts: [], integrationRequired: true });
 
-// 별도 프로세스에서 배정을 부른다. once: 지정한 단계에서 강제 종료한다(touch가 있으면 그 단계에서 파일을 먼저 바꾼다).
+// 별도 프로세스에서 배정을 부른다. once: 지정한 단계에서 강제 종료한다(touch가 있으면 그 단계에서 파일을 먼저 바꾸고, fail이 있으면 그 단계에서 실패를 일으킨다).
 // race: 시작 신호에 맞춰 실행하고 busy면 다시 부른다.
 const runnerSource = `
 import fs from 'node:fs';
@@ -70,6 +70,8 @@ const sleep = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0,
 if (config.mode === 'once') {
   const hooks = { onStep(name, detail) {
     if (config.touch && name === config.touch.step) fs.writeFileSync(config.touch.file, config.touch.text);
+    const fail = config.fail;
+    if (fail && name === fail.step && (fail.path === undefined || detail?.path === fail.path)) throw new Error('injected failure');
     const kill = config.kill;
     if (kill && name === kill.step && (kill.path === undefined || detail?.path === kill.path)) process.kill(process.pid, 'SIGKILL');
   } };
@@ -129,8 +131,8 @@ after(() => {
 });
 
 /** 제어 폴더가 없는 새 저장소(기존 단일 흐름)와 그 `.memory`의 Task들이다. */
-function newProject() {
-  const dir = path.join(fx.base, `repo${++fx.counter}`);
+function newProject(name = `repo${++fx.counter}`) {
+  const dir = path.join(fx.base, name);
   fs.mkdirSync(dir);
   fx.git(dir, 'init', '-q');
   put(path.join(dir, '.gitignore'), '/.memory/\n');
@@ -153,8 +155,8 @@ function requestFile(value) {
 const spacesFolder = project => path.join(path.dirname(project), `${path.basename(project)}.worktrees`);
 
 /** 제안을 만들고 그 후보 묶음 전체로 배정 요청(approval null)을 만든다. */
-function plan(project, names, { batchId = id(), rootId = id(), generated = [] } = {}) {
-  const proposal = { batchId, base: 'main', generated, tasks: names.map(declare) };
+function plan(project, names, { batchId = id(), rootId = id(), generated = [], tasks = names.map(declare) } = {}) {
+  const proposal = { batchId, base: 'main', generated, tasks };
   const out = propose(['propose', project, requestFile({ version: 1, ...proposal })]);
   assert.equal(out.result.status, 'proposed', JSON.stringify(out.result));
   const spaces = out.result.streams.filter(stream => stream.state === 'candidate').map(stream => ({
@@ -758,11 +760,11 @@ test('request format and usage are checked before anything is read or written', 
     variant(value => { value.spaces[0].path = 'relative/path'; }),
     variant(value => { value.spaces[0].path = value.spaces[0].path + path.sep; }),
     // 표시를 위장할 수 있는 제어·서식 문자(방향 바꿈, 폭 없는 공백, 줄바꿈)다.
-    variant(value => { value.spaces[0].path = value.spaces[0].path + '‮'; }),
-    variant(value => { value.spaces[1].path = path.join(value.spaces[1].path, 'a​b'); }),
+    variant(value => { value.spaces[0].path = value.spaces[0].path + '\u202E'; }),
+    variant(value => { value.spaces[1].path = path.join(value.spaces[1].path, 'a\u200Bb'); }),
     variant(value => { value.spaces[1].path = path.join(value.spaces[1].path, 'a\nb'); }),
-    variant(value => { value.approval = { evidence: '승인​', fingerprint: '0'.repeat(64), checkedAt: '2026-12-17T17:30:00+09:00' }; }),
-    variant(value => { value.approval = { evidence: '‮승인', fingerprint: '0'.repeat(64), checkedAt: '2026-12-17T17:30:00+09:00' }; }),
+    variant(value => { value.approval = { evidence: '승인\u200B', fingerprint: '0'.repeat(64), checkedAt: '2026-12-17T17:30:00+09:00' }; }),
+    variant(value => { value.approval = { evidence: '\u202E승인', fingerprint: '0'.repeat(64), checkedAt: '2026-12-17T17:30:00+09:00' }; }),
     variant(value => { value.spaces[0].branch = 'refs/heads/x'; }),
     variant(value => { value.spaces = [value.spaces.at(-1)]; }),
     variant(value => { value.baseOid = 'abc'; }),
@@ -787,6 +789,55 @@ test('request format and usage are checked before anything is read or written', 
   const missing = assign(['assign', project, path.join(fx.requests, 'missing.json')]);
   assert.deepEqual([missing.exit, missing.result.status, missing.result.reason], [2, 'error', 'unreadable-request']);
   assert.deepEqual(state(project), before);
+});
+
+test('hidden characters are refused in worker and integration paths, branches and evidence; ZWJ and ZWNJ are kept and the root path is only compared', () => {
+  // 이름에 ZWJ·ZWNJ가 든 프로젝트다. 루트와 기본 worker·integration 경로가 모두 이 문자를 품는다.
+  const project = newProject(`repo${++fx.counter}-\u200d\u200c`);
+  const request = plan(project, ['A', 'B']);
+  const before = state(project);
+  const variant = change => { const value = structuredClone(body(request)); change(value); return value; };
+  // 방향 제어(RLO, LRI), 폭 없는 공백, BOM, soft hyphen, 제어 문자(NEL), 줄 구분, 문단 구분이다.
+  const hidden = ['\u202e', '\u2066', '\u200b', '\ufeff', '\u00ad', '\u0085', '\u2028', '\u2029'];
+  for (const ch of hidden) {
+    const label = `U+${ch.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}`;
+    const values = [
+      ['worker path', variant(value => { value.spaces[0].path = path.join(value.spaces[0].path, `a${ch}b`); })],
+      ['integration path', variant(value => { value.spaces.at(-1).path = path.join(value.spaces.at(-1).path, `a${ch}b`); })],
+      ['branch', variant(value => { value.spaces[1].branch = `${value.spaces[1].branch}${ch}x`; })],
+      ['evidence', approve(variant(() => {}), '0'.repeat(64), `승인${ch}함`)],
+      ['cleanup evidence', variant(value => { Object.assign(value.spaces[0], { disposable: true, autoRemove: true,
+        cleanupApproval: { evidence: `정리${ch}동의`, checkedAt: '2026-12-17T17:20:00+09:00' } }); })],
+    ];
+    for (const [field, value] of values) {
+      const out = runAssign(project, value);
+      assert.deepEqual([out.exit, out.result.status, out.result.reason], [1, 'invalid', 'request'], `${label} in ${field}`);
+    }
+  }
+  // ZWJ·ZWNJ는 받는다. 근거에 든 승인은 지문 대조까지 가고, 브랜치에 든 표는 ready다.
+  for (const ch of ['\u200d', '\u200c']) {
+    expectBlocked(runAssign(project, approve(request, '0'.repeat(64), `승인${ch}함`)), 'approval-mismatch');
+    assert.equal(runAssign(project, variant(value => { value.spaces[1].branch = `${value.spaces[1].branch}${ch}x`; })).result.status, 'ready');
+  }
+  assert.deepEqual(state(project), before);
+  // 루트가 참여하는 배정을 예약한다. 세 공간의 경로가 모두 ZWJ·ZWNJ를 품는다.
+  const withRoot = structuredClone(request);
+  withRoot.spaces[0] = { ...withRoot.spaces[0], role: 'root', path: project, branch: `prj/task/${request.proposal.batchId}/${request.rootId}` };
+  assert.ok(withRoot.spaces.every(space => space.path.includes('\u200d\u200c')));
+  reserve(project, withRoot);
+  assert.deepEqual(modeOf(project), { mode: 'root', rootId: request.rootId, workspaceId: request.rootId, reason: null });
+
+  // 루트 경로는 숨은 문자 검사 없이 프로젝트 경로와 글자 그대로 대조한다. 경로에 soft hyphen이 든 프로젝트도 루트로 참여한다.
+  const shy = newProject(`repo${++fx.counter}-\u00ad`);
+  const other = plan(shy, ['A', 'B']);
+  // 기본 worker·integration 경로는 같은 문자를 품으므로 받지 않는다.
+  assert.deepEqual(runAssign(shy, other).result.reason, 'request');
+  const clean = path.join(fx.base, `clean${++fx.counter}`);
+  const rooted = structuredClone(body(other));
+  rooted.spaces[0] = { ...rooted.spaces[0], role: 'root', path: shy, branch: `prj/task/${other.proposal.batchId}/${other.rootId}` };
+  rooted.spaces[1].path = path.join(clean, 'w');
+  rooted.spaces.at(-1).path = path.join(clean, 'i');
+  assert.equal(runAssign(shy, rooted).result.status, 'ready');
 });
 
 test('the first registration keeps the tracked-memory guard, even for a check', () => {
@@ -893,12 +944,13 @@ function configFile(config) {
 }
 
 /**
- * 요청 하나를 별도 프로세스에서 실행해 kill 단계에서 강제 종료한다. 종료되면 출력이 없다. touch는 그 단계에서 먼저 쓸 파일이다.
+ * 요청 하나를 별도 프로세스에서 실행해 kill 단계에서 강제 종료한다. 종료되면 출력이 없다. touch는 그 단계에서 먼저 쓸 파일이고,
+ * fail은 실패(예외)를 일으킬 단계다.
  * 앞서 강제 종료한 PID를 다른 프로세스가 곧바로 다시 쓰면 소유자 종료를 확인할 수 없다(busy running). 그때만 잠시 뒤 다시 부른다.
  */
-function crashAt(project, file, kill, touch = null) {
+function crashAt(project, file, kill, touch = null, fail = null) {
   for (let attempt = 0; ; attempt++) {
-    const result = spawnSync(process.execPath, [fx.runner, helperUrl, configFile({ mode: 'once', project, request: file, kill, touch })],
+    const result = spawnSync(process.execPath, [fx.runner, helperUrl, configFile({ mode: 'once', project, request: file, kill, touch, fail })],
       { env: fx.env, encoding: 'utf8', windowsHide: true, timeout: 120000 });
     if (result.stdout !== '' && attempt < 40) {
       const out = JSON.parse(result.stdout);
@@ -1099,6 +1151,9 @@ test('a recovery interrupted again is finished once by the same request, for a f
 
 test('a record that would pass the read limit is not written and the registry stays readable', () => {
   const { project, rootId } = rootProject();
+  // 지문은 기존 배정의 승인 근거와 무관하므로 registry를 키우기 전에 확인해 둔다.
+  const request = plan(project, ['A', 'E'], { rootId });
+  const approved = approve(request, ready(project, request));
   // 테스트 준비로만 registry를 직접 키운다(판별·제안이 해석하지 않는 기존 배정의 승인 근거). 판독 한도(1 MiB)에 조금 못 미치게 맞춘다.
   const file = path.join(project, '.memory', 'worktrees', 'registry.json');
   const grown = registryOf(project);
@@ -1109,11 +1164,338 @@ test('a record that would pass the read limit is not written and the registry st
   put(file, serialize(grown));
   assert.equal(fs.statSync(file).size, 1024 * 1024 - 1000);
   assert.equal(modeOf(project).mode, 'root');
-  const request = plan(project, ['A', 'E'], { rootId });
-  const approved = approve(request, ready(project, request));
   const before = state(project);
+  // 승인 없는 확인도 기록과 같은 기준으로 멈춘다.
+  expectBlocked(runAssign(project, request), 'record-too-large');
   expectBlocked(runAssign(project, approved), 'record-too-large');
   assert.deepEqual(state(project), before);
   assert.deepEqual(leftovers(project), []);
   assert.equal(modeOf(project).mode, 'root');
+});
+
+test('a first registration whose record would pass the read limit stops at the check, before the repository id is written', () => {
+  const project = newProject();
+  const names = ['A', 'B', 'E', 'F', 'G', 'Y'];
+  // 요청 파일은 판독 한도 안이지만, 같은 선언을 들여쓰기로 적는 registry는 한도를 넘는 크기다.
+  const long = (prefix, index) => `${prefix}/${String(index).padStart(3, '0')}-${'p'.repeat(258)}`;
+  const tasks = names.map(name => ({ key: T[name].key,
+    writes: Array.from({ length: 256 }, (_, index) => long(`w-${name}`, index)),
+    reads: Array.from({ length: 256 }, (_, index) => long(`r-${name}`, index)),
+    contracts: Array.from({ length: 170 }, (_, index) => `c-${name}-${String(index).padStart(3, '0')}-${'k'.repeat(180)}`),
+    integrationRequired: true }));
+  const request = plan(project, names, { tasks });
+  assert.ok(Buffer.byteLength(JSON.stringify(body(request))) < 1024 * 1024);
+  const before = state(project);
+  // 승인 유무와 관계없이 record-too-large다. 승인 지문 대조보다 먼저 멈추고, 저장소 ID 설정·제어 폴더를 만들지 않는다.
+  expectBlocked(runAssign(project, request), 'record-too-large');
+  expectBlocked(runAssign(project, approve(request, '0'.repeat(64))), 'record-too-large');
+  assert.deepEqual(state(project), before);
+  assert.deepEqual(configValues(project), []);
+  assert.deepEqual(leftovers(project), []);
+  assert.equal(modeOf(project).mode, 'single');
+});
+
+test('a reservation leaves room for the longest approval and the largest generation, so the gate can still rewrite the registry', () => {
+  const { project, rootId } = rootProject();
+  const limit = 1024 * 1024;
+  const control = path.join(project, '.memory', 'worktrees');
+  const registryFile = path.join(control, 'registry.json');
+  const seed = registryOf(project);
+  // 테스트 준비로만 기존 배정의 승인 근거(판별·제안이 해석하지 않는 값)와 generation을 직접 바꾼다.
+  const setEvidence = length => {
+    const value = structuredClone(seed);
+    value.generation = 8;
+    value.batches[0].approval.evidence = 'x'.repeat(length);
+    put(registryFile, JSON.stringify(value, null, 2) + '\n');
+  };
+  setEvidence(1);
+  const request = plan(project, ['A', 'E'], { rootId });
+  // 가장 긴 형태의 승인이다. 근거는 JSON에서 각 6바이트로 적히는 짝 없는 서로게이트 500자, 시각은 나노초와 offset을 둔 형식이다.
+  const approved = { ...request, approval: { evidence: '\ud800'.repeat(500), fingerprint: ready(project, request),
+    checkedAt: '2026-12-17T17:30:00.123456789+09:00' } };
+  // 같은 배정을 한 번 기록해 기록 뒤 크기를 잰 다음 제어 폴더를 그대로 되돌린다.
+  const snapshot = new Map(fs.readdirSync(control).map(name => [name, fs.readFileSync(path.join(control, name))]));
+  assert.equal(runAssign(project, approved).result.status, 'reserved');
+  const measured = fs.statSync(registryFile).size;
+  for (const name of fs.readdirSync(control)) if (!snapshot.has(name)) fs.rmSync(path.join(control, name));
+  for (const [name, bytes] of snapshot) fs.writeFileSync(path.join(control, name), bytes);
+  assert.equal(registryOf(project).generation, 8);
+  // 기록 뒤 크기가 판독 한도와 같아지면 관문이 generation을 올려 다시 쓸 자리가 없다. 확인도 기록도 record-too-large다.
+  setEvidence(1 + limit - measured);
+  const before = state(project);
+  expectBlocked(runAssign(project, { ...request, operationId: id() }), 'record-too-large');
+  expectBlocked(runAssign(project, { ...approved, operationId: id() }), 'record-too-large');
+  assert.deepEqual(state(project), before);
+  // 가장 큰 generation(16자리)과 실제 generation(1자리)의 차이인 15바이트만큼 줄이면 확인과 기록을 통과한다.
+  setEvidence(1 + limit - 15 - measured);
+  assert.equal(ready(project, { ...request, operationId: id() }), approved.approval.fingerprint);
+  const out = runAssign(project, { ...approved, operationId: id() });
+  assert.deepEqual([out.result.status, out.result.generation], ['reserved', 9], JSON.stringify(out.result));
+  assert.equal(fs.statSync(registryFile).size, limit - 15);
+  // 관문이 generation을 올려 registry를 다시 써도 한도 안이고 루트는 그대로 판별된다.
+  const current = path.join(project, '.memory', 'current.md');
+  const source = path.join(fx.requests, `s${++fx.counter}.md`);
+  put(source, '# Current\n\n- Active Task: 없음\n- note\n');
+  const gate = write(['write', project, requestFile({ version: 1, operationId: id(), workspaceId: rootId, kind: 'plan', generation: 9, session: null,
+    replaces: null, task: null, files: [{ path: 'current.md', before: hash(fs.readFileSync(current)), after: hash(fs.readFileSync(source)), source }],
+    folders: [], history: null })]);
+  assert.equal(gate.result.status, 'applied', JSON.stringify(gate.result));
+  assert.equal(registryOf(project).generation, 10);
+  assert.ok(fs.statSync(registryFile).size <= limit);
+  assert.equal(modeOf(project).mode, 'root');
+});
+
+// 같은 요청의 복구 경합과 임시 폴더 ------------------------------------------------------------------------------------
+
+test('another run of the same request waits while a taken-over rollback keeps its marker until the control folder is renamed away', () => {
+  const project = newProject();
+  const request = plan(project, ['A', 'B']);
+  const file = requestFile(body(approve(request, ready(project, request))));
+  const taskFile = path.join(taskFolder(project, 'A'), 'task.md');
+  const original = fs.readFileSync(taskFile, 'utf8');
+  const control = path.join(project, '.memory', 'worktrees');
+  const init = path.join(project, '.memory', `.worktrees.${request.operationId}.init`);
+  // 잠금 직후 강제 종료해 끝난 소유자의 잠금을 남긴다. 다음 실행은 이양 기록으로 넘겨받는다.
+  crashAt(project, file, { step: 'locked' });
+  const marker = `takeover-${JSON.parse(fs.readFileSync(path.join(control, 'writer.lock'), 'utf8')).ownerNonce}.json`;
+  fs.writeFileSync(taskFile, taskDoc({ ...T.A, revision: 3 }));
+  let out, seen;
+  for (let attempt = 0; attempt < 40; attempt++) {
+    seen = {};
+    // 되돌림의 이름 바꾸기 직전과 직후에 같은 요청의 다른 실행이 끼어든다.
+    out = assign(['assign', project, file], { onStep(name) {
+      if (name !== 'releasing' && name !== 'control-removed') return;
+      const items = fs.readdirSync(name === 'releasing' ? control : init).sort();
+      const nested = assign(['assign', project, file]);
+      seen[name] = [items, nested.result.status, nested.result.reason];
+    } });
+    if (out.result.status !== 'busy' || out.result.reason !== 'running') break;
+    sleep(50);
+  }
+  expectBlocked(out, 'proposal-changed');
+  // 이 실행의 이양 기록이 이름 바꾸기 뒤까지 남아 있어 다른 실행은 넘겨받지 못하고 기다린다.
+  assert.deepEqual(seen, {
+    releasing: [[marker, 'writer.lock'], 'busy', 'running'],
+    'control-removed': [[marker, 'writer.lock'], 'busy', 'running'],
+  });
+  assert.equal(modeOf(project).mode, 'single');
+  assert.deepEqual(leftovers(project), []);
+  assert.deepEqual(configValues(project), []);
+  fs.writeFileSync(taskFile, original);
+  const done = retryAfterCrash(project, file);
+  assert.deepEqual([done.result.status, done.result.generation], ['reserved', 0], JSON.stringify(done.result));
+  assert.deepEqual(leftovers(project), []);
+});
+
+test('a leftover temporary folder is cleared only when every record is this request\'s ended owner, checked again before deletion', () => {
+  const project = newProject();
+  const request = plan(project, ['A', 'B']);
+  const file = requestFile(body(approve(request, ready(project, request))));
+  crashAt(project, file, { step: 'init-created' });
+  const init = path.join(project, '.memory', `.worktrees.${request.operationId}.init`);
+  const lockFile = path.join(init, 'writer.lock');
+  const lock = JSON.parse(fs.readFileSync(lockFile, 'utf8'));
+  // 되돌림이 이름을 바꾼 뒤 멈추면 임시 폴더에 이양 기록이 남는다. 그 형태를 테스트 준비로 만든다.
+  const markerFile = path.join(init, `takeover-${lock.ownerNonce}.json`);
+  const marker = fields => JSON.stringify({ version: 1, operationId: request.operationId, ownerNonce: id(), previousNonce: lock.ownerNonce,
+    createdAt: lock.createdAt, pid: lock.pid, host: lock.host, ...fields }, null, 2) + '\n';
+  // 다른 요청의 기록은 owner-unknown이고 지우지 않는다.
+  put(markerFile, marker({ operationId: id() }));
+  let before = state(project);
+  expectBlocked(assign(['assign', project, file]), 'owner-unknown');
+  assert.deepEqual(state(project), before);
+  // 같은 요청이라도 소유자가 살아 있으면 기다린다.
+  put(markerFile, marker({ pid: process.pid }));
+  before = state(project);
+  const live = assign(['assign', project, file]);
+  assert.deepEqual([live.result.status, live.result.reason], ['busy', 'running']);
+  assert.deepEqual(state(project), before);
+  // 종료를 확인한 뒤 지우기 전에 기록이 바뀌면 기다린다. 바뀐 기록은 그대로 둔다(어느 기록을 먼저 다시 보든 아무것도 지우지 않는다).
+  put(markerFile, marker({}));
+  const replacedMarker = marker({});
+  const replacedLock = JSON.stringify({ ...lock, ownerNonce: id() }, null, 2) + '\n';
+  let checked = false, out;
+  for (let attempt = 0; attempt < 40 && !checked; attempt++) {
+    out = assign(['assign', project, file], { onStep(name) {
+      if (name !== 'init-checked') return;
+      checked = true;
+      fs.writeFileSync(markerFile, replacedMarker);
+      fs.writeFileSync(lockFile, replacedLock);
+    } });
+    if (!checked) sleep(50);
+  }
+  assert.ok(checked);
+  assert.deepEqual([out.result.status, out.result.reason], ['busy', 'running'], JSON.stringify(out.result));
+  assert.deepEqual([fs.readFileSync(markerFile, 'utf8'), fs.readFileSync(lockFile, 'utf8')], [replacedMarker, replacedLock]);
+  // 잠금을 먼저 지운 뒤 멈춰 이양 기록만 남은 폴더도 같은 요청이 지우고 한 번 기록한다.
+  fs.unlinkSync(lockFile);
+  const done = retryAfterCrash(project, file);
+  assert.deepEqual([done.result.status, done.result.generation], ['reserved', 0], JSON.stringify(done.result));
+  assert.deepEqual(leftovers(project), []);
+});
+
+test('a rollback after two interrupted takeovers removes every marker it passed through and its own, leaving nothing behind', () => {
+  const project = newProject();
+  const request = plan(project, ['A', 'B']);
+  const file = requestFile(body(approve(request, ready(project, request))));
+  const taskFile = path.join(taskFolder(project, 'A'), 'task.md');
+  const original = fs.readFileSync(taskFile, 'utf8');
+  const control = path.join(project, '.memory', 'worktrees');
+  const init = path.join(project, '.memory', `.worktrees.${request.operationId}.init`);
+  // 잠금 직후 두 번 강제 종료한다. 두 번째 실행은 첫 잠금을 넘겨받은 이양 기록을 남기고 끝난다.
+  crashAt(project, file, { step: 'locked' });
+  const first = JSON.parse(fs.readFileSync(path.join(control, 'writer.lock'), 'utf8')).ownerNonce;
+  crashAt(project, file, { step: 'locked' });
+  const passed = `takeover-${first}.json`;
+  assert.deepEqual(fs.readdirSync(control).sort(), [passed, 'writer.lock']);
+  const second = JSON.parse(fs.readFileSync(path.join(control, passed), 'utf8')).ownerNonce;
+  // 세 번째 실행은 두 이양 기록을 거쳐 넘겨받고, Task가 바뀌어 되돌린다. 이름 바꾼 임시 폴더에는 거친 기록과 자기 기록이 함께 있다.
+  fs.writeFileSync(taskFile, taskDoc({ ...T.A, revision: 3 }));
+  let out, seen;
+  for (let attempt = 0; attempt < 40; attempt++) {
+    seen = null;
+    out = assign(['assign', project, file], { onStep(name) { if (name === 'control-removed') seen = fs.readdirSync(init).sort(); } });
+    if (out.result.status !== 'busy' || out.result.reason !== 'running') break;
+    sleep(50);
+  }
+  expectBlocked(out, 'proposal-changed');
+  assert.deepEqual(seen, [passed, `takeover-${second}.json`, 'writer.lock'].sort());
+  // 거친 기록과 자기 기록을 모두 지워 임시 폴더도 남지 않는다.
+  assert.equal(fs.existsSync(control), false);
+  assert.equal(modeOf(project).mode, 'single');
+  assert.deepEqual(leftovers(project), []);
+  assert.deepEqual(configValues(project), []);
+  fs.writeFileSync(taskFile, original);
+  const done = retryAfterCrash(project, file);
+  assert.deepEqual([done.result.status, done.result.generation], ['reserved', 0], JSON.stringify(done.result));
+  assert.deepEqual(leftovers(project), []);
+});
+
+test('a leftover temporary folder that changes while it is cleared waits for a vanished or new record and goes on when the folder is already gone', () => {
+  const project = newProject();
+  const request = plan(project, ['A', 'B']);
+  const file = requestFile(body(approve(request, ready(project, request))));
+  crashAt(project, file, { step: 'init-created' });
+  const init = path.join(project, '.memory', `.worktrees.${request.operationId}.init`);
+  const lockFile = path.join(init, 'writer.lock');
+  const lock = JSON.parse(fs.readFileSync(lockFile, 'utf8'));
+  // 같은 요청의 끝난 소유자가 남긴 이양 기록이다(테스트 준비).
+  const marker = () => {
+    const previous = id();
+    return [path.join(init, `takeover-${previous}.json`), JSON.stringify({ version: 1, operationId: request.operationId, ownerNonce: id(),
+      previousNonce: previous, createdAt: lock.createdAt, pid: lock.pid, host: lock.host }, null, 2) + '\n'];
+  };
+  // 단계 훅이 실제로 불릴 때까지 부른다. 강제 종료한 PID를 곧바로 다시 쓰면 소유자 종료를 확인하지 못해 그 전에 기다린다.
+  const runAt = (stepName, action) => {
+    let hit = false, out;
+    for (let attempt = 0; attempt < 40 && !hit; attempt++) {
+      out = assign(['assign', project, file], { onStep(name) { if (name === stepName && !hit) { hit = true; action(); } } });
+      if (!hit) sleep(50);
+    }
+    assert.ok(hit, stepName);
+    return out;
+  };
+  // 목록을 읽은 뒤 기록이 사라지면 같은 요청의 다른 실행이 정리하는 중이므로 기다린다.
+  let out = runAt('init-listed', () => fs.unlinkSync(lockFile));
+  assert.deepEqual([out.result.status, out.result.reason], ['busy', 'running'], JSON.stringify(out.result));
+  assert.deepEqual(fs.readdirSync(init), []);
+  // 확인한 뒤 새 기록이 생기면(폴더를 다시 만든 실행) 확인한 기록만 지우고, 새 기록과 폴더는 남긴 채 기다린다.
+  const [oldFile, oldText] = marker();
+  put(oldFile, oldText);
+  const [newFile, newText] = marker();
+  out = runAt('init-checked', () => put(newFile, newText));
+  assert.deepEqual([out.result.status, out.result.reason], ['busy', 'running'], JSON.stringify(out.result));
+  assert.deepEqual(fs.readdirSync(init), [path.basename(newFile)]);
+  assert.equal(fs.readFileSync(newFile, 'utf8'), newText);
+  // 기록을 지운 뒤 폴더가 이미 없으면(같은 요청의 다른 실행이 지움) 그대로 진행해 한 번 기록한다.
+  out = runAt('init-cleared', () => fs.rmdirSync(init));
+  assert.deepEqual([out.result.status, out.result.generation], ['reserved', 0], JSON.stringify(out.result));
+  assert.equal(registryOf(project).batches.length, 1);
+  assert.deepEqual(leftovers(project), []);
+});
+
+test('the same batch with only the base branch changed, at the same commit, is a conflict rather than the recorded reservation', () => {
+  const project = newProject();
+  const { approved } = reserve(project, plan(project, ['A', 'B']));
+  fx.git(project, 'branch', 'other');
+  const before = state(project);
+  const moved = { ...approved, operationId: id(), proposal: { ...approved.proposal, base: 'other' } };
+  expectBlocked(runAssign(project, moved), 'batch-conflict');
+  assert.deepEqual(state(project), before);
+  // 같은 기준 브랜치면 기록한 예약 그대로다.
+  assert.equal(runAssign(project, { ...approved, operationId: id() }).result.status, 'reserved');
+  assert.deepEqual(state(project), before);
+});
+
+test('a request stopped in its temporary folder clears it after another request created the root, then records once', () => {
+  const project = newProject();
+  const request = plan(project, ['A', 'B']);
+  const file = requestFile(body(approve(request, ready(project, request))));
+  const other = plan(project, ['E', 'F'], { rootId: request.rootId });
+  const otherApproved = approve(other, ready(project, other));
+  crashAt(project, file, { step: 'init-created' });
+  assert.deepEqual(leftovers(project), [`.worktrees.${request.operationId}.init`]);
+  assert.equal(runAssign(project, otherApproved).result.status, 'reserved');
+  assert.equal(modeOf(project).mode, 'root');
+  const out = retryAfterCrash(project, file);
+  assert.deepEqual([out.result.status, out.result.generation], ['reserved', 1], JSON.stringify(out.result));
+  assert.equal(registryOf(project).batches.length, 2);
+  assert.deepEqual(leftovers(project), []);
+});
+
+test('a rollback interrupted after clearing a pending file still has its journal, and the same request records once', () => {
+  const project = newProject();
+  const request = plan(project, ['A', 'B']);
+  const file = requestFile(body(approve(request, ready(project, request))));
+  // registry pending을 쓴 직후 실패해 되돌리다가, 첫 항목을 지운 직후 강제 종료된다.
+  crashAt(project, file, { step: 'cleared' }, null, { step: 'pending', path: 'worktrees/registry.json' });
+  const control = path.join(project, '.memory', 'worktrees');
+  // journal은 마지막에 지우므로 pending보다 먼저 사라지지 않는다.
+  assert.deepEqual(fs.readdirSync(control).sort(), ['journal.json', 'writer.lock']);
+  assert.equal(modeOf(project).reason, 'control-incomplete');
+  const out = retryAfterCrash(project, file);
+  assert.deepEqual([out.result.status, out.result.generation], ['reserved', 0], JSON.stringify(out.result));
+  assert.deepEqual(configValues(project), [registryOf(project).repositoryId]);
+  assert.deepEqual(ledgerOf(project).operations.map(item => item.operationId), [request.operationId]);
+  assert.deepEqual(leftovers(project), []);
+});
+
+test('a rollback or a stopped first registration keeps a lock in the temporary folder that this run did not take', () => {
+  const withNonce = file => JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), ownerNonce: id() }, null, 2) + '\n';
+  // 되돌림: 잠금 안 재확인에서 Task가 바뀌어 되돌리고, 이름을 바꾼 직후 임시 폴더의 잠금이 다른 nonce로 바뀐다.
+  const project = newProject();
+  const request = plan(project, ['A', 'B']);
+  const file = requestFile(body(approve(request, ready(project, request))));
+  const taskFile = path.join(taskFolder(project, 'A'), 'task.md');
+  const init = path.join(project, '.memory', `.worktrees.${request.operationId}.init`);
+  let replaced = null;
+  const out = assign(['assign', project, file], { onStep(name) {
+    if (name === 'locked') fs.writeFileSync(taskFile, taskDoc({ ...T.A, revision: 3 }));
+    if (name === 'control-removed') {
+      replaced = withNonce(path.join(init, 'writer.lock'));
+      fs.writeFileSync(path.join(init, 'writer.lock'), replaced);
+    }
+  } });
+  expectBlocked(out, 'proposal-changed');
+  assert.deepEqual(fs.readdirSync(init), ['writer.lock']);
+  assert.equal(fs.readFileSync(path.join(init, 'writer.lock'), 'utf8'), replaced);
+  // 그 잠금의 소유자(이 프로세스)가 살아 있으므로 같은 요청의 다시 실행은 기다린다.
+  const again = assign(['assign', project, file]);
+  assert.deepEqual([again.result.status, again.result.reason], ['busy', 'running']);
+
+  // 최초 등록: 임시 폴더에 잠금을 넣은 직후 그 잠금이 바뀌고 다른 요청이 제어 폴더를 만든다.
+  const second = newProject();
+  const next = plan(second, ['A', 'B']);
+  const nextFile = requestFile(body(approve(next, ready(second, next))));
+  const nextInit = path.join(second, '.memory', `.worktrees.${next.operationId}.init`);
+  let kept = null;
+  const held = assign(['assign', second, nextFile], { onStep(name) {
+    if (name !== 'init-created') return;
+    kept = withNonce(path.join(nextInit, 'writer.lock'));
+    fs.writeFileSync(path.join(nextInit, 'writer.lock'), kept);
+    fs.mkdirSync(path.join(second, '.memory', 'worktrees'));
+  } });
+  assert.deepEqual([held.exit, held.result.status, held.result.reason], [1, 'busy', 'held'], JSON.stringify(held.result));
+  assert.equal(fs.readFileSync(path.join(nextInit, 'writer.lock'), 'utf8'), kept);
+  assert.deepEqual(configValues(second), []);
 });

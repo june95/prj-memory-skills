@@ -497,7 +497,7 @@ node "<이 문서가 있는 디렉터리>/worktrees.mjs" impact "<프로젝트 �
   1. 잠금 안에서 다시 계산한 제안·공간 충돌·지문이 요청의 표·승인과 모두 같을 때만 묶음 전체를 한 번 기록한다. 아니면 아무것도 쓰지 않고 바뀐 항목을 돌려준다.
   2. 같은 요청을 다시 실행하면 이미 기록한 예약을 돌려주고 아무것도 쓰지 않는다. 중단되면 같은 요청 파일로 다시 실행해 이어 간다.
   3. 기존 예약을 덮거나 바꾸지 않는다. 같은 batchId에 처리 순서 3의 대조 항목이 다른 요청은 보류한다.
-  4. 제어 폴더(registry와 관문의 잠금·journal·적용 원장) 밖은 쓰지 않는다. 예외는 이 요청이 `.memory` 바로 아래에 만드는 임시 항목(최초 등록 임시 폴더 `.worktrees.<operationId>.init`, 잠금·이양 기록을 만들 때의 임시 파일)과, 최초 등록이면 공통 저장소의 로컬 설정 `prjMemory.repositoryId`다. 임시 항목은 중단되면 남을 수 있고 같은 요청의 다시 실행이 자기 것만 지운다. 브랜치·워크트리·작업 폴더·current·Task 기록은 바꾸지 않고, 공간은 `reserved`로만 남긴다. 승인 없는 확인은 아무것도 쓰지 않는다.
+  4. 제어 폴더(registry와 관문의 잠금·journal·적용 원장) 밖은 쓰지 않는다. 예외는 이 요청이 `.memory` 바로 아래에 만드는 임시 항목(최초 등록 임시 폴더 `.worktrees.<operationId>.init`, 잠금·이양 기록을 만들 때의 임시 파일)과, 최초 등록이면 공통 저장소의 로컬 설정 `prjMemory.repositoryId`다. 임시 항목은 중단되면 남을 수 있다. 최초 등록 임시 폴더는 같은 요청의 다시 실행이 그 안 기록의 소유자 종료를 확인하고 지운다. 잠금·이양 기록의 임시 파일(`.<대상 이름>.<16진 값>.tmp`)은 이름에 요청을 담지 않아 자동으로 지우지 않으며, 판별·관문은 이 파일을 읽지 않는다. 브랜치·워크트리·작업 폴더·current·Task 기록은 바꾸지 않고, 공간은 `reserved`로만 남긴다. 승인 없는 확인은 아무것도 쓰지 않는다.
 
 ### 배정 요청
 
@@ -523,13 +523,14 @@ spaces 항목은 `{role,path,branch,tasks,disposable,autoRemove,cleanupApproval}
 | 키 | 값 |
 | :--- | :--- |
 | role | 묶음 공간은 `worker` 또는 `root`(root는 최대 하나). 끝 공간은 `integration` |
-| path | 승인한 절대 경로(OS 구분자, 제어·서식 문자 없음). root는 루트 작업 공간의 경로 그대로다. 기본안은 worker가 제안의 space.path, integration이 루트 폴더 옆 `<루트 폴더 이름>.worktrees/<batchId>/<workspaceId>`다 |
-| branch | 승인한 로컬 브랜치 이름([branch](#제어-경로와-형식) 형식). 기본안은 worker가 제안의 space.branch, root가 `prj/task/<batchId>/<rootId>`, integration이 `prj/integration/<batchId>`다 |
+| path | 승인한 절대 경로(OS 구분자). worker·integration은 아래 숨은 문자가 없어야 한다. root는 루트 작업 공간의 경로와 글자 그대로 같아야 하며 숨은 문자 검사는 하지 않는다. 기본안은 worker가 제안의 space.path, integration이 루트 폴더 옆 `<루트 폴더 이름>.worktrees/<batchId>/<workspaceId>`다 |
+| branch | 승인한 로컬 브랜치 이름([branch](#제어-경로와-형식) 형식, 아래 숨은 문자 없음). 기본안은 worker가 제안의 space.branch, root가 `prj/task/<batchId>/<rootId>`, integration이 `prj/integration/<batchId>`다 |
 | tasks | 묶음 공간은 그 묶음의 Task를 order 순서로 `{key,revision,contractHash}`. 통합 공간은 `[]` |
 | disposable·autoRemove | boolean. root는 둘 다 false다. autoRemove는 disposable이 true이고 cleanupApproval이 있을 때만 true다 |
 | cleanupApproval | autoRemove가 true일 때만 `{evidence,checkedAt}`이고 그 밖에는 null. 그 공간의 자동 정리에 대한 사용자의 별도 사전 동의다. evidence는 approval의 evidence와 달라야 한다 |
 
-- evidence: 사용자 답변에서 옮긴 1~500자 문자열이다. 제어·서식 문자(줄 구분·문단 구분 포함)를 쓰지 않고 비밀·인증 정보를 옮기지 않는다.
+- evidence: 사용자 답변에서 옮긴 1~500자 문자열이다. 아래 숨은 문자를 쓰지 않고 비밀·인증 정보를 옮기지 않는다.
+- 숨은 문자: 화면의 글자를 숨기거나 순서를 뒤집어 표를 다르게 보이게 하는 문자다. 제어 문자(Unicode Cc), 줄·문단 구분(Zl·Zp), 서식 문자(Cf) 중 ZWJ(U+200D)·ZWNJ(U+200C)를 뺀 나머지(방향 제어, 폭 없는 공백, BOM, soft hyphen 등)다. ZWJ·ZWNJ는 일부 문자 체계의 정상 표기와 이모지 결합에 쓰여 받는다. Task 키와 선언 경로는 [제안 요청](#제안-요청)의 검사를 따른다.
 - fingerprint: 확인이 돌려준 지문이다(approval만).
 - checkedAt: 실행 담당이 그 답변을 확인한 시각이다. offset을 포함한 ISO 8601(`YYYY-MM-DDTHH:MM:SS`, 선택적 소수 초, `Z` 또는 `±HH:MM`)이다.
 - workspaceId는 worker가 제안의 space.workspaceId, root가 rootId, integration이 `<batchId>`와 `integration`을 NUL로 이은 글의 SHA-256 앞 32자다.
@@ -561,11 +562,14 @@ registry의 batches 끝에 배정 하나를 덧붙인다. 기존 배정은 바�
    - 경로가 루트 경로·공통 저장소, 요청의 다른 공간, 등록된 모든 공간의 경로와 같거나 한쪽이 다른 쪽 아래에 있으면 안 된다(대소문자 무시). 등록된 공간 경로는 있는 가장 깊은 상위 폴더까지 실제 경로로 풀고 나머지를 이어 붙인 위치로도 비교한다. 그래서 실제 위치가 같은 별칭(junction·짧은 이름 등)도 거부한다.
    - 브랜치가 기준 브랜치, 요청의 다른 공간, 등록된 모든 공간의 브랜치와 같거나(대소문자 무시) 한쪽이 다른 쪽의 `/` 아래 이름이면 안 된다. 지금 있는 로컬 브랜치와도 같은 규칙으로 겹치면 안 된다. 브랜치는 공간을 준비할 때 만든다.
 6. 묶음 Task 폴더에 `work/commit-intent.json`이 있으면 `intent-unresolved`다.
-7. 지문을 계산한다. approval이 null이면 아무것도 쓰지 않고 `ready`와 지문을 돌려준다. approval의 fingerprint가 다르면 `approval-mismatch`다.
+7. 지문을 계산하고 기록할 크기를 확인한다.
+   - 기록할 registry나 적용 원장이 판독 한도(1 MiB)를 넘으면 `record-too-large`다. registry는 루트면 지금 내용에 이 배정을 덧붙인 것, `single`이면 [최초 등록](#최초-등록) 5의 내용(저장소 ID는 32자리 값)이다. 적용 원장은 지금 원장에 이 요청을 더한 것이다.
+   - registry 크기는 generation을 가장 큰 안전 정수(16자리)로, 승인을 가장 긴 형태(근거 500자가 모두 JSON에서 가장 길게 적히는 문자, 시각은 가장 긴 형식)로 잡아 잰다. 그래서 확인과 기록이 같은 크기 결과를 내고, 예약 뒤 관문이 generation을 올려 다시 써도 한도를 넘지 않는다.
+   - approval이 null이면 아무것도 쓰지 않고 `ready`와 지문을 돌려준다. approval의 fingerprint가 다르면 `approval-mismatch`다.
 8. 기록한다. `single`이면 [최초 등록](#최초-등록)으로 쓴다. 루트는 아래 순서다.
    - [쓰기 관문](#처리-순서)의 잠금을 잡는다. 같은 operationId의 복구와 `busy` 규칙도 관문과 같다.
    - 잠금 뒤 판별을 다시 하고 [적용 원장](#처리-순서)을 대조한다. 원장에 있으면 요청 지문이 같을 때 `reserved`, 다를 때 `request-mismatch`다. 원장에 없으면 3~7을 다시 한다.
-   - 모두 같으면 registry의 generation을 1 올리고 이 배정을 덧붙인 내용과 적용 원장을 journal로 쓴다(관문의 처리 순서 5~7). 새 registry나 적용 원장이 판독 한도(1 MiB)를 넘으면 쓰지 않고 `record-too-large`다.
+   - 모두 같으면 registry의 generation을 1 올리고 이 배정을 덧붙인 내용과 적용 원장을 journal로 쓴다(관문의 처리 순서 5~7). 크기는 잠금 안에서 다시 한 7이 확인한다.
 9. 적용 뒤 registry를 다시 읽어 이 배정이 기록과 같은지 확인하고 `reserved`를 돌려준다. 다르면 `external-change`다.
 
 ### 최초 등록
@@ -577,14 +581,14 @@ registry의 batches 끝에 배정 하나를 덧붙인다. 기존 배정은 바�
    - `.memory/project.md`에 공유 예외가 있으면 `share-exception`이다.
    - `.memory/worktrees/registry.json` 경로가 Git ignore 대상이 아니면 `control-not-ignored`다.
 2. `.memory` 바로 아래에 `.worktrees.<operationId>.init` 폴더를 배타 생성하고 그 안에 [쓰기 잠금](#처리-순서)을 만든다. workspaceId는 요청의 rootId, expectedGeneration은 null이다. 그 폴더 이름을 `.memory/worktrees`로 바꾼다.
-   - `.memory/worktrees`가 이미 있으면 바꾸지 않고, 자기 임시 폴더를 지운 뒤 `busy`(`held`)다. 다시 실행하면 그때의 판별로 진행한다.
-3. 잠금 안에서 제어 폴더에 이 요청의 항목만 있는지 확인하고 배정 처리 순서 4~7을 다시 한다.
+   - `.memory/worktrees`가 이미 있으면 바꾸지 않고, 자기 임시 폴더를 지운 뒤 `busy`(`held`)다. 임시 폴더의 잠금이 이 실행의 nonce가 아니면 지우지 않고 남긴다. 다시 실행하면 그때의 판별로 진행한다.
+3. 잠금 안에서 제어 폴더에 이 요청의 항목만 있는지 확인하고 배정 처리 순서 4~7을 다시 한다. 크기 초과(`record-too-large`)도 여기서 멈추므로 저장소 ID를 쓰기 전이다.
 4. 공통 저장소의 로컬 설정 `prjMemory.repositoryId`를 읽는다. 형식이 맞는 값이 하나면 그 값을 쓴다. 없으면 새 값을 쓰고 다시 읽어 그 값 하나인지 확인한다. 값이 여럿이거나 형식이 틀리면 `repository-id`다.
-5. registry `{version:1, rootId, rootPath, commonDir, repositoryId, generation:0, batches:[이 배정]}`와 적용 원장을 journal로 쓰고 잠금을 푼다(관문의 처리 순서 5~7). rootPath는 프로젝트, commonDir은 확인한 공통 저장소의 실제 절대 경로다. 판독 한도를 넘으면 쓰지 않고 `record-too-large`다.
+5. registry `{version:1, rootId, rootPath, commonDir, repositoryId, generation:0, batches:[이 배정]}`와 적용 원장을 journal로 쓰고 잠금을 푼다(관문의 처리 순서 5~7). rootPath는 프로젝트, commonDir은 확인한 공통 저장소의 실제 절대 경로다.
 
-- registry를 교체하기 전에 보류·실패하면, 이 요청의 항목만 든 제어 폴더를 원래 상태로 돌린다. pending·임시 파일·이양 기록을 지우고 journal을 마지막에 지운 뒤, 잠금만 남은 제어 폴더를 2의 임시 폴더 이름으로 바꿔 한 번에 없애고 그 안의 자기 잠금과 폴더를 지운다. 그래서 어느 지점에서 멈춰도 내용 없는 제어 폴더는 남지 않는다. 다른 항목이 있으면 지우지 않고 잠금을 남긴다.
+- registry를 교체하기 전에 보류·실패하면, 이 요청의 항목만 든 제어 폴더를 원래 상태로 돌린다. pending·임시 파일을 지우고 journal을 지운 뒤, 잠금과 이양 기록만 남은 제어 폴더를 2의 임시 폴더 이름으로 바꿔 한 번에 없앤다. 그다음 그 안의 자기 잠금(얻거나 넘겨받은 nonce 그대로인 것), 이 실행이 거치거나 만든 이양 기록(자기 것을 마지막에), 폴더를 지운다. 거친 이양 기록은 넘겨받을 때 같은 요청이고 소유자가 끝났음을 확인했고, 이름 바꾼 임시 폴더에는 새로 쓰는 실행이 없으므로 다시 확인하지 않는다. 이양 기록을 이름 바꾸기 뒤에 지우므로, 그동안 같은 요청의 다른 실행은 살아 있는 이양 기록을 보고 `busy`(`running`)로 기다린다. 그래서 어느 지점에서 멈춰도 내용 없는 제어 폴더는 남지 않는다. 다른 항목이 있으면 지우지 않고 잠금을 남긴다.
 - 2의 이름 바꾸기 뒤에 멈추면 판별은 `control-incomplete`로 보류하며 단일 흐름으로 돌아가지 않는다. 같은 요청 파일로 다시 실행하면 [중단과 복구](#중단과-복구)와 같은 규칙(같은 operationId, 소유자 종료 확인, 이양 기록)으로 이어 간다. 다른 요청이거나 소유를 알 수 없으면 `busy`나 보류이며, 사용자가 원인을 확인한다.
-- 2의 이름 바꾸기 전이나 되돌림의 이름 바꾸기 뒤에 멈추면 제어 폴더는 없고 임시 폴더만 남을 수 있다. 승인한 같은 요청을 다시 실행하면(그사이 다른 요청이 루트를 만들었어도) 이름의 operationId가 같고 자기 잠금만 든 임시 폴더를 소유자 종료를 확인한 뒤 지우고 진행한다. 다른 요청의 임시 폴더나 다른 실행의 잠금은 건드리지 않는다.
+- 2의 이름 바꾸기 전이나 되돌림의 이름 바꾸기 뒤에 멈추면 제어 폴더는 없고 임시 폴더만 남을 수 있다. 승인한 같은 요청을 다시 실행하면(그사이 다른 요청이 루트를 만들었어도) 이름의 operationId가 같고 이 요청의 잠금·이양 기록만 든 임시 폴더를, 그 기록의 소유자가 모두 끝났음을 확인한 뒤 지우고 진행한다. 지우기 직전에 각 기록의 nonce가 확인한 값 그대로인지 다시 본다. 살아 있는 소유자가 있거나 그사이 기록이 바뀌거나 사라지거나 새로 생겼으면 `busy`(`running`)다. 그사이 같은 요청의 다른 실행이 폴더까지 지웠으면 그대로 진행한다. 다른 요청의 기록이나 읽을 수 없는 항목이 있으면 `owner-unknown`이다. 다른 요청의 임시 폴더나 다른 실행의 기록은 건드리지 않는다.
 - 4에서 쓴 저장소 ID는 그 뒤에 멈춰도 남는다. 다시 실행하면 그 값을 그대로 쓴다.
 
 ### 배정 결과
@@ -641,7 +645,7 @@ changes의 근거는 제안 결과의 근거와 같은 형식이다(키·경로�
 | `space-conflict` | 공간의 경로·브랜치가 겹치거나 이미 있음 |
 | `intent-unresolved` | 묶음 Task에 커밋 의도가 남음 |
 | `approval-mismatch` | 승인한 지문이 다시 계산한 지문과 다름 |
-| `record-too-large` | 기록할 registry나 적용 원장이 판독 한도(1 MiB)를 넘음. 아무것도 쓰지 않았다 |
+| `record-too-large` | 기록할 registry나 적용 원장이 판독 한도(1 MiB)를 넘음(처리 순서 7의 기준). 승인 없는 확인에서도 같다. 아무것도 쓰지 않았다(최초 등록의 저장소 ID 설정 포함) |
 | 쓰기 관문 사유 | `owner-unknown`·`request-mismatch`·`external-change`·`recovery-data-missing`·`journal-conflict`([쓰기 관문 결과](#결과)와 같음) |
 
 - `proposal-changed`·`space-conflict`·`approval-mismatch`·`root-changed`이면 제안부터 다시 만들고(필요하면 경로·브랜치를 고쳐), 확인이 돌려준 새 표와 지문으로 다시 승인받는다. 이전 승인을 새 표에 옮기지 않는다.
