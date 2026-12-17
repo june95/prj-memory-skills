@@ -61,7 +61,7 @@ Implementation에는 적용 작업을 적는다. 분석 전용이면 조사 절�
 
 ## Dependencies
 
-- [] 또는 {선행 Task ID와 실제 링크}
+- [] 또는 [{선행 Task ID}]({선행 task.md 상대 링크}) — {필요한 결과}
 
 ## Constraints
 
@@ -304,6 +304,34 @@ AC가 `fail`로 남은 Task를 [Failed Criteria Closure](conventions.md#failed-c
 - 발견, 출처 Task 링크, 영향, 권고, 상태를 적는다. 상태는 `open`, `registered <Task 링크>`, `dropped <사용자 출처>` 중 하나다. 사용자 요청으로 등록을 마치면 실제 Task 링크를 상태에 남긴다.
 
 Plan `Next Step`, Phase `Progress`, Task `Progress`와 current의 진행 필드는 현재 상태·차단 사항·다음 행동만 담는다. Task 사건 이력은 [History](conventions.md#history)에, 단계별 실제 결과는 해당 단계 보고에 둔다. 승인된 계약 변경의 근거는 Task `Change Log`에 남긴다.
+
+### Parallel Proposal
+
+계획 때 [병렬 배정 제안](worktrees.md#proposal)을 분석했으면 Plan의 `## Dependencies and Sequencing` 끝에 `### Parallel Proposal` 절을 둔다. 다시 분석하면 이 절을 새 결과로 바꾼다. 승인과 배정 결과는 이 절에 적지 않는다.
+
+```text
+### Parallel Proposal
+
+- 상태: 승인 전 제안(배정 아님) · {proposed / none(이유)} · 분석 YYYY-MM-DDTHH:MM:SS±HH:MM
+- 기준: `{base}` `{oid 전체}` · batchId `{batchId}` · 제안 지문 `{proposalHash 전체 또는 없음}`
+- 생성 규칙: {`inputs` → `outputs` 목록 또는 없음}
+- 요청 순서: {요청에 넣은 Task ID 순서}
+- 일회용·자동 정리: 없음(승인 때 따로 정함)
+
+| 묶음 | Task(순서) | 판정 | 역할 | 실효 쓰기 | 읽기 | 공유 계약 | 통합 | 근거 | 예정 경로·브랜치 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| S1 | 1 [P01-T01](../phases/YYYY-MM-DD-feature/P01-phase/T01-slug/task.md) | 병렬 후보 | worker | `src/a/`, `skills/`(생성) | 없음 | 없음 | true | {선행 없음, 다른 묶음과 겹침 없음} | `{path}` · `{branch}` |
+| S1 | 2 [P01-T02](../phases/YYYY-MM-DD-feature/P01-phase/T02-slug/task.md) | 병렬 후보 | worker | `src/b.js` | `docs/api.md` | `api:POST /orders` | true | {P01-T01 다음} | S1과 같음 |
+| S2 | 1 [P01-T03](../phases/YYYY-MM-DD-feature/P01-phase/T03-slug/task.md) | 대기 | 없음 | `src/a/x.js` | 없음 | 없음 | true | {S1과 겹친 경로·계약과 code} | 없음 |
+| — | [P01-T04](../phases/YYYY-MM-DD-feature/P01-phase/T04-slug/task.md) | 보류 | 없음 | 미확인 | 없음 | 없음 | 미확인 | {보류 사유 code와 근거} | 없음 |
+```
+
+- 묶음은 결과의 streams 순서로 S1, S2…라 부른다. Task는 묶음 안의 순서대로 한 행씩 적는다.
+- 실효 쓰기·읽기·공유 계약·통합은 제안 결과의 Task 항목 값이다. 생성 규칙으로 더해진 경로(결과의 generated)에는 `(생성)`을 붙인다. Task 계약을 옮긴 것이 아니라 이 제안이 판정에 쓴 범위다. 보류 행에는 요청에 적은 값을 그대로 적고, null은 `미확인`으로 적는다.
+- 같은 제안을 다시 계산할 때는 이 절의 batchId·기준·생성 규칙과, 요청 순서대로 각 행의 값(실효 쓰기에서 `(생성)` 경로를 뺀 것이 요청의 writes)을 옮겨 요청을 다시 만든다. 그 결과의 제안 지문이 이 절과 같은지 확인한다.
+- 후보 묶음이 하나 이하(`none`)이면 그 이유를 상태 줄에 적는다. 표에는 묶음·대기·보류를 그대로 적고, 경로·브랜치는 모두 `없음`이다.
+- `pending` Task가 하나뿐이라 분석하지 않았으면 `- 상태: 분석 없음(pending Task 하나)` 한 줄만 둔다.
+- 결과 JSON이나 요청 파일을 붙이지 않는다. 요청 파일은 [작업 파일](conventions.md#working-files)이다.
 
 ## Phase
 

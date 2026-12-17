@@ -1,6 +1,6 @@
 # Parallel Worktrees
 
-사용자가 승인한 병렬 작업에서만 쓰는 공통 계약이다. [State Ownership](conventions.md#state-ownership)의 예외는 이 문서에 정의된 범위뿐이다. `.memory/worktrees/`가 없는 프로젝트에는 적용하지 않으며 기존 단일 흐름이 그대로 동작한다.
+사용자가 승인한 병렬 작업에서만 쓰는 공통 계약이다. [State Ownership](conventions.md#state-ownership)의 예외는 이 문서에 정의된 범위뿐이다. `.memory/worktrees/`가 없는 프로젝트에는 적용하지 않으며 기존 단일 흐름이 그대로 동작한다. 예외는 계획 때의 읽기 전용 [제안](#proposal)뿐이다. 병렬 작업을 시작하기 전에 후보를 보여 주는 분석이라 제어 폴더가 없어도 쓴다.
 
 - 이 문서에 정의된 절차만 루트와 참여 작업 공간 사이의 기록 작업에 쓴다. 아직 절이 없는 배정·동기화·병합·정리·이관은 해당 절이 생기기 전까지 수행하지 않는다.
 - 각 작업 공간의 `.memory`는 자기 current 하나를 유지한다. 제어 폴더가 있는 공간의 `.memory`는 [쓰기 관문](#writes)으로 한 번에 하나씩 쓰고, Task 실행은 그 공간의 [실행 세션](#실행-세션) 하나가 한다.
@@ -34,7 +34,7 @@
 | rootId·batchId·workspaceId·repositoryId | 임의 생성한 소문자 32자리 16진 문자열 |
 | OID | 해당 저장소의 전체 커밋 ID |
 | 지문 | 소문자 64자리 SHA-256 |
-| Task 키 | `{planId,phaseId,taskId}`. 비어 있지 않은 문자열 세 값이며 실제 Task 폴더와 metadata가 일치해야 한다. 경로를 만들 때 키 원문을 결합하지 않는다 |
+| Task 키 | `{planId,phaseId,taskId}`. 비어 있지 않은 문자열 세 값이며 실제 Task 폴더와 metadata가 일치해야 한다. 경로를 만들 때 키 원문을 결합하지 않는다. 예외는 [제안](#proposal)뿐이다. Plan ID·Phase ID가 각각 한 구성 요소의 안전한 이름일 때만 `.memory/phases/<Plan ID>/<Phase ID>`를 만들어 찾고, 찾은 task.md의 Metadata로 다시 확인한다 |
 | branch | `refs/heads/`를 뺀 로컬 브랜치 이름. `git check-ref-format --branch`의 규칙을 따르며 `refs/`·`-`로 시작하지 않는다 |
 
 `registry.json`은 `{version,rootId,rootPath,commonDir,repositoryId,generation,batches}`다.
@@ -281,3 +281,191 @@ files 항목의 규칙은 다음과 같다.
 - 설명·검토·사전 점검처럼 읽기만 하는 요청은 판별이나 `status`만 쓴다.
 - 관리 공간에서 history 도우미를 직접 실행하면 아무것도 쓰지 않고 `managed-workspace`로 멈춘다.
 - 쓰기 중인 공간을 판별하면 제어 폴더가 바뀌어 `unreadable-control`이 될 수 있다(같은 요청을 복구하려는 실행이 이양 기록을 만들고 지우는 경우 포함). 쓰기가 끝난 뒤 다시 판별한다.
+
+## Proposal
+
+계획을 세울 때 병렬로 시작할 수 있는 Task 묶음과, 기다리거나 보류할 이유를 제안한다. 새 요청을 등록할 때는 이미 배정된 Task 가운데 다시 확인할 대상만 찾는다. 둘 다 읽기만 하는 분석이다. 제안은 배정이나 승인이 아니며, 실제 배정은 사용자가 제안 전체를 승인한 뒤 배정을 기록하는 절차가 한다.
+
+- 제안(`propose`)은 제어 폴더가 없는 프로젝트(`single`)와 루트(`root`)에서 쓴다. 작업·통합 공간에서는 쓰지 않는다. 계획과 공통 설계 변경은 루트에서 확정하기 때문이다.
+- 영향 확인(`impact`)은 루트에서만 배정과 대조한다. 제어 폴더가 없는 프로젝트에는 배정이 없으므로 대조할 대상이 없다.
+- 실행·설명·검토·사전 점검에는 제안이나 영향 확인을 더하지 않는다.
+
+### 판정 근거와 보장
+
+- 판정 근거는 Task 계약이 선언한 사실이다.
+  - 도우미가 task.md에서 직접 읽는 값: Task 키, Blueprint Revision, 상태, 선행 Task(아래 [분석 순서](#분석-순서) 3), 아래 계약 지문의 대상.
+  - 계획 담당이 요청에 옮기는 값: 쓰기 파일, 읽기 전용 참조, 공유 계약, 통합 필요 여부. Task의 Implementation·Constraints·Validation에 적힌 내용에서 [제안 요청](#제안-요청)의 규칙대로 옮긴다. 계약에 없는 값을 추측해 채우지 않는다. null(미확인)은 writes·contracts·integrationRequired에만 쓴다.
+- 막는 대상은 실수와 낡거나 불완전한 입력이다.
+  - 선행 Task의 누락·중복·순환.
+  - 같은 파일·폴더 범위와 대소문자만 다른 경로.
+  - 생성물과 그 입력의 겹침.
+  - 같은 공유 계약·배타 자원.
+  - 쓰기 경로·공유 계약·통합 필요 여부의 미확인.
+  - 다른 Plan의 같은 Task 번호. 키는 Plan ID·Phase ID·Task ID 세 값을 모두 비교한다.
+- 막지 않는 대상(보장 밖):
+  - 계약에 선언되지 않은 실제 쓰기와 숨은 공유. 코드 참조로만 드러나는 의존도 해당한다.
+  - 계약이나 요청을 일부러 조작하는 행위자.
+  - 제안 뒤의 계약·코드 변경.
+  - 이 셋은 실제 배정 직전과, 각 단계·결과 수집·통합 전에 계약 지문과 실제 변경을 다시 대조하는 절차가 다룬다.
+- 보장:
+  1. 선행 관계가 있거나, 선언된 쓰기 범위·생성물·공유 계약이 겹치는 두 Task를 서로 다른 병렬 후보로 내지 않는다. 한쪽의 쓰기가 다른 쪽의 읽기 전용 참조와 겹쳐도 같다.
+  2. 판단에 필요한 선언이 없거나, 형식이 틀리거나, 의존 그래프에 누락·중복·순환이 있으면 그 Task를 보류하고 이유와 근거를 돌려준다.
+  3. 같은 요청과 같은 기록·Git 상태이면 같은 결과(순서·지문 포함)를 돌려준다.
+  4. 아무것도 쓰지 않는다. 배정·current·registry·Git 브랜치·워크트리를 바꾸지 않는다. Plan에 남기는 후보표는 계획 기록이며 승인이 아니다.
+- 선언 밖의 쓰기를 찾아내는 확인을 더하더라도 보장으로 적지 않는다.
+
+### 제안 요청
+
+```text
+node "<이 문서가 있는 디렉터리>/worktrees.mjs" propose "<프로젝트 절대 경로>" "<요청 파일 절대 경로>"
+```
+
+요청 파일은 BOM 없는 UTF-8 JSON 객체이고 1 MiB 이하다. 형식 규칙은 [쓰기 요청](#요청)과 같다. 정의된 키만 두고, 중복 키와 정수가 아닌 숫자 표기는 허용하지 않는다. 요청 파일은 [작업 파일](conventions.md#working-files)이다.
+
+| 키 | 값 |
+| :--- | :--- |
+| version | 정수 `1` |
+| batchId | 요청마다 새로 만든 소문자 32자리 16진 값. 같은 제안을 다시 계산할 때는 Plan의 [Parallel Proposal](templates.md#parallel-proposal)에 남긴 값으로 요청을 다시 만들고 proposalHash가 같은지 확인한다 |
+| base | 기준 브랜치 이름([branch](#제어-경로와-형식) 형식) |
+| generated | `{inputs,outputs}` 배열(64개 이하). 입력 경로를 바꾸면 다시 만들어지는 생성물 경로다. 두 배열은 비어 있지 않다. 프로젝트 지침이나 생성기에서 확인한 것만 적고, 없으면 `[]` |
+| tasks | 후보 배열(1~256개). 아래 항목 |
+
+tasks 항목은 `{key,writes,reads,contracts,integrationRequired}`이다.
+
+| 키 | 값 |
+| :--- | :--- |
+| key | [Task 키](#제어-경로와-형식) |
+| writes | 바꿀 파일·폴더의 경로 배열. Implementation의 Related Files 가운데 새로 만들거나(new) 바꾸는(modify) 것이다. 쓰기가 없다고 확인되면 `[]`, 범위를 정할 수 없으면 null |
+| reads | 읽기만 하는 계약 파일·폴더의 경로 배열. Related Files의 읽기 전용(read-only) 항목과 Constraints가 기대는 공유 정본이다. 없으면 `[]`. null은 쓰지 않는다 |
+| contracts | 이 Task가 정하거나 바꾸는 공유 계약 가운데 쓰기 파일만으로 드러나지 않는 것(다른 파일이 기대는 API·명령 출력·데이터 형식·스키마·설정 키)과 배타 자원(같은 테스트 DB·포트 등)의 이름 배열. 종류를 앞에 붙인다(예: `api:POST /orders`, `format:history-record`, `resource:test-db`). Implementation·Constraints·Validation에 그런 것이 없으면 `[]`, 있는지 판단할 수 없으면 null. 공통 검증을 실행만 하는 것은 넣지 않는다 |
+| integrationRequired | writes가 비어 있지 않으면 true(바꾼 파일을 기준 브랜치로 통합해야 한다), writes가 `[]`이면 false. writes가 null이면 null |
+
+- 경로는 저장소 루트 기준의 `/` 구분 상대 경로다. 폴더는 `/`로 끝낸다.
+  - 구성 요소는 비어 있지 않고 `.`·`..`가 아니며 점이나 공백으로 끝나지 않는다. `\`·`:`·`*`·`?`·`[`·`]`·`{`·`}`와 제어 문자를 쓰지 않는다. 앞에 `/`를 두지 않는다. 1024자 이하다.
+  - `.memory` 아래는 적지 않는다. 기록은 [쓰기 관문](#writes)과 결과 수집이 다룬다.
+- 경로 비교는 대소문자를 무시한다(소문자·대문자 변환 중 하나라도 같으면 같다). 같은 경로이거나, 한쪽이 폴더이고 다른 쪽이 그 아래에 있으면 겹친다.
+- 공유 계약 이름은 1~200자의 문자열이다. 비교는 대소문자를 무시한다.
+- 배열 하나에는 경로·이름을 256개까지 둔다. 요청 전체로는 tasks의 경로·이름을 4096개, generated의 경로를 1024개까지 둔다. 생성 규칙을 더한 실효 쓰기(분석 순서 7)는 형식이 맞는 Task 전체로 8192개까지다. 넘으면 요청 전체가 `invalid`다.
+- 루트 배정 쪽(분석 순서 8)은 registry 크기 상한(1 MiB)이 Task 수와 경로 수를 묶고, 더해지는 생성 출력은 generated 상한 안이다. 겹침 비교량은 요청 쪽 실효 범위 × (배정 쪽 실효 범위 + 다른 후보 묶음 범위)로 묶인다.
+- 구조가 틀리면(키·형식·배열 길이·상한, generated의 경로 형식) 요청 전체가 `invalid`다. 구조는 맞고 후보 Task의 경로·이름 형식만 틀리면 그 Task를 `invalid-path`로 보류한다.
+
+### 분석 순서
+
+1. 요청 형식을 확인한 뒤 [판별](#identity)을 한다. `single`·`root`만 분석한다. `worker`·`integration`은 `not-root`로 멈추고, 판별 보류는 그 사유로 멈춘다. 프로젝트가 Git 작업 루트가 아니면 `not-git-worktree`다. 기준 브랜치의 커밋 ID를 읽기 명령으로 확인하고, 없으면 `base-unavailable`이다.
+2. 후보마다 task.md를 찾는다. `.memory/phases/<Plan ID>/<Phase ID>/` 바로 아래 폴더 가운데 task.md의 Metadata(Plan ID·Phase ID·Task ID)가 키와 같은 폴더 하나다. 링크·junction을 거치지 않는 일반 파일만 읽는다. 같은 Phase 폴더에 키를 읽을 수 없는 task.md가 있으면 키가 하나뿐인지 확인할 수 없으므로 보류한다. 상태(`## Status:` 줄)가 `pending`이 아니면 보류한다.
+3. 선행 Task는 `## Dependencies` 절의 task.md 링크(인라인 링크, 참조 정의, 문서의 정의를 쓰는 참조식 링크)마다 그 파일의 Metadata 키다. 선행은 링크로만 정해진다.
+   - 링크는 Task 폴더 기준 상대 경로로 푼다. 링크한 task.md는 그 키로 찾은 Task 폴더 하나와 같아야 한다(키가 겹치거나 다른 폴더면 풀지 못한 것이다).
+   - 절은 코드 펜스 밖의 줄만 읽는다. 줄 맨 앞에서 시작해 같은 줄에서 닫힌 HTML 주석 뒤의 글은 읽는다.
+   - Task ID 표기는 `P01-T02`·`T02` 꼴이다. 대소문자를 가리지 않고, 한국어 조사가 바로 붙어도(`T02와`) 읽는다.
+   - 링크 글의 Task ID는 그 링크로 풀린 Task와 같아야 한다(`P01-T02`는 Task ID 전체, `T02`는 끝 번호).
+   - 링크 밖의 Task ID는 어느 Plan·Phase의 Task인지 정할 수 없으므로 모두 풀지 못한 선언이다. 풀린 선행과 번호가 같아도, 자기 자신 언급이어도 같다.
+   - 아래는 풀지 못한 선언이라 `after-missing`으로 보류한다.
+     - 절이 없거나 둘 이상임.
+     - `.memory/phases/` 안을 가리키지만 task.md가 아닌 링크(폴더·phase.md 등)나 `.memory/phases/` 밖의 task.md 링크. 풀 수 없는 링크 표기.
+     - 링크한 Task와 다른 링크 글의 Task ID. 링크 밖의 Task ID.
+     - Metadata의 옛 `Depends On`에 `[]`·`없음`·`none`이 아닌 값이 있는데, 그 값에 링크 밖의 Task ID가 있거나 Dependencies로 풀린 선행이 아닌 링크가 있음.
+     - 풀린 선행도, 위의 풀지 못한 선언도, `[]`·`없음`·`none`으로 시작하는 줄도 없는 절. 체크박스(`- [ ]`)는 없음 표시가 아니다.
+   - Plan·결정 문서처럼 `.memory/phases/` 밖을 가리키는 다른 링크와 Task ID가 없는 설명 줄은 선행으로 보지 않는다.
+   - 선행이 후보 안에 있으면 순서 관계가 된다. 후보 밖이면 상태가 `done`일 때만 충족이다.
+4. 후보마다 아래 [계약 지문](#계약-지문)을 계산한다.
+5. 선행이 순환하면 순환에 든 후보를 모두 보류한다. 보류된 후보를 선행으로 둔 후보도 보류한다.
+6. 남은 후보를 선행 관계로 이어진 것끼리 한 묶음으로 둔다. 한 묶음은 한 작업 공간에서 차례로 진행한다. 묶음 안의 순서는 선행이 먼저이고, 그 밖에는 요청 순서다.
+7. 후보의 실효 쓰기는 writes에 generated 규칙을 더한 것이다. writes가 규칙의 inputs와 겹치면 그 규칙의 outputs를 더하고, 더할 것이 없을 때까지 되풀이한다.
+8. 루트이면 registry의 배정과 대조한다. 공간마다 `tasks` 배열이 있으면 각 원소의 `key`·`writes`·`reads`·`contracts`만 읽는다. 이름과 형식은 아래 결과의 Task 항목과 같고, 배정을 기록하는 절차가 제안의 값을 그대로 옮긴다. 배정된 Task의 writes에도 이번 요청의 generated 규칙을 7과 같이 적용한다(배정 때와 규칙이 달라도 지금 규칙으로 겹침을 본다). `tasks`가 없는 공간은 배정된 Task가 없다. 형식이 다르면 `assignment-unreadable`로 멈춘다. 이미 배정된 키의 후보는 보류한다. 배정된 Task와 겹치는 묶음은 대기한다.
+9. 묶음을 차례로 본다. 묶음의 차례는 첫 Task의 요청 순서다. 앞서 후보로 고른 묶음과 실효 쓰기·공유 계약이 겹치거나, 한쪽의 실효 쓰기가 다른 쪽의 reads와 겹치면 대기한다. 아니면 후보로 고른다.
+10. 후보 묶음이 둘 이상일 때만 제안한다(`proposed`). 하나 이하면 `none`이다. 이때는 작업 공간·경로·브랜치·제안 지문을 만들지 않는다.
+
+### 계약 지문
+
+contractHash는 아래 값을 정해진 순서의 JSON(공백 없음, UTF-8)으로 만든 SHA-256이다. 배정 직전과 각 단계·결과 수집·통합 전에 같은 규칙으로 다시 계산해, 제안 뒤의 계약 변경을 찾는 데 쓴다. 다시 계산할 수 없으면 보류한다.
+
+`{version:1, key, revision, contract, after, decisions, validation}`
+
+| 키 | 값 |
+| :--- | :--- |
+| key·revision | Task 키와 Blueprint Revision(양의 정수) |
+| contract | task.md에서 실행 계약 절만 문서 순서대로 줄바꿈 하나로 이어 붙인 글. 줄 끝은 LF로 통일하고 BOM은 뺀다 |
+| after | 선행 Task 키 배열. Plan ID·Phase ID·Task ID 순으로 정렬한다 |
+| decisions | `{ref,text}` 배열. ref 순으로 정렬한다 |
+| validation | `{id,row}` 배열. id 순으로 정렬한다 |
+
+- contract에 넣는 것:
+  - `# Task:` 제목 줄.
+  - `## Metadata`, `## Goal`, `## Decision Summary`, `## Bug Investigation`, `## Scope`, `## Dependencies`, `## Constraints`, `## Guide Alignment`, `## Implementation`, `## Acceptance Criteria`, `## Validation`, `## Commit Message` 절. 각 절은 제목 줄부터 다음 `## ` 제목 전까지이며, 끝의 빈 줄은 뺀다.
+  - `## Workflow` 제목 줄과, 표의 머리글·각 행을 Stage·Applicability 두 칸만 남긴 `| <Stage> | <Applicability> |` 줄. 구분 행과 표 밖의 줄은 넣지 않는다.
+  - Acceptance Criteria의 체크 표시(`- [x]`)는 `- [ ]`로 바꿔 넣는다.
+- contract에 넣지 않는 것: `## Status:` 줄, Workflow의 Reason / Trigger·Status·Evidence 열, `## Completion Check`, `## Progress`, `## Change Log`, 그 밖의 절. 실행 상태·보고·진행률은 계약이 아니다.
+- decisions: Metadata의 Source와 Decision Summary에 있는 결정 문서 링크 가운데 앵커가 있는 것. ref는 `.memory/decisions/` 기준 `<파일>#<앵커>`다. text는 그 제목 줄부터 같거나 높은 단계의 다음 제목 전까지다. 앵커는 [Task 기록 검사](commit-check.md#task-기록-검사)와 같은 GitHub 방식이다. 앵커 없는 결정 문서 링크는 문서 전체를 가리키므로 넣지 않는다.
+- validation: Validation 표에서 `CV<번호>` 이름으로 Phase의 [Common Validation](templates.md#common-validation)을 링크한 칸. row는 phase.md의 Common Validation 표에서 ID 칸이 같은 행의 앞뒤 공백을 뗀 줄이다. 같은 ID의 행이 하나가 아니면 찾지 못한 것으로 본다.
+- 제목은 코드 펜스와 줄 맨 앞의 HTML 주석 밖의 `#` 줄만 본다. 펜스·주석이 닫히지 않은 채 문서가 끝나면 그 문서를 읽을 수 없는 것으로 본다(task.md면 `task-unreadable`, 결정 문서·phase.md면 `contract-unreadable`).
+- `# Task:` 제목 줄이나 `## Workflow` 절·표가 없거나, 링크한 결정 절이나 공통 검증 행을 찾지 못하면 그 Task를 보류한다(`contract-unreadable`).
+
+### 결과
+
+출력은 JSON 하나 `{"status","reason","base","batchId","proposalHash","streams","held"}`다. 기록 원문은 옮기지 않는다.
+
+| 키 | 값 |
+| :--- | :--- |
+| status | `proposed`(후보 묶음이 둘 이상), `none`, 또는 아래 멈춤 결과 |
+| reason | `none`이면 `single-stream`(후보 묶음이 하나) 또는 `no-candidates`(없음). 멈춤이면 그 사유. 그 밖에는 null |
+| base | `{ref,oid}`. ref는 `refs/heads/<base>`, oid는 확인한 전체 커밋 ID |
+| batchId | 요청의 값 |
+| proposalHash | `proposed`일 때 후보 묶음의 공간(아래 space와 tasks)을 정해진 순서의 JSON으로 만든 SHA-256. `{version:1, base, batchId, spaces}`가 대상이다. 그 밖에는 null |
+| streams | 묶음 배열. 아래 항목 |
+| held | `{key,reasons,evidence}` 배열(요청 순서). reasons는 아래 보류 사유 배열이고, evidence는 사유마다 `{code,keys,paths,values}` 근거다(reasons와 같은 순서) |
+
+streams 항목은 `{state,tasks,conflicts,space}`이다.
+
+- state: `candidate` 또는 `waiting`.
+- tasks: `{key,revision,contractHash,order,after,writes,generated,reads,contracts,integrationRequired}` 배열. order는 묶음 안의 1부터 센 순서다. writes는 실효 쓰기이고, generated는 그 가운데 생성 규칙으로 더해진 경로다(요청의 writes = writes − generated). 경로 배열은 대소문자를 무시한 순서로 정렬한다.
+- conflicts: `waiting`의 이유 `{code,with,paths,contracts}` 배열. with는 겹친 묶음의 위치(0부터) 또는 배정된 Task 키다. code는 `writes`(같은 쓰기 범위), `generated`(생성 규칙으로 더해진 쓰기), `reads`(한쪽의 쓰기가 다른 쪽의 읽기 전용 참조와 겹침), `contracts`(같은 공유 계약), `assigned`(배정된 Task와 겹침)다.
+- space: `proposed`의 `candidate`만 `{workspaceId,role,path,branch,disposable,autoRemove}`다. 그 밖에는 null이다.
+  - workspaceId는 `<batchId>`, 묶음 첫 Task의 Plan ID·Phase ID·Task ID를 NUL로 이은 글의 SHA-256 앞 32자다.
+  - role은 `worker`다. 루트의 참여는 배정 때 정한다.
+  - path는 루트 폴더 옆의 `<루트 폴더 이름>.worktrees/<batchId>/<workspaceId>` 절대 경로다. branch는 `prj/task/<batchId>/<workspaceId>`다.
+  - disposable·autoRemove는 false다. 일회용과 자동 정리는 승인 때 따로 정한다.
+
+근거(evidence)는 기록 원문 대신 키·프로젝트 기준 `/` 구분 상대 경로·짧은 값(200자를 넘으면 잘라 `…`을 붙임)만 담는다. 각 칸은 중복을 빼고 정렬한다. keys는 Plan ID·Phase ID·Task ID 순, paths는 대소문자를 무시한 글자 순, values는 요청 위치(`#n`)끼리 번호 순이고 그 밖에는 대소문자를 무시한 글자 순이다. 해당하지 않는 칸은 `[]`다.
+
+| 보류 사유 | 뜻 | 근거 |
+| :--- | :--- | :--- |
+| `duplicate` | 요청에 같은 키가 두 번 있음 | values: 요청 위치(`#1`부터, 번호 순) |
+| `task-not-found`·`task-ambiguous` | 키와 같은 Task 폴더가 없거나 둘 이상 | paths: 찾은 Phase 폴더 또는 같은 키의 task.md들 |
+| `task-unreadable` | task.md가 링크·일반 파일 아님·2 MiB 초과·UTF-8 아님·펜스 미종료이거나 Metadata·Revision·상태를 읽을 수 없음. 같은 Phase 폴더의 다른 task.md를 읽을 수 없을 때도 해당한다 | paths: 읽지 못한 항목 |
+| `not-pending` | 상태가 `pending`이 아님 | values: 상태 |
+| `writes-unknown`·`contracts-unknown`·`integration-unknown` | 해당 값이 null | 없음 |
+| `invalid-path` | 경로·이름 형식이 틀리거나 `.memory` 아래를 적음 | values: 틀린 요청 값 |
+| `after-missing` | 선행 선언을 풀 수 없음(분석 순서 3) | values: `section:missing`, `section:duplicate`, `section:no-entry`, `link:<링크 대상>`, `id:<Task ID>`, `metadata:Depends On` |
+| `after-pending` | 후보 밖의 선행 Task가 `done`이 아님 | keys: 그 선행 |
+| `cycle` | 선행이 순환함 | keys: 같은 순환의 Task |
+| `after-held` | 선행 후보가 보류됨 | keys: 보류된 선행 전부(요청 순서와 무관) |
+| `contract-unreadable` | 계약 지문의 대상을 찾지 못함 | values: `title:# Task:`, `section:Workflow`, `decision:<ref>`, `cv:<ID>`, `link:<링크 대상>` |
+| `already-assigned` | 루트의 배정에 이미 있는 키 | values: 배정된 workspaceId |
+
+| exit | status | 뜻 |
+| :--- | :--- | :--- |
+| 0 | `proposed`·`none` | 분석 결과. 보류·대기도 여기에 담는다 |
+| 1 | `blocked` | reason: `not-root`, 판별의 보류 사유, `not-git-worktree`, `base-unavailable`, `assignment-unreadable` |
+| 1 | `invalid` | 요청 형식 위반(`request`). 이미 배정에 있는 batchId도 해당한다 |
+| 2 | `error` | 사용·판독 오류(`usage`, 요청 파일을 읽을 수 없으면 `unreadable-request`, 판별의 판독 오류 사유, `git-error`, `internal`) |
+
+### 영향 확인
+
+```text
+node "<이 문서가 있는 디렉터리>/worktrees.mjs" impact "<프로젝트 절대 경로>" "<요청 파일 절대 경로>"
+```
+
+요청은 `{version,generated,tasks}`이고 tasks는 `{key,writes,reads,contracts}` 배열(1~64개)이다. 경로·이름은 tasks 전체로 4096개까지 둔다. key는 Task 키, 아직 등록하지 않은 요청이면 null이다. generated와 나머지 값·형식은 제안 요청과 같다. 요청의 writes와 배정된 Task의 writes에 generated 규칙을 적용해 실효 쓰기로 비교한다.
+
+- 출력은 JSON 하나 `{"status","reason","assigned","related"}`다. 요청 형식이 틀리면 `invalid`(`request`)다. 영향 확인에는 보류가 없다.
+- `single`이면 `{"status":"not-managed","reason":null,"assigned":0,"related":[]}`(exit 0)이다.
+- `worker`·`integration`이면 `not-root`(exit 1)다. 새 Task와 공통 설계 변경은 루트에서 확정한다고 안내하고 멈춘다.
+- 루트이면 배정된 Task마다 아래 관계를 찾는다. 하나라도 있으면 그 Task가 `related`에 든다.
+  - `same-task`: 같은 키.
+  - `writes`: 쓰기 범위가 겹침.
+  - `contracts`: 같은 공유 계약.
+  - `reads-changed`: 요청의 쓰기가 배정된 Task의 읽기 전용 참조와 겹침.
+  - `depends-on`: 요청의 읽기 전용 참조가 배정된 Task의 쓰기와 겹침.
+  - `unknown-scope`: 요청의 writes나 contracts가 null. 모든 배정된 Task가 해당한다.
+- 루트의 결과는 `{"status":"checked","reason":null,"assigned":<배정된 Task 수>,"related":[{key,workspaceId,reasons:[{code,paths,contracts}]}]}`(exit 0)이다. related는 registry의 배정 순서이고, reasons는 위 순서다. 요청 Task가 여럿이면 같은 배정 Task의 이유를 합친다. 그 밖의 결과는 제안과 같은 exit·status다.
+- 영향 확인은 아무것도 쓰지 않는다. 배정·current·브랜치·워크트리는 그대로이고, 관련 Task의 재확인은 사용자가 정한다.

@@ -34,7 +34,7 @@ description: Create or extend a .memory Plan with Phase and independently execut
 | Constraints | 작업별 Must / Must Not: 책임·재사용·필요한 금지 사항; 적용 없음이면 짧은 이유. 실행 중 사용자 승인이 필요한 행동이 있을 때만 Ask First |
 | Decision Summary / Alignment | 확정 선택·코드 사실, 실제 정본·승인/보존 경계 |
 | Bug Investigation | 버그 Task만 기존 [조사 근거](../memory-execute/references/conventions.md#bug-investigation) 재사용; 재현할 수 있으면 수정 전 실패 테스트, 불가하면 사유 |
-| Dependencies | 선행 ID·실제 링크·필요 결과 |
+| Dependencies | 선행 Task마다 task.md 링크(링크 글에 그 Task ID)·필요 결과. 선행이 아닌 Task는 ID로 적지 않음 |
 | Implementation | path::symbol/문서 heading, 목적·new/modify/read-only, 독립 I01/I02; 새 기능·화면은 공통 계획 규약의 재사용 조사·판단 근거 |
 | Signatures / Data / Flow | 공유 경계의 정확 타입·필드·기본값·nullable·관계·중요 흐름·오류·반환; 계약에 필수인 내부 선택만 고정 |
 | Acceptance Criteria | Task 안에서 고유한 AC ID와 그 Task의 관찰 가능한 완료 기준. 다른 Task의 계약을 목적·범위 대조 없이 복제하지 않음 |
@@ -82,7 +82,13 @@ review 적용·생략과 보안 전담 리뷰 추가는 [Review Applicability](.
 2. 초기 Task는 pending/Revision 1이며 첫 적용 단계로 재개 위치를 지정한다. reference를 새 결론이 대체하면 원 근거를 보존하며 의미 변경의 Revision/증거 영향은 공통 규약을 적용한다.
 3. task.md마다 쓴 뒤 [Task 기록 검사](../memory-execute/references/commit-check.md#task-기록-검사)를 registration 모드로 실행한다. 찾은 문제는 task.md를 고쳐 다시 실행하고, 모든 새 task.md가 exit 0이 되기 전에는 계획 완료로 보고하지 않는다. exit 2이거나 실행하지 못하면 원인과 함께 계획 미완료로 보고한다.
 4. 여러 Task에 무거운 실행 환경을 공유할 필요가 있으면 계획 단계에서 대상 Phase·사용 목적·사용할 Task 범위를 정하고 사용자 승인을 받는다. [Phase](../memory-execute/references/templates.md#phase)의 `Shared Environments`에 승인 출처를 기록한다. 아직 만들지 않은 환경의 경로·지문은 실제 생성 때 채운다. 실행 중 새 공유가 필요하면 [Working Files](../memory-execute/references/conventions.md#working-files)를 따른다.
-5. Phase 표와 집계를 실제 Task와 맞추고, 순서와 의존 관계를 확인한다. Plan Next Step과 진행 필드는 [템플릿](../memory-execute/references/templates.md#plan)의 현재 값만 유지한다. 아래 Pointer로 current를 필요할 때만 갱신한다. Plan별 state는 만들지 않는다.
+5. 계획을 마치기 전에 [병렬 배정 제안](../memory-execute/references/worktrees.md#proposal)을 한 번 분석한다. 이 Plan의 `pending` Task가 둘 이상일 때만 한다.
+   - 각 Task의 Implementation·Constraints·Validation에 선언된 쓰기 파일·읽기 전용 참조·공유 계약·통합 필요 여부를 [제안 요청](../memory-execute/references/worktrees.md#제안-요청)의 규칙대로 옮긴다. 선언에 없는 값은 추측하지 않는다. 정할 수 없는 writes·contracts만 null로 둔다.
+   - 결과는 Plan의 [Parallel Proposal](../memory-execute/references/templates.md#parallel-proposal)에 적고 응답에 요약한다. 후보가 없어도 이유를 적는다. `pending` Task가 하나뿐이면 분석하지 않고 그 이유만 적는다.
+   - 제안은 승인이나 배정이 아니다. 배정·current·브랜치·워크트리를 만들거나 바꾸지 않는다.
+   - 작업·통합 공간에서는 계획을 쓰지 않고 멈춘다. 계획과 공통 설계 변경은 루트에서 확정하도록 안내한다. 기존 Plan은 이번에 계획하는 범위만 분석하고, 다른 Plan의 후보표를 고쳐 쓰지 않는다.
+   - 루트에서 기존 Task의 Blueprint Revision을 올렸으면 바뀐 Task의 선언값과 프로젝트의 생성 규칙으로 [영향 확인](../memory-execute/references/worktrees.md#영향-확인)을 하고, 다시 확인할 배정 Task와 이유를 보고한다.
+6. Phase 표와 집계를 실제 Task와 맞추고, 순서와 의존 관계를 확인한다. Plan Next Step과 진행 필드는 [템플릿](../memory-execute/references/templates.md#plan)의 현재 값만 유지한다. 아래 Pointer로 current를 필요할 때만 갱신한다. Plan별 state는 만들지 않는다.
 
 ## Pointer
 
@@ -92,4 +98,4 @@ review 적용·생략과 보안 전담 리뷰 추가는 [Review Applicability](.
 
 ## Report
 
-[Reporting](../memory-execute/references/conventions.md#reporting)을 따르고, 만든 Task마다 [History](../memory-execute/references/conventions.md#history)의 등록 기록(`task-registered-<plan-id>-<task-id>`)을 그 절의 도우미로 남긴다. 기존 Task의 Blueprint Revision을 올렸으면 `task-revision` 기록이다. Plan/Phase/Task·적용 파일·분할/의존 이유·회귀 경계·활성 위치를 설명하고 다음은 [prj-memory-execute](../memory-execute/guide.md)로 안내한다. 실제 구현·테스트·커밋은 계획 성공으로 대신하지 않는다.
+[Reporting](../memory-execute/references/conventions.md#reporting)을 따르고, 만든 Task마다 [History](../memory-execute/references/conventions.md#history)의 등록 기록(`task-registered-<plan-id>-<task-id>`)을 그 절의 도우미로 남긴다. 기존 Task의 Blueprint Revision을 올렸으면 `task-revision` 기록이다. Plan/Phase/Task·적용 파일·분할/의존 이유·회귀 경계·병렬 배정 제안(승인 전. 후보 묶음마다 Task 순서·역할·예정 경로·브랜치와 실효 쓰기·공유 계약, 대기·보류의 이유와 근거)·활성 위치를 설명하고 다음은 [prj-memory-execute](../memory-execute/guide.md)로 안내한다. 실제 구현·테스트·커밋은 계획 성공으로 대신하지 않는다.

@@ -12,7 +12,8 @@ import { planAppend, readHistoryBody, parseHistoryBody } from './append-history.
 // 출력: JSON 하나 {"mode","rootId","workspaceId","reason"}. 경로와 기록 원문은 옮기지 않는다.
 //   exit 0: single·root·worker·integration, exit 1: 정책상 보류(blocked), exit 2: 판독·사용 오류(blocked)
 // 판별은 파일·Git·history를 바꾸지 않는다(분할 인덱스에서 Git이 하는 공유 인덱스 수정 시각 갱신만 예외). Git은 PATH의 절대 경로에서
-// 찾아 셸 없이 읽기 명령만 실행한다. 관리 공간의 쓰기(write)와 상태 읽기(status)는 아래 쓰기 관문 절에 있다.
+// 찾아 셸 없이 읽기 명령만 실행한다. 관리 공간의 쓰기(write)와 상태 읽기(status)는 아래 쓰기 관문 절에, 읽기 전용 병렬 배정 제안(propose)과
+// 영향 확인(impact)은 그 뒤 Proposal 절에 있다.
 
 const recordLimit = 1024 * 1024;
 const hex32 = /^[0-9a-f]{32}$/;
@@ -1874,6 +1875,915 @@ export function status(args) {
   }
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// 병렬 배정 제안과 영향 확인(worktrees.md의 Proposal). 읽기만 한다. 배정·current·registry·Git 브랜치·워크트리를 바꾸지 않는다.
+// 사용법: node worktrees.mjs propose <프로젝트 절대 경로> <요청 파일 절대 경로>
+//         node worktrees.mjs impact <프로젝트 절대 경로> <요청 파일 절대 경로>
+// propose 출력: JSON 하나 {"status","reason","base","batchId","proposalHash","streams","held"}
+// impact 출력: JSON 하나 {"status","reason","assigned","related"}
+//   exit 0: proposed·none·checked·not-managed, exit 1: blocked·invalid, exit 2: error
+// 판정 근거는 Task 계약과 요청이 선언한 값뿐이다. 선언 밖의 실제 쓰기·숨은 공유·의도적 조작·제안 뒤의 변경은 보장 밖이다.
+
+const proposeKeys = ['version', 'batchId', 'base', 'generated', 'tasks'];
+const proposeTaskKeys = ['key', 'writes', 'reads', 'contracts', 'integrationRequired'];
+const generatedKeys = ['inputs', 'outputs'];
+const impactKeys = ['version', 'generated', 'tasks'];
+const impactTaskKeys = ['key', 'writes', 'reads', 'contracts'];
+const generatedLimit = 64;
+const impactLimit = 64;
+// 요청 전체의 경로·이름 수 상한이다. 생성 규칙의 출력은 Task마다 더해지므로, 요청 쪽 실효 쓰기의 합도 따로 묶는다.
+// 배정 쪽은 registry 크기 상한(1 MiB)이 Task 수와 선언 경로 수를 묶고, Task마다 더해지는 생성 출력은 generated 경로 상한 안이다.
+// 겹침 비교는 경로 쌍마다 이뤄지므로 비교량은 (요청 쪽 실효 범위) × (배정 쪽 실효 범위 + 다른 후보 묶음 범위)로 묶인다.
+const requestEntryLimit = 4096;
+const generatedEntryLimit = 1024;
+const effectiveEntryLimit = 8192;
+const shownLimit = 200;
+const taskFileLimit = 2 * 1024 * 1024;
+const sourceLimit = 8 * 1024 * 1024;
+// 계약 지문에 넣는 Task 절이다. 실행 상태·보고·진행률 절(Status·Completion Check·Progress·Change Log)은 넣지 않는다.
+const contractSections = new Set(['Metadata', 'Goal', 'Decision Summary', 'Bug Investigation', 'Scope', 'Dependencies', 'Constraints',
+  'Guide Alignment', 'Implementation', 'Acceptance Criteria', 'Validation', 'Commit Message']);
+const holdOrder = ['duplicate', 'task-not-found', 'task-ambiguous', 'task-unreadable', 'not-pending', 'writes-unknown', 'contracts-unknown',
+  'integration-unknown', 'invalid-path', 'after-missing', 'after-pending', 'cycle', 'after-held', 'contract-unreadable', 'already-assigned'];
+const conflictOrder = ['assigned', 'writes', 'generated', 'reads', 'contracts'];
+const impactOrder = ['same-task', 'writes', 'contracts', 'reads-changed', 'depends-on', 'unknown-scope'];
+
+/**
+ * 저장소 기준 상대 경로다. `/`로 구분하고 폴더는 `/`로 끝낸다. 맞으면 끝 `/`를 뗀 비교용 경로, 아니면 null이다.
+ * 축약·별칭이 되는 구성 요소(빈 이름, `.`·`..`, 끝의 점·공백)와 `\`·`:`·와일드카드·제어 문자, `.memory` 아래는 받지 않는다.
+ */
+function repoPath(value) {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 1024 || value.startsWith('/')) return null;
+  const body = value.endsWith('/') ? value.slice(0, -1) : value;
+  const parts = body.split('/');
+  if (parts.some(part => !part || part === '.' || part === '..' || /[\\:*?[\]{}\p{Cc}\p{Zl}\p{Zp}]/u.test(part) || /[. ]$/.test(part))) {
+    return null;
+  }
+  return samePath(parts[0], '.memory') ? null : body;
+}
+/** 같은 경로이거나 한쪽이 다른 쪽 아래면 겹친다. 대소문자는 무시한다. 파일·폴더 표기와 관계없이 보수적으로 본다. */
+const pathOverlap = (a, b) => samePath(a, b) || insidePath(a, b) || insidePath(b, a);
+/** 대소문자를 무시한 순서, 같으면 글자 그대로의 순서다. 실행 환경의 언어 설정에 기대지 않는다. */
+const textOrder = (a, b) => {
+  const x = a.toLowerCase(), y = b.toLowerCase();
+  if (x !== y) return x < y ? -1 : 1;
+  return a === b ? 0 : a < b ? -1 : 1;
+};
+const keyOrder = (a, b) => {
+  for (const name of taskKeyNames) if (a[name] !== b[name]) return a[name] < b[name] ? -1 : 1;
+  return 0;
+};
+const sortedTexts = values => [...new Set(values)].sort(textOrder);
+const pathItems = list => list.map(text => ({ text, cmp: repoPath(text), generated: false }));
+const hashOf = value => digest(Buffer.from(JSON.stringify(value), 'utf8'));
+/** 근거로 보여 줄 짧은 값이다. 문자열이 아니면 JSON 표기로, 길면 잘라서 둔다. */
+const shown = value => {
+  const text = typeof value === 'string' ? value : JSON.stringify(value) ?? String(value);
+  return text.length > shownLimit ? text.slice(0, shownLimit) + '…' : text;
+};
+
+/** 보류 사유와 근거를 더한다. 같은 사유는 근거를 합친다. 근거는 키·상대 경로·짧은 값뿐이고 기록 원문은 넣지 않는다. */
+function holdTask(entry, code, { keys = [], paths = [], values = [] } = {}) {
+  const found = entry.holds.get(code) ?? { keys: [], paths: [], values: [] };
+  found.keys.push(...keys);
+  found.paths.push(...paths);
+  found.values.push(...values);
+  entry.holds.set(code, found);
+}
+
+/** 근거 값의 순서다. 요청 위치(`#n`)끼리는 숫자 순서, 그 밖에는 대소문자를 무시한 글자 순서다. */
+const valueOrder = (a, b) => {
+  const x = /^#(\d+)$/.exec(a), y = /^#(\d+)$/.exec(b);
+  return x && y ? Number(x[1]) - Number(y[1]) : textOrder(a, b);
+};
+
+/** 보류 결과다. reasons는 정해진 사유 순서, evidence는 사유마다 정렬한 근거다. */
+function heldItem(entry) {
+  const reasons = holdOrder.filter(code => entry.holds.has(code));
+  const evidence = reasons.map(code => {
+    const found = entry.holds.get(code);
+    const keys = [...new Map(found.keys.map(item => [JSON.stringify(taskKeyOf(item)), taskKeyOf(item)])).values()].sort(keyOrder);
+    return { code, keys, paths: sortedTexts(found.paths), values: [...new Set(found.values)].sort(valueOrder) };
+  });
+  return { key: taskKeyOf(entry.key), reasons, evidence };
+}
+
+function readAnalysisRequest(file, keys) {
+  if (typeof file !== 'string' || file.includes('\0') || !path.isAbsolute(file)) throw broken('usage');
+  let bytes;
+  try { bytes = readPlain(file, recordLimit, () => broken('unreadable-request')); }
+  catch { throw broken('unreadable-request'); }
+  if (!bytes) throw broken('unreadable-request');
+  const request = parseStrict(bytes, keys);
+  if (!request) throw invalid('request');
+  return request;
+}
+
+const pathList = (value, nullable) => nullable && value === null || Array.isArray(value) && value.length <= maxEntries;
+
+/** 생성 규칙 배열의 형식을 확인한다. 틀리면 요청 전체가 invalid다. */
+function checkGenerated(generated) {
+  if (!Array.isArray(generated) || generated.length > generatedLimit) throw invalid('request');
+  const rules = generated.map(rule => {
+    if (!plainObject(rule) || !exactKeys(rule, generatedKeys)) throw invalid('request');
+    const side = list => {
+      if (!Array.isArray(list) || list.length < 1 || list.length > maxEntries) throw invalid('request');
+      const items = pathItems(list);
+      if (items.some(item => item.cmp === null)) throw invalid('request');
+      return items;
+    };
+    return { inputs: side(rule.inputs), outputs: side(rule.outputs) };
+  });
+  if (rules.reduce((sum, rule) => sum + rule.inputs.length + rule.outputs.length, 0) > generatedEntryLimit) throw invalid('request');
+  return rules;
+}
+
+/** 요청 쪽 실효 쓰기의 합을 센다. 넘는 즉시 멈춰 그 뒤 Task의 계산을 하지 않는다(Task 하나의 계산은 규칙·경로 상한 안이다). */
+const effectiveCounter = () => {
+  let total = 0;
+  return writes => {
+    total += writes?.length ?? 0;
+    if (total > effectiveEntryLimit) throw invalid('request');
+    return writes;
+  };
+};
+
+/** 제안 요청의 형식을 확인한다. 구조가 틀리면 요청 전체가 invalid이고, Task의 경로·이름 형식만 틀리면 그 Task를 보류한다. */
+function checkProposeRequest(request) {
+  const { batchId, base, generated, tasks } = request;
+  if (!isId(batchId) || !branchName(base) || !Array.isArray(tasks) || tasks.length < 1 || tasks.length > maxEntries) throw invalid('request');
+  const rules = checkGenerated(generated);
+  let total = 0;
+  const counted = effectiveCounter();
+  const entries = tasks.map((item, index) => {
+    if (!plainObject(item) || !exactKeys(item, proposeTaskKeys) || !isTaskKey(item.key)) throw invalid('request');
+    const { writes, reads, contracts, integrationRequired } = item;
+    if (!pathList(writes, true) || !pathList(reads, false) || !pathList(contracts, true) ||
+        ![true, false, null].includes(integrationRequired)) throw invalid('request');
+    total += (writes?.length ?? 0) + reads.length + (contracts?.length ?? 0);
+    if (total > requestEntryLimit) throw invalid('request');
+    const entry = { index, key: taskKeyOf(item.key), writes: writes && pathItems(writes), reads: pathItems(reads), contracts,
+      integrationRequired, holds: new Map(), effective: null };
+    const wrong = [...entry.writes ?? [], ...entry.reads].filter(item => item.cmp === null).map(item => item.text)
+      .concat((contracts ?? []).filter(name => !keyText(name)));
+    if (wrong.length) holdTask(entry, 'invalid-path', { values: wrong.map(shown) });
+    else if (entry.writes) entry.effective = counted(effectiveWrites(entry.writes, rules));
+    return entry;
+  });
+  return { rules, entries };
+}
+
+function checkImpactRequest(request) {
+  const { tasks } = request;
+  const rules = checkGenerated(request.generated);
+  if (!Array.isArray(tasks) || tasks.length < 1 || tasks.length > impactLimit) throw invalid('request');
+  let total = 0;
+  const counted = effectiveCounter();
+  const entries = tasks.map(item => {
+    if (!plainObject(item) || !exactKeys(item, impactTaskKeys) || !(item.key === null || isTaskKey(item.key))) throw invalid('request');
+    const { writes, reads, contracts } = item;
+    if (!pathList(writes, true) || !pathList(reads, false) || !pathList(contracts, true)) throw invalid('request');
+    total += (writes?.length ?? 0) + reads.length + (contracts?.length ?? 0);
+    if (total > requestEntryLimit) throw invalid('request');
+    const entry = { key: item.key && taskKeyOf(item.key), writes: writes && pathItems(writes), reads: pathItems(reads), contracts };
+    if ([...entry.writes ?? [], ...entry.reads].some(item => item.cmp === null) || contracts?.some(name => !keyText(name))) {
+      throw invalid('request');
+    }
+    entry.writes = entry.writes && counted(effectiveWrites(entry.writes, rules));
+    return entry;
+  });
+  return { rules, entries };
+}
+
+/** 제안과 영향 확인의 공간 역할이다. 제어 폴더가 없으면 single이다. 판별이 보류되면 그 사유로 멈춘다. */
+function analysisSpace(project) {
+  const control = controlFolder(project);
+  if (!control) return { mode: 'single', control: null, rootId: null };
+  const identity = inspect(['inspect', project]);
+  if (identity.exit !== 0) throw identity.exit === 1 ? blocked(identity.result.reason) : broken(identity.result.reason);
+  return { mode: identity.result.mode, control, rootId: identity.result.rootId };
+}
+
+/** 기준 브랜치의 커밋 ID를 읽기 명령으로 확인한다. */
+function baseCommit(project, base) {
+  const location = gitLocation(project);
+  if (!location || location.top !== project) throw blocked('not-git-worktree');
+  const ref = `refs/heads/${base}`;
+  const result = git(project, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`]);
+  if (result.status !== 0) throw blocked('base-unavailable');
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})\n$/.test(result.stdout)) throw broken('git-error');
+  return { ref, oid: result.stdout.slice(0, -1) };
+}
+
+/**
+ * 루트 registry에서 배정된 Task의 선언(key·writes·reads·contracts)만 읽는다. 공간에 tasks가 없으면 배정된 Task가 없다.
+ * 다른 키는 배정 절차의 몫이라 보지 않는다. 형식이 다르면 판단할 수 없으므로 멈춘다.
+ */
+function readAssignments(control, rootId) {
+  const registry = readRegistry(control).value;
+  const unreadable = () => blocked('assignment-unreadable');
+  if (registry.rootId !== rootId || !Array.isArray(registry.batches)) throw unreadable();
+  const batches = [];
+  const assigned = [];
+  for (const batch of registry.batches) {
+    if (!plainObject(batch) || !isId(batch.batchId) || !Array.isArray(batch.spaces)) throw unreadable();
+    batches.push(batch.batchId);
+    for (const space of batch.spaces) {
+      if (!plainObject(space) || !isId(space.workspaceId)) throw unreadable();
+      if (!Object.hasOwn(space, 'tasks')) continue;
+      if (!Array.isArray(space.tasks)) throw unreadable();
+      for (const task of space.tasks) {
+        if (!plainObject(task) || !isTaskKey(task.key) || !pathList(task.writes, false) || !pathList(task.reads, false) ||
+            !pathList(task.contracts, false)) throw unreadable();
+        const writes = pathItems(task.writes), reads = pathItems(task.reads);
+        if ([...writes, ...reads].some(item => item.cmp === null) || task.contracts.some(name => !keyText(name))) throw unreadable();
+        assigned.push({ key: taskKeyOf(task.key), workspaceId: space.workspaceId, writes, reads, contracts: task.contracts });
+      }
+    }
+  }
+  return { batches, assigned };
+}
+
+/**
+ * 코드 펜스·줄 맨 앞의 HTML 주석 밖에 있는 제목만 고른다(Task 기록 검사와 같은 제목·펜스 규칙).
+ * plain은 펜스·주석 밖의 줄 번호, tails는 줄 안에서 닫힌 주석 뒤의 글이다. 펜스나 주석이 닫히지 않은 채 끝나면 뒤 절을 가릴 수 있으므로 null이다.
+ */
+function markdownDoc(text) {
+  const lines = text.split('\n');
+  const headings = [];
+  const plain = new Set();
+  const tails = new Map();
+  let fence = null;
+  let comment = false;
+  lines.forEach((raw, index) => {
+    const marker = raw.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    if (fence) {
+      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && /^[ \t]*$/.test(marker[2])) fence = null;
+      return;
+    }
+    if (comment || /^ {0,3}<!--/.test(raw)) {
+      const close = raw.indexOf('-->', comment ? 0 : raw.indexOf('<!--') + 2);
+      comment = close < 0;
+      // 주석이 이 줄에서 닫히면 그 뒤 글은 선언으로 읽는다(선언을 놓치지 않게). 제목으로는 보지 않는다.
+      if (!comment && raw.slice(close + 3).trim()) tails.set(index, raw.slice(close + 3));
+      return;
+    }
+    if (marker && !(marker[1][0] === '`' && marker[2].includes('`'))) {
+      fence = marker[1];
+      return;
+    }
+    plain.add(index);
+    const match = raw.match(/^ {0,3}(#{1,6})(?:[ \t]+|$)(.*)$/);
+    if (match) headings.push({ index, level: match[1].length, title: match[2].replace(/[ \t]#+[ \t]*$/, '').trim() });
+  });
+  return fence || comment ? null : { lines, headings, plain, tails };
+}
+
+/** 절의 본문 줄 가운데 펜스·주석 밖의 것이다. 줄 안에서 닫힌 주석 뒤의 글도 넣는다. 펜스 안의 줄은 읽지 않는다. */
+const plainBody = (doc, heading) => sectionLines(doc, heading).slice(1).flatMap((line, offset) => {
+  const index = heading.index + 1 + offset;
+  return doc.plain.has(index) ? [line] : doc.tails.has(index) ? [doc.tails.get(index)] : [];
+});
+
+/** 제목 줄부터 같거나 높은 단계의 다음 제목 전까지다. 끝의 빈 줄은 뺀다. */
+function sectionLines(doc, heading) {
+  const next = doc.headings.find(other => other.index > heading.index && other.level <= heading.level);
+  let end = next ? next.index : doc.lines.length;
+  while (end > heading.index + 1 && /^[ \t]*$/.test(doc.lines[end - 1])) end--;
+  return doc.lines.slice(heading.index, end);
+}
+
+/** BOM 없이 엄격한 UTF-8로 읽고 줄 끝을 LF로 통일한다. 아니면 null이다. */
+function sourceText(bytes) {
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes).replace(/^﻿/, '').replace(/\r\n?/g, '\n'); }
+  catch { return null; }
+}
+
+/** 링크·별칭이 아닌 경로의 일반 파일을 읽는다. 없거나 읽을 수 없으면 null이다. */
+function readSource(file, limit) {
+  try {
+    rejectLinks(path.dirname(file));
+    const bytes = readPlain(file, limit, () => fail('unreadable'));
+    return bytes && sourceText(bytes);
+  } catch {
+    return null;
+  }
+}
+
+const insideFolder = (folder, file) => {
+  const relative = path.relative(folder, file);
+  return Boolean(relative) && !path.isAbsolute(relative) && relative.split(path.sep)[0] !== '..';
+};
+
+/** 링크 대상 하나를 푼다. 스킴·절대 경로·문서 안 앵커는 null, 풀 수 없는 표기는 broken이다. */
+function linkTarget(target, fromDir) {
+  if (/^[a-z][a-z0-9+.-]*:/i.test(target) || target.startsWith('/') || target.startsWith('#')) return null;
+  const hash = target.indexOf('#');
+  try {
+    const file = path.resolve(fromDir, ...decodeURIComponent(hash < 0 ? target : target.slice(0, hash)).split('/'));
+    return { raw: target, file, anchor: hash < 0 ? null : decodeURIComponent(target.slice(hash + 1)) };
+  } catch {
+    return { raw: target, broken: true };
+  }
+}
+
+const inlineLink = /\]\(\s*<?([^()<>\s]+)>?[^)]*\)/g;
+// 링크 글(대괄호 한 단계까지)과 대상을 함께 읽는 인라인 링크다.
+const fullInlineLink = /\[((?:[^[\]]|\[[^[\]]*\])*)\]\(\s*<?([^()<>\s]+)>?[^)]*\)/g;
+const referenceDefinition = /^ {0,3}\[([^\]]+)\]:[ \t]*<?([^\s<>]+)>?/;
+const referenceLabel = label => label.trim().replace(/\s+/g, ' ').toLowerCase();
+
+/** Markdown 인라인 링크 대상들이다. 스킴·절대 경로·문서 안 앵커는 뺀다. 풀 수 없는 표기는 broken이다. */
+function linkTargets(lines, fromDir) {
+  const targets = [];
+  for (const line of lines) {
+    for (const match of line.matchAll(inlineLink)) {
+      const target = linkTarget(match[1], fromDir);
+      if (target) targets.push(target);
+    }
+  }
+  return targets;
+}
+
+/**
+ * 선행 선언 줄들의 링크다. 인라인 링크, 줄 안의 참조 정의, 문서 어딘가의 정의를 쓰는 참조식 링크를 모두 푼다.
+ * links는 {target, text(링크 글)}이고, text는 링크를 지운 나머지 글이다. 스킴·절대 경로·문서 안 앵커 링크의 글은 나머지 글로 둔다.
+ */
+function declarationTargets(doc, lines, fromDir) {
+  const definitions = new Map();
+  for (const line of [...[...doc.plain].map(index => doc.lines[index]), ...doc.tails.values()]) {
+    const match = line.match(referenceDefinition);
+    if (match && !definitions.has(referenceLabel(match[1]))) definitions.set(referenceLabel(match[1]), match[2]);
+  }
+  const links = [];
+  const outside = [];
+  const add = (raw, text) => {
+    const target = linkTarget(raw, fromDir);
+    if (target) links.push({ target, text });
+    else outside.push(text);
+  };
+  for (const line of lines) {
+    const definition = line.match(referenceDefinition);
+    if (definition) {
+      add(definition[2], definition[1]);
+      outside.push(line.slice(definition[0].length));
+      continue;
+    }
+    let rest = line.replace(fullInlineLink, (_, text, raw) => { add(raw, text); return ' '; });
+    // 대괄호가 더 깊어 위 꼴로 못 읽은 링크도 대상은 푼다. 그 링크 글은 나머지 글로 남는다.
+    rest = rest.replace(inlineLink, (_, raw) => { add(raw, ''); return ' '; });
+    // [글][라벨], [라벨][], [라벨] 참조식 링크다. 정의가 없으면 링크가 아니다.
+    rest = rest.replace(/\[([^\]]*)\](?:\[([^\]]*)\])?/g, (whole, first, second) => {
+      const label = referenceLabel(second || first);
+      if (!label || !definitions.has(label)) return whole;
+      add(definitions.get(label), first);
+      return ' ';
+    });
+    outside.push(rest);
+  }
+  return { links, text: outside.join('\n') };
+}
+
+/** task.md 글에서 키·Revision·상태와 절을 읽는다. 필요한 값이 정확히 하나씩이 아니거나 펜스·주석이 닫히지 않으면 null이다. */
+function parseTask(text) {
+  const doc = markdownDoc(text);
+  if (!doc) return null;
+  const metadata = doc.headings.filter(heading => heading.level === 2 && heading.title === 'Metadata');
+  if (metadata.length !== 1) return null;
+  const metaLines = sectionLines(doc, metadata[0]).slice(1);
+  const field = name => {
+    const found = metaLines.filter(line => line.startsWith(`- ${name}:`));
+    return found.length === 1 ? found[0].slice(name.length + 3).trim() : null;
+  };
+  const key = { planId: field('Plan ID'), phaseId: field('Phase ID'), taskId: field('Task ID') };
+  const revision = field('Blueprint Revision');
+  const statuses = doc.headings.filter(heading => heading.level === 2 && /^Status:/.test(heading.title));
+  if (!isTaskKey(key) || !/^[1-9]\d{0,8}$/.test(revision ?? '') || statuses.length !== 1) return null;
+  const status = statuses[0].title.slice('Status:'.length).trim();
+  return { doc, key, revision: Number(revision), status, sourceLines: metaLines.filter(line => line.startsWith('- Source:')),
+    dependsOn: metaLines.filter(line => /^- depends on:/i.test(line)).map(line => line.replace(/^- depends on:/i, '')) };
+}
+
+/** 근거에 쓰는 프로젝트 기준 `/` 구분 상대 경로다. 폴더는 `/`로 끝낸다. */
+const shownPath = (memory, file, folder = false) =>
+  path.relative(path.dirname(memory), file).split(path.sep).join('/') + (folder ? '/' : '');
+
+/** 같은 Phase 폴더 바로 아래 task.md들의 키다. 키를 읽을 수 없는 항목(unreadable)이 하나라도 있으면 키가 하나뿐임을 확인할 수 없다. */
+function phaseTasks(memory, planId, phaseId, cache) {
+  const folder = path.join(memory, 'phases', planId, phaseId);
+  if (cache.phases.has(folder)) return cache.phases.get(folder);
+  const result = { folder, missing: false, unreadable: [], tasks: [] };
+  cache.phases.set(folder, result);
+  try { rejectLinks(folder); }
+  catch { result.unreadable.push(shownPath(memory, folder, true)); return result; }
+  let entries;
+  try { entries = fs.readdirSync(folder, { withFileTypes: true }); }
+  catch (error) {
+    if (['ENOENT', 'ENOTDIR'].includes(error.code)) result.missing = true;
+    else result.unreadable.push(shownPath(memory, folder, true));
+    return result;
+  }
+  for (const entry of entries.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
+    const dir = path.join(folder, entry.name);
+    if (entry.isSymbolicLink()) { result.unreadable.push(shownPath(memory, dir)); continue; }
+    if (!entry.isDirectory()) continue;
+    const file = path.join(dir, 'task.md');
+    let stat;
+    try { stat = lstat(file); }
+    catch { result.unreadable.push(shownPath(memory, file)); continue; }
+    if (!stat) continue;
+    const text = isCanonical(dir) ? readSource(file, taskFileLimit) : null;
+    const parsed = text === null ? null : parseTask(text);
+    if (!parsed) { result.unreadable.push(shownPath(memory, file)); continue; }
+    result.tasks.push({ dir, ...parsed });
+  }
+  return result;
+}
+
+/**
+ * Task 키에 맞는 Task 폴더를 찾는다. 경로를 조립해 믿지 않고 Phase 폴더 바로 아래 task.md의 Metadata로 확인한다.
+ * 찾지 못하면 reason과 근거 경로(paths)다.
+ */
+function locateTask(memory, key, cache) {
+  if (relativeParts(key.planId)?.length !== 1 || relativeParts(key.phaseId)?.length !== 1) return { reason: 'task-not-found', paths: [] };
+  const phase = phaseTasks(memory, key.planId, key.phaseId, cache);
+  if (phase.missing) return { reason: 'task-not-found', paths: [shownPath(memory, phase.folder, true)] };
+  const found = phase.tasks.filter(task => sameTask(task.key, key));
+  if (found.length > 1) return { reason: 'task-ambiguous', paths: found.map(task => shownPath(memory, path.join(task.dir, 'task.md'))) };
+  // 읽을 수 없는 task.md가 같은 키일 수 있어 하나뿐임을 확인할 수 없다.
+  if (phase.unreadable.length) return { reason: 'task-unreadable', paths: phase.unreadable };
+  return found.length ? { task: found[0] } : { reason: 'task-not-found', paths: [shownPath(memory, phase.folder, true)] };
+}
+
+// 없음 표시다. 체크박스(`[ ]`)는 없음이 아니다.
+const noneMarker = /^\s*(?:[-*+]\s+)?(?:\[\]|없음|none)(?![\p{L}\p{N}_])/iu;
+// 한국어 조사가 바로 붙는 표기(`T08과`)와 소문자 표기도 Task ID로 읽는다. 영숫자가 이어지면 다른 낱말이다.
+const taskIdToken = /(?<![A-Za-z0-9_-])(?:P\d{2}-)?T\d{2,}(?![A-Za-z0-9_])/gi;
+/** 링크 글의 Task ID가 그 링크로 풀린 Task를 가리키는지다. `P01-T02`는 Task ID와 같아야 하고, `T02`는 Task ID의 끝 번호와 같아야 한다. */
+const idMatches = (token, key) => token.includes('-') ? key.taskId.toLowerCase() === token.toLowerCase()
+  : key.taskId.toLowerCase() === token.toLowerCase() || key.taskId.toLowerCase().endsWith('-' + token.toLowerCase());
+
+/**
+ * 선행 선언을 푼다. Dependencies 절의 task.md 링크마다 그 Task의 키와 상태다.
+ * 풀지 못한 선언은 missing 근거로 남긴다: 절 없음·중복, 폴더·phase.md 링크, phases 밖 task.md, 링크 글의 ID가 그 링크의 Task와 다름,
+ * 링크 밖의 Task ID(어느 Plan·Phase의 Task인지 정할 수 없으므로 자기 자신 언급도 포함), 옛 Depends On의 링크 밖 ID와 Dependencies에 없는 링크.
+ */
+function predecessorsOf(memory, task, cache) {
+  const missing = [];
+  const headings = task.doc.headings.filter(item => item.level === 2 && item.title === 'Dependencies');
+  if (headings.length !== 1) return { missing: [headings.length ? 'section:duplicate' : 'section:missing'], list: [] };
+  const phases = path.join(memory, 'phases');
+  const list = [];
+  const resolve = target => {
+    if (target.broken) { missing.push(`link:${shown(target.raw)}`); return null; }
+    const isTask = path.basename(target.file) === 'task.md';
+    if (!insideFolder(phases, target.file)) {
+      if (isTask) missing.push(`link:${shown(target.raw)}`);
+      return null;
+    }
+    if (!isTask) { missing.push(`link:${shown(target.raw)}`); return null; }
+    let parsed = cache.tasks.get(target.file);
+    if (parsed === undefined) {
+      const text = readSource(target.file, taskFileLimit);
+      parsed = text === null ? null : parseTask(text);
+      cache.tasks.set(target.file, parsed);
+    }
+    // 링크한 task.md는 그 키로 찾은 Task 폴더 하나와 같아야 한다. 키가 겹치거나 다른 폴더면 어느 Task인지 정할 수 없다.
+    const located = parsed && locateTask(memory, parsed.key, cache);
+    if (!located?.task || path.relative(located.task.dir, path.dirname(target.file)) !== '') {
+      missing.push(`link:${shown(target.raw)}`);
+      return null;
+    }
+    return parsed;
+  };
+  const read = (lines, label) => {
+    const { links, text } = declarationTargets(task.doc, lines, task.dir);
+    const keys = [];
+    for (const link of links) {
+      const before = missing.length;
+      const parsed = resolve(link.target);
+      // 링크 글의 Task ID는 그 링크로 풀린 Task를 가리켜야 한다. 링크를 풀지 못해 근거를 이미 남겼으면 더하지 않는다.
+      for (const match of link.text.matchAll(taskIdToken)) {
+        if (parsed ? !idMatches(match[0], parsed.key) : missing.length === before) missing.push(label ?? `id:${match[0]}`);
+      }
+      if (!parsed) continue;
+      keys.push(parsed.key);
+      if (!label && !list.some(item => sameTask(item.key, parsed.key))) list.push({ key: parsed.key, status: parsed.status });
+    }
+    // 링크 밖의 Task ID는 어느 Plan·Phase의 Task인지 정할 수 없다. 풀린 선행과 번호가 같아도 대조하지 않고 보류한다.
+    for (const match of text.matchAll(taskIdToken)) missing.push(label ?? `id:${match[0]}`);
+    return keys;
+  };
+  const body = plainBody(task.doc, headings[0]);
+  read(body);
+  // 풀린 선행도, 풀지 못한 선언도, 없음 표시도 없는 절은 선언이 없는 것이다.
+  if (!list.length && !missing.length && !body.some(line => noneMarker.test(line))) missing.push('section:no-entry');
+  // 옛 Metadata의 Depends On은 Dependencies로 풀린 선행과 맞아야 한다.
+  for (const value of task.dependsOn) {
+    if (noneMarker.test(value)) continue;
+    const keys = read([value], 'metadata:Depends On');
+    // Depends On의 링크도 Dependencies로 풀린 선행이어야 한다.
+    if (keys.some(key => !list.some(item => sameTask(item.key, key)))) missing.push('metadata:Depends On');
+  }
+  return { missing, list };
+}
+
+/** GitHub 방식 제목 앵커다. 같은 앵커가 겹치면 -1, -2를 붙인다(Task 기록 검사와 같은 규칙). */
+function headingAnchors(headings) {
+  const anchors = new Map();
+  const next = new Map();
+  for (const heading of headings) {
+    const base = heading.title.toLowerCase().replace(/[^\p{L}\p{N}\p{M}_\-\s]/gu, '').replace(/\s/g, '-');
+    let anchor = base;
+    while (anchors.has(anchor)) {
+      const suffix = (next.get(base) ?? 0) + 1;
+      next.set(base, suffix);
+      anchor = base + '-' + suffix;
+    }
+    anchors.set(anchor, heading);
+  }
+  return anchors;
+}
+
+function sourceDoc(file, cache) {
+  if (!cache.docs.has(file)) {
+    const text = readSource(file, sourceLimit);
+    cache.docs.set(file, text === null ? null : markdownDoc(text));
+  }
+  return cache.docs.get(file);
+}
+
+/** Workflow 표는 Stage·Applicability 두 열만 남긴다. 판정 줄·상태·근거는 실행 기록이라 넣지 않는다. */
+function workflowLines(doc, heading) {
+  const lines = sectionLines(doc, heading);
+  const cells = line => {
+    const text = line.trim();
+    if (!text.startsWith('|')) return null;
+    const values = [];
+    let cell = '';
+    for (let index = 1; index < text.length; index++) {
+      if (text[index] === '\\' && text[index + 1] === '|') { cell += '\\|'; index++; continue; }
+      if (text[index] === '|') { values.push(cell.trim()); cell = ''; continue; }
+      cell += text[index];
+    }
+    if (cell.trim()) values.push(cell.trim());
+    return values;
+  };
+  const start = lines.findIndex(line => {
+    const header = cells(line);
+    return header && header[0] === 'Stage' && header[1] === 'Applicability';
+  });
+  if (start < 0) return null;
+  const result = [lines[0]];
+  for (let index = start; index < lines.length; index++) {
+    const row = cells(lines[index]);
+    if (!row) break;
+    if (index === start + 1 && row.every(cell => /^:?-+:?$/.test(cell))) continue;
+    if (row.length < 2) return null;
+    result.push(`| ${row[0]} | ${row[1]} |`);
+  }
+  return result;
+}
+
+/**
+ * 계약 지문이다. 실행 계약 절, 앵커로 링크한 결정 절, 링크한 공통 검증 행, 선행 Task 키를 정해진 순서의 JSON으로 만든 SHA-256이다.
+ * 대상을 찾지 못하면 {missing}에 그 근거(짧은 값)를 둔다.
+ */
+function contractHashOf(memory, task, after, cache) {
+  const { doc } = task;
+  const title = doc.headings.find(heading => heading.level === 1 && doc.lines[heading.index].startsWith('# Task:'));
+  if (!title) return { missing: 'title:# Task:' };
+  if (doc.headings.filter(heading => heading.level === 2 && heading.title === 'Workflow').length !== 1) return { missing: 'section:Workflow' };
+  const parts = [doc.lines[title.index]];
+  for (const heading of doc.headings) {
+    if (heading.level !== 2) continue;
+    if (heading.title === 'Workflow') {
+      const lines = workflowLines(doc, heading);
+      if (!lines) return { missing: 'section:Workflow' };
+      parts.push(...lines);
+    } else if (contractSections.has(heading.title)) {
+      const lines = sectionLines(doc, heading);
+      parts.push(...(heading.title === 'Acceptance Criteria' ? lines.map(line => line.replace(/^(\s*[-*+] )\[[xX]\]/, '$1[ ]')) : lines));
+    }
+  }
+  const section = name => {
+    const heading = doc.headings.find(item => item.level === 2 && item.title === name);
+    return heading ? sectionLines(doc, heading).slice(1) : [];
+  };
+
+  const decisionsFolder = path.join(memory, 'decisions');
+  const decisions = new Map();
+  for (const target of linkTargets([...task.sourceLines, ...section('Decision Summary')], task.dir)) {
+    if (target.broken) return { missing: `link:${shown(target.raw)}` };
+    if (target.anchor === null || !target.anchor || !target.file.endsWith('.md') || !insideFolder(decisionsFolder, target.file)) continue;
+    const ref = path.relative(decisionsFolder, target.file).split(path.sep).join('/') + '#' + target.anchor;
+    if (decisions.has(ref)) continue;
+    const source = sourceDoc(target.file, cache);
+    const heading = source && headingAnchors(source.headings).get(target.anchor);
+    if (!heading) return { missing: `decision:${shown(ref)}` };
+    decisions.set(ref, sectionLines(source, heading).join('\n'));
+  }
+
+  const phases = path.join(memory, 'phases');
+  const validation = new Map();
+  for (const line of section('Validation')) {
+    for (const match of line.matchAll(/\[(CV\d+)\]\(\s*<?([^()<>\s#]+)#common-validation>?\s*\)/g)) {
+      let file;
+      const cv = { missing: `cv:${match[1]}` };
+      try { file = path.resolve(task.dir, ...decodeURIComponent(match[2]).split('/')); }
+      catch { return cv; }
+      if (path.basename(file) !== 'phase.md' || !insideFolder(phases, file)) return cv;
+      const source = sourceDoc(file, cache);
+      const heading = source?.headings.find(item => item.level === 2 && item.title === 'Common Validation');
+      const rows = heading ? sectionLines(source, heading).filter(row => new RegExp(`^\\|\\s*${match[1]}\\s*\\|`).test(row.trim())) : [];
+      if (rows.length !== 1) return cv;
+      const row = rows[0].trim();
+      if (validation.has(match[1]) && validation.get(match[1]) !== row) return cv;
+      validation.set(match[1], row);
+    }
+  }
+  return { hash: hashOf({
+    version: 1,
+    key: taskKeyOf(task.key),
+    revision: task.revision,
+    contract: parts.join('\n'),
+    after: after.map(taskKeyOf).sort(keyOrder),
+    decisions: [...decisions].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([ref, text]) => ({ ref, text })),
+    validation: [...validation].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([id, row]) => ({ id, row })),
+  }) };
+}
+
+/** writes에 생성 규칙의 출력을 더한다. 입력과 겹치면 출력을 더하고, 더할 것이 없을 때까지 되풀이한다. */
+function effectiveWrites(writes, rules) {
+  const result = writes.map(item => ({ ...item, generated: false }));
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const rule of rules) {
+      if (!rule.inputs.some(input => result.some(item => pathOverlap(item.cmp, input.cmp)))) continue;
+      for (const output of rule.outputs) {
+        if (result.some(item => samePath(item.text, output.text))) continue;
+        result.push({ ...output, generated: true });
+        changed = true;
+      }
+    }
+  }
+  return result;
+}
+
+/** 두 선언의 겹침이다. code별로 겹친 경로·계약 이름을 모은다. */
+function overlapsOf(a, b) {
+  const found = new Map();
+  const add = (code, paths, contracts) => {
+    const entry = found.get(code) ?? { paths: [], contracts: [] };
+    entry.paths.push(...paths);
+    entry.contracts.push(...contracts);
+    found.set(code, entry);
+  };
+  for (const x of a.writes) for (const y of b.writes) {
+    if (pathOverlap(x.cmp, y.cmp)) add(x.generated || y.generated ? 'generated' : 'writes', [x.text, y.text], []);
+  }
+  for (const [writes, reads] of [[a.writes, b.reads], [b.writes, a.reads]]) {
+    for (const x of writes) for (const y of reads) if (pathOverlap(x.cmp, y.cmp)) add('reads', [x.text, y.text], []);
+  }
+  for (const x of a.contracts) for (const y of b.contracts) if (samePath(x, y)) add('contracts', [], [x, y]);
+  return found;
+}
+
+/** 강하게 연결된 묶음(순환)이다. 순환에 든 노드마다 같은 순환의 노드 배열이다. 자기 자신을 선행으로 둔 것도 순환이다. */
+function cyclesOf(nodes, edges) {
+  const index = new Map(), low = new Map(), stack = [], onStack = new Set(), cyclic = new Map();
+  let counter = 0;
+  const visit = node => {
+    index.set(node, counter); low.set(node, counter); counter++;
+    stack.push(node); onStack.add(node);
+    for (const next of edges.get(node)) {
+      if (!index.has(next)) { visit(next); low.set(node, Math.min(low.get(node), low.get(next))); }
+      else if (onStack.has(next)) low.set(node, Math.min(low.get(node), index.get(next)));
+    }
+    if (low.get(node) === index.get(node)) {
+      const members = [];
+      let member;
+      do { member = stack.pop(); onStack.delete(member); members.push(member); } while (member !== node);
+      if (members.length > 1 || edges.get(node).includes(node)) for (const item of members) cyclic.set(item, members);
+    }
+  };
+  for (const node of nodes) if (!index.has(node)) visit(node);
+  return cyclic;
+}
+
+/** 제안 분석이다. 아무것도 쓰지 않는다. */
+function analyze(project, parsed, assigned, request, base) {
+  const memory = path.join(project, '.memory');
+  // 한 번의 분석 안에서만 쓰는 판독 결과다. Phase 폴더, 선행 task.md, 결정·phase 문서별로 둔다.
+  const cache = { phases: new Map(), tasks: new Map(), docs: new Map() };
+  const { rules, entries } = parsed;
+  // 배정된 Task의 쓰기에도 이번 요청의 생성 규칙을 적용한다. 같은 생성물을 다시 만드는 작업을 겹침으로 본다.
+  const assignedScopes = assigned.map(task => ({ ...task, writes: effectiveWrites(task.writes, rules) }));
+  for (const entry of entries) {
+    const same = entries.filter(other => sameTask(other.key, entry.key));
+    if (same.length > 1) holdTask(entry, 'duplicate', { values: same.map(other => `#${other.index + 1}`) });
+    if (entry.writes === null) holdTask(entry, 'writes-unknown');
+    if (entry.contracts === null) holdTask(entry, 'contracts-unknown');
+    if (entry.integrationRequired === null) holdTask(entry, 'integration-unknown');
+    const assignedTo = assigned.filter(task => sameTask(task.key, entry.key));
+    if (assignedTo.length) holdTask(entry, 'already-assigned', { values: assignedTo.map(task => task.workspaceId) });
+    const located = locateTask(memory, entry.key, cache);
+    if (!located.task) { holdTask(entry, located.reason, { paths: located.paths }); continue; }
+    entry.task = located.task;
+    if (located.task.status !== 'pending') holdTask(entry, 'not-pending', { values: [shown(located.task.status)] });
+    const predecessors = predecessorsOf(memory, located.task, cache);
+    entry.after = predecessors.list.map(item => item.key);
+    if (predecessors.missing.length) { holdTask(entry, 'after-missing', { values: predecessors.missing }); continue; }
+    entry.inside = [];
+    for (const item of predecessors.list) {
+      const inside = entries.filter(other => sameTask(other.key, item.key));
+      if (inside.length) entry.inside.push(...inside);
+      else if (item.status !== 'done') holdTask(entry, 'after-pending', { keys: [item.key] });
+    }
+    const contract = contractHashOf(memory, located.task, entry.after, cache);
+    entry.contractHash = contract.hash ?? null;
+    if (contract.missing) holdTask(entry, 'contract-unreadable', { values: [contract.missing] });
+  }
+
+  const graphNodes = entries.filter(entry => entry.inside);
+  const edges = new Map(graphNodes.map(entry => [entry, entry.inside.filter(other => other.inside)]));
+  for (const [entry, members] of cyclesOf(graphNodes, edges)) holdTask(entry, 'cycle', { keys: members.map(member => member.key) });
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const entry of entries) {
+      if (entry.holds.size || !entry.inside?.some(other => other.holds.size)) continue;
+      holdTask(entry, 'after-held');
+      changed = true;
+    }
+  }
+  // 근거는 전파가 끝난 뒤 모은다. 요청 순서에 따라 나중에 보류된 선행이 빠지지 않게 한다.
+  for (const entry of entries) {
+    const found = entry.holds.get('after-held');
+    if (found) found.keys = entry.inside.filter(other => other.holds.size).map(other => other.key);
+  }
+
+  // 선행 관계로 이어진 후보를 한 묶음으로 둔다. 묶음 안은 선행이 먼저, 그 밖에는 요청 순서다.
+  const ready = entries.filter(entry => !entry.holds.size);
+  const group = new Map(ready.map(entry => [entry, entry]));
+  const find = entry => group.get(entry) === entry ? entry : find(group.get(entry));
+  for (const entry of ready) for (const other of entry.inside) group.set(find(entry), find(other));
+  const components = new Map();
+  for (const entry of ready) {
+    const root = find(entry);
+    components.set(root, [...components.get(root) ?? [], entry]);
+  }
+  const streams = [...components.values()].map(members => {
+    const ordered = [];
+    const left = new Set(members);
+    while (left.size) {
+      const next = [...left].filter(entry => entry.inside.every(other => !left.has(other))).sort((a, b) => a.index - b.index)[0];
+      ordered.push(next);
+      left.delete(next);
+    }
+    const tasks = ordered.map(entry => ({ entry, writes: entry.effective }));
+    // 묶음의 범위는 글자가 같은 경로·이름을 한 번만 둔다(생성 규칙으로 더해진 것은 따로 센다). 겹침 판정은 같다.
+    const distinct = (items, label) => [...new Map(items.map(item => [label(item), item])).values()];
+    return {
+      tasks,
+      first: ordered[0].index,
+      scope: { writes: distinct(tasks.flatMap(item => item.writes), item => `${item.generated}\0${item.text}`),
+        reads: distinct(ordered.flatMap(entry => entry.reads), item => item.text),
+        contracts: distinct(ordered.flatMap(entry => entry.contracts), name => name) },
+    };
+  }).sort((a, b) => a.first - b.first);
+
+  const chosen = [];
+  for (const [position, stream] of streams.entries()) {
+    const conflicts = [];
+    for (const task of assignedScopes) {
+      const found = overlapsOf(stream.scope, task);
+      if (!found.size) continue;
+      const all = [...found.values()];
+      conflicts.push({ code: 'assigned', with: taskKeyOf(task.key), paths: sortedTexts(all.flatMap(item => item.paths)),
+        contracts: sortedTexts(all.flatMap(item => item.contracts)) });
+    }
+    for (const other of chosen) {
+      const found = overlapsOf(stream.scope, streams[other].scope);
+      for (const code of conflictOrder) {
+        const item = found.get(code);
+        if (item) conflicts.push({ code, with: other, paths: sortedTexts(item.paths), contracts: sortedTexts(item.contracts) });
+      }
+    }
+    stream.state = conflicts.length ? 'waiting' : 'candidate';
+    stream.conflicts = conflicts;
+    if (!conflicts.length) chosen.push(position);
+  }
+
+  const proposed = chosen.length >= 2;
+  const parent = path.dirname(project);
+  const output = streams.map(stream => {
+    const tasks = stream.tasks.map((item, order) => ({
+      key: taskKeyOf(item.entry.key),
+      revision: item.entry.task.revision,
+      contractHash: item.entry.contractHash,
+      order: order + 1,
+      after: item.entry.after.map(taskKeyOf).sort(keyOrder),
+      writes: sortedTexts(item.writes.map(write => write.text)),
+      generated: sortedTexts(item.writes.filter(write => write.generated).map(write => write.text)),
+      reads: sortedTexts(item.entry.reads.map(read => read.text)),
+      contracts: sortedTexts(item.entry.contracts),
+      integrationRequired: item.entry.integrationRequired,
+    }));
+    let space = null;
+    if (proposed && stream.state === 'candidate') {
+      const first = tasks[0].key;
+      const workspaceId = digest(Buffer.from([request.batchId, first.planId, first.phaseId, first.taskId].join('\0'), 'utf8')).slice(0, 32);
+      space = { workspaceId, role: 'worker', path: path.join(parent, `${path.basename(project)}.worktrees`, request.batchId, workspaceId),
+        branch: `prj/task/${request.batchId}/${workspaceId}`, disposable: false, autoRemove: false };
+    }
+    return { state: stream.state, tasks, conflicts: stream.conflicts, space };
+  });
+  const spaces = output.filter(stream => stream.space).map(stream => ({ ...stream.space, tasks: stream.tasks }));
+  return {
+    status: proposed ? 'proposed' : 'none',
+    reason: proposed ? null : chosen.length ? 'single-stream' : 'no-candidates',
+    base,
+    batchId: request.batchId,
+    proposalHash: proposed ? hashOf({ version: 1, base, batchId: request.batchId, spaces }) : null,
+    streams: output,
+    held: entries.filter(entry => entry.holds.size).map(heldItem),
+  };
+}
+
+const analysisUsage = (args, name) => args.length !== 3 || args[0] !== name || typeof args[1] !== 'string' || args[1].includes('\0') ||
+  !path.isAbsolute(args[1]);
+const outcomeOf = caught => caught instanceof Outcome ? caught : caught instanceof Stop ? fromStop(caught) : broken('internal');
+
+/**
+ * 계획 때 병렬로 시작할 수 있는 Task 묶음을 제안한다. 제안은 배정이나 승인이 아니다.
+ * @param {string[]} args ['propose', 프로젝트 절대 경로, 요청 파일 절대 경로]
+ */
+export function propose(args) {
+  const empty = { status: 'blocked', reason: null, base: null, batchId: null, proposalHash: null, streams: [], held: [] };
+  try {
+    if (analysisUsage(args, 'propose')) throw broken('usage');
+    const project = projectPath(args[1]);
+    const request = readAnalysisRequest(args[2], proposeKeys);
+    const parsed = checkProposeRequest(request);
+    const space = analysisSpace(project);
+    if (space.mode !== 'single' && space.mode !== 'root') throw blocked('not-root');
+    const base = baseCommit(project, request.base);
+    const assignment = space.mode === 'root' ? readAssignments(space.control, space.rootId) : { batches: [], assigned: [] };
+    if (assignment.batches.includes(request.batchId)) throw invalid('request');
+    return { exit: 0, result: analyze(project, parsed, assignment.assigned, request, base) };
+  } catch (caught) {
+    const outcome = outcomeOf(caught);
+    return { exit: exitOf(outcome.status), result: { ...empty, status: outcome.status, reason: outcome.reason } };
+  }
+}
+
+/**
+ * 새 Task나 바뀐 Task의 선언과 루트에 배정된 Task를 대조해 다시 확인할 대상을 찾는다.
+ * @param {string[]} args ['impact', 프로젝트 절대 경로, 요청 파일 절대 경로]
+ */
+export function impact(args) {
+  const empty = { status: 'blocked', reason: null, assigned: 0, related: [] };
+  try {
+    if (analysisUsage(args, 'impact')) throw broken('usage');
+    const project = projectPath(args[1]);
+    const { rules, entries: tasks } = checkImpactRequest(readAnalysisRequest(args[2], impactKeys));
+    const space = analysisSpace(project);
+    if (space.mode === 'single') return { exit: 0, result: { ...empty, status: 'not-managed' } };
+    if (space.mode !== 'root') throw blocked('not-root');
+    const { assigned } = readAssignments(space.control, space.rootId);
+    const related = [];
+    for (const declared of assigned) {
+      // 요청과 같은 생성 규칙을 배정 쪽 쓰기에도 적용해 실효 쓰기로 비교한다.
+      const task = { ...declared, writes: effectiveWrites(declared.writes, rules) };
+      const found = new Map();
+      const add = (code, paths, contracts) => {
+        const entry = found.get(code) ?? { paths: [], contracts: [] };
+        entry.paths.push(...paths);
+        entry.contracts.push(...contracts);
+        found.set(code, entry);
+      };
+      for (const item of tasks) {
+        if (item.key && sameTask(item.key, task.key)) add('same-task', [], []);
+        if (item.writes === null || item.contracts === null) add('unknown-scope', [], []);
+        for (const x of item.writes ?? []) {
+          for (const y of task.writes) if (pathOverlap(x.cmp, y.cmp)) add('writes', [x.text, y.text], []);
+          for (const y of task.reads) if (pathOverlap(x.cmp, y.cmp)) add('reads-changed', [x.text, y.text], []);
+        }
+        for (const x of item.reads) for (const y of task.writes) if (pathOverlap(x.cmp, y.cmp)) add('depends-on', [x.text, y.text], []);
+        for (const x of item.contracts ?? []) for (const y of task.contracts) if (samePath(x, y)) add('contracts', [], [x, y]);
+      }
+      if (!found.size) continue;
+      const reasons = impactOrder.filter(code => found.has(code)).map(code => ({ code, paths: sortedTexts(found.get(code).paths),
+        contracts: sortedTexts(found.get(code).contracts) }));
+      related.push({ key: task.key, workspaceId: task.workspaceId, reasons });
+    }
+    return { exit: 0, result: { status: 'checked', reason: null, assigned: assigned.length, related } };
+  } catch (caught) {
+    const outcome = outcomeOf(caught);
+    return { exit: exitOf(outcome.status), result: { ...empty, status: outcome.status, reason: outcome.reason } };
+  }
+}
+
 // 가져오기만 하면 실행하지 않는다. 링크·junction으로 설치된 경로에서 직접 실행해도 실제 경로로 대조한다.
 const invoked = (() => {
   try {
@@ -1886,7 +2796,8 @@ const invoked = (() => {
 })();
 if (invoked) {
   const args = process.argv.slice(2);
-  const { exit, result } = args[0] === 'write' ? write(args) : args[0] === 'status' ? status(args) : inspect(args);
+  const commands = { write, status, propose, impact };
+  const { exit, result } = (Object.hasOwn(commands, args[0]) ? commands[args[0]] : inspect)(args);
   process.stdout.write(JSON.stringify(result) + '\n');
   process.exitCode = exit;
 }

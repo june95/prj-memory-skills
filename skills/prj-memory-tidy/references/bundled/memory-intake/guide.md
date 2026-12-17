@@ -17,6 +17,7 @@ description: Register a clear change, bug, or issue as a .memory task without im
 2. [analysis](../memory-execute/references/analysis.md#problem)로 Source·기대 동작·scope·AC·검증 경로를 확인한다. 원하는 동작이 명확한 버그는 코드 조사부터 하며 원인을 사용자에게 추측하게 하지 않는다.
 3. 버그의 [Bug Investigation](../memory-execute/references/conventions.md#bug-investigation)을 실제 관찰 수준으로 작성한다. 재현과 원인 확신을 독립 판단하고 로그 출처·환경·한계를 보존한다.
 4. 등록 중 제품/테스트/설정/index를 바꾸는 재현 명령은 실행하지 않는다. 부족한 재현 정보나 중요한 실제 결정만 질문한다.
+5. 제어 폴더(`.memory/worktrees/`)가 있으면 [판별](../memory-execute/references/worktrees.md#identity)한다. 작업·통합 공간이면 등록하지 않는다. 새 Task와 공통 설계 변경은 루트에서 확정하도록 안내하고 멈춘다. 배정되지 않은 새 Task를 그 공간에서 시작하지 않는다.
 
 ## Clarity Gate
 
@@ -39,6 +40,7 @@ description: Register a clear change, bug, or issue as a .memory task without im
 5. 새 기능·화면을 직접 청사진으로 등록할 때도 같은 Planning Boundaries의 재사용 확인을 확정 전에 수행한다. 후보·실제 사용처와 재사용/확장/신규 작성의 판단 근거를 Implementation에 남기며, 후보 없음과 조사 실패·미확인을 구별한다.
 6. Task 안의 AC ID가 서로 다르고 조건·기대 결과가 해당 Task에 맞는지 확인한다. 공통 command/cwd는 [Phase Common Validation](../memory-execute/references/templates.md#common-validation)을 참조한다. 명령을 확인할 때는 [계획·등록 규약](../memory-execute/references/conventions.md#registration-and-planning)의 읽기 전용 확인 방식을 쓰고, 확인할 수 없으면 Validation에 이유를 적는다. 커밋 제목 첫 줄은 72자 이하인지 확인한다.
 7. task.md를 쓴 뒤 [Task 기록 검사](../memory-execute/references/commit-check.md#task-기록-검사)를 registration 모드로 실행한다. 찾은 문제는 task.md를 고쳐 다시 실행하고, exit 0이 되기 전에는 등록 완료로 보고하지 않는다. exit 2이거나 실행하지 못하면 원인과 함께 등록 미완료로 보고한다.
+8. 루트 공간이면 새 Task(또는 Revision으로 바꾼 Task)의 선언된 쓰기 파일·읽기 전용 참조·공유 계약과 프로젝트의 생성 규칙으로 [영향 확인](../memory-execute/references/worktrees.md#영향-확인)을 한다. 관련된 배정 Task와 이유만 보고한다. 배정·current·브랜치·워크트리를 바꾸지 않고, 관련 Task의 재확인은 사용자가 정한다. 제어 폴더가 없는 프로젝트에는 배정이 없으므로 이 확인을 하지 않는다. 새 병렬 배정 제안은 계획에서 한다.
 
 운영 반영 요청이나 기존 Plan에서 운영 반영이 필요한 변경을 등록할 때는 [반영 Task 계약](../memory-plan/guide.md#deployment-task-contract)을 적용한다. 프로젝트 지침·프로필·배포 문서에서 확인된 대상 환경과 반영 필요를 근거로 별도 반영 Task를 두고, 해당 구현 Task 뒤에 실제 의존 링크를 둔다. 이미 준비된 커밋을 직접 반영하는 요청이라면 실제 확인한 커밋 출처를 적고 없는 선행 Task를 만들지 않는다. 반영 필요나 환경이 미확인이면 확인할 내용을 보고한다. 등록은 반영 실행 승인이 아니다.
 
@@ -52,6 +54,6 @@ description: Register a clear change, bug, or issue as a .memory task without im
 
 ## Report
 
-[Reporting](../memory-execute/references/conventions.md#reporting)으로 배치·분할·workflow·근거·활성화 여부·다음 행동을 설명한다. 버그는 실제 재현/원인 수준·한계·첫 검증을 짧게 보고하고 [prj-memory-execute](../memory-execute/guide.md)를 안내한다.
+[Reporting](../memory-execute/references/conventions.md#reporting)으로 배치·분할·workflow·근거·활성화 여부·영향 확인 결과(루트일 때)·다음 행동을 설명한다. 버그는 실제 재현/원인 수준·한계·첫 검증을 짧게 보고하고 [prj-memory-execute](../memory-execute/guide.md)를 안내한다.
 
 새로 만든 Task마다 [History](../memory-execute/references/conventions.md#history)에 등록 기록(`task-registered-<plan-id>-<task-id>`)을 그 절의 도우미로 남긴다. 기존 Task를 고쳐 Blueprint Revision을 올렸으면 `task-revision` 기록이다. planner가 같은 Task의 등록 기록을 이미 남겼으면 다시 쓰지 않는다. 범위 밖 작업을 자동 등록하지 않는다.
