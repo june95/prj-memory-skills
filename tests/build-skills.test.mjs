@@ -1831,7 +1831,7 @@ test('history helper titles and exit codes match the conventions History section
   // 문서의 exit 1·2 코드 목록이 도우미가 만드는 코드와 같다. 대문자 파일 오류 코드(ENOENT 등)는 fs가 주는 값이라 빼고 본다.
   const listed = exit => [...section.slice(section.indexOf('exit ' + exit + '(')).split('\n')[0].matchAll(/`([a-z0-9-]+)`\(/g)].map(match => match[1]);
   assert.equal(listed(1).length, 9);
-  assert.equal(listed(2).length, 8);
+  assert.equal(listed(2).length, 9);
   const source = read(helper);
   const made = pattern => [...new Set([...source.matchAll(pattern)].map(match => match[1]))].sort();
   assert.deepEqual([...listed(1)].sort(), made(/\bcode: '([a-z0-9-]+)'/g));
@@ -2000,6 +2000,25 @@ test('history helper refuses links and bad input with exit 2 and writes nothing'
   assert.equal(result.record, 5);
   assert.match(read(path.join(memory, result.file)), /^# \d{4}-\d{2}-\d{2}\n\n## \[기록 5\] task-done-/);
   assert.deepEqual(fs.readdirSync(history).filter(name => !name.endsWith('.md')), []);
+});
+
+test('history helper refuses a managed workspace (control folder present) and writes nothing', t => {
+  const { memory, run } = historyRunner(t);
+  const history = path.join(memory, 'history');
+  const body = taskEvent('done');
+  // 제어 폴더가 생기면 폴더·파일 어느 형태든 관리 공간이다. 기존 history bytes와 폴더 목록이 그대로다.
+  recordOk(run(body));
+  const before = fs.readdirSync(history).map(name => [name, fs.readFileSync(path.join(history, name))]);
+  for (const make of [() => fs.mkdirSync(path.join(memory, 'worktrees')), () => write(path.join(memory, 'worktrees'), '')]) {
+    make();
+    const result = run(body);
+    assert.equal(result.status, 2, result.stdout + result.stderr);
+    assert.deepEqual(result.json, { status: 'error', error: { code: 'managed-workspace' } });
+    assert.deepEqual(fs.readdirSync(history).map(name => [name, fs.readFileSync(path.join(history, name))]), before);
+    fs.rmSync(path.join(memory, 'worktrees'), { recursive: true });
+  }
+  // 제어 폴더가 없으면 같은 호출이 그대로 이어서 번호를 매긴다.
+  assert.equal(recordOk(run(body)).record, 2);
 });
 
 test('history helper stops on other writes and failures and removes what it made', t => {

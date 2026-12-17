@@ -70,6 +70,8 @@ const bundledCheckers = new Set(['memory-execute/references/check-validation-map
   'memory-execute/references/check-task-record.mjs', 'memory-execute/references/review-line-stamp.mjs',
   'memory-execute/references/append-history.mjs', 'memory-execute/references/working-files.mjs',
   'memory-execute/references/worktrees.mjs']);
+/** 검사기가 같은 폴더에서 가져오는 다른 검사기다. 가져오는 검사기를 배포하면 함께 같은 폴더에 둔다. */
+const checkerImports = new Map([['memory-execute/references/worktrees.mjs', ['memory-execute/references/append-history.mjs']]]);
 
 /** 기존 metadata의 명시 allowlist만 읽는다. source를 재귀 복사하지 않는다. */
 function inputs(repository) {
@@ -193,6 +195,9 @@ function skillDocuments(documents, name) {
     let text = documents.get(entry);
     if (Buffer.isBuffer(text)) {
       output.set(destination, text);
+      for (const dependency of checkerImports.get(entry) ?? []) {
+        if (path.posix.dirname(visit(dependency)) !== path.posix.dirname(destination)) throw new Error('검사기 의존 경로 충돌: ' + dependency);
+      }
       return destination;
     }
     if (entry.endsWith('/SKILL.md')) text = publicFrontmatter(text, entry.split('/')[0]);

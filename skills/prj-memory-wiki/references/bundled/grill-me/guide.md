@@ -31,7 +31,7 @@ description: Resolve material requirements and design choices one question at a 
 
 [Decision Fields](../memory-execute/references/conventions.md#decision-fields)에 따라 새 결정에는 적용 기능·모듈·상황을 `Applies to`로 반드시 적는다. 선택지를 제시해 확정한 결정에는 `Alternatives`로 미선택 대안과 사용자가 말한 이유 또는 제시한 장단점을 적고, 말하지 않은 기각 이유를 만들지 않는다. 예전 결정을 대체하면 새 결정에 `Supersedes`를, 옛 결정의 해당 DNN에 `Superseded by` 한 줄을 남긴다. 실제 조건이 있을 때만 `Revisit When`을 추가하고 빈 항목이나 가상의 조건을 만들지 않는다. 기존 결정의 명시 수정은 그 범위에 한정하며 과거 기록을 일괄 변환하지 않는다.
 
-저장 양식은 공용 [Decision Entry](../memory-execute/references/templates.md#decision-entry)를 사용한다.
+저장 양식은 공용 [Decision Entry](../memory-execute/references/templates.md#decision-entry)를 사용한다. 제어 폴더가 있는 공간이면 결정 저장과 history를 [쓰기 관문](../memory-execute/references/worktrees.md#writes)의 `plan` 요청으로 한다.
 
 미해결 중요한 결정은 Confirmed로 저장하지 않는다. 제품/공유 정본·staging·commit·active 전환은 하지 않으며 다음은 [prj-memory-plan](../memory-plan/guide.md) 또는 기존 등록 맥락의 [prj-memory-intake](../memory-intake/guide.md)로 안내한다.
 

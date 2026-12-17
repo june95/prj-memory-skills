@@ -1,0 +1,978 @@
+import test, { before, after, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import crypto from 'node:crypto';
+import { spawn, spawnSync } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+// 쓰기 관문(worktrees.md의 Writes) 회귀. 모든 자료는 OS 임시 폴더의 격리 저장소에서만 만든다.
+const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const references = path.join(repository, '.agents/skills/memory-execute/references');
+const helperSource = path.join(references, 'worktrees.mjs');
+const historySource = path.join(references, 'append-history.mjs');
+const helperUrl = pathToFileURL(helperSource).href;
+// 훅을 등록하기 전에 가져온다. 가져오는 동안 테스트 실행이 시작되면 아래 상수가 아직 초기화되지 않았다.
+const gateModule = await import(helperUrl);
+
+const id = () => crypto.randomBytes(16).toString('hex');
+const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+const json = value => JSON.stringify(value, null, 2) + '\n';
+const put = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
+const sleep = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const today = (date = new Date()) => `${String(date.getFullYear()).padStart(4, '0')}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+
+const planId = '2026-01-01-demo';
+const phaseId = 'P01-core';
+const phaseDir = `phases/${planId}/${phaseId}`;
+const tasks = {
+  a: { key: { planId, phaseId, taskId: 'P01-T01' }, dir: `${phaseDir}/T01-alpha` },
+  b: { key: { planId, phaseId, taskId: 'P01-T02' }, dir: `${phaseDir}/T02-beta` },
+  c: { key: { planId, phaseId, taskId: 'P01-T03' }, dir: `${phaseDir}/T03-gamma` },
+};
+const taskDoc = (key, status = 'pending') =>
+  `# Task: ${key.taskId}\n\n## Metadata\n\n- Plan ID: ${key.planId}\n- Phase ID: ${key.phaseId}\n- Task ID: ${key.taskId}\n- Type: test\n\n## Status: ${status}\n`;
+const historyPrefix = '# 2026-01-01\n\n## [기록 4] activity-decision-2026-01-01-demo\n\n- Target: seed\n- Result: seed\n- Status: 완료\n\n' +
+  '## [기록 5] activity-decision-2026-01-01-demo\n\n- Target: seed\n- Result: seed\n- Status: 완료\n';
+const decisionBody = (note = 'note') => `title: activity-decision-${planId}\n- Target: ${note}\n- Result: recorded\n- Status: 완료\n`;
+const taskDoneBody = key => `title: task-done-${key.planId}-${key.taskId}\n- Task: ${key.taskId}\n- Result: done\n- Evidence: test\n- Status: 완료\n`;
+
+// 별도 프로세스에서 관문을 부른다. once: 요청 하나를 지정한 단계에서 강제 종료한다. race: 시작 신호에 맞춰 분석·요청·재시도를 반복한다.
+const runnerSource = `
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+const [helperUrl, configFile] = process.argv.slice(2);
+const { write } = await import(helperUrl);
+const config = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+const sleep = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+const retry = action => { for (let i = 0; ; i++) { try { return action(); } catch (error) { if (i > 50) throw error; sleep(5); } } };
+if (config.mode === 'once') {
+  const hooks = { onStep(name, detail) {
+    const kill = config.kill;
+    if (kill && name === kill.step && (kill.path === undefined || detail?.path === kill.path)) process.kill(process.pid, 'SIGKILL');
+  } };
+  process.stdout.write(JSON.stringify(write(['write', config.project, config.request], hooks)));
+} else {
+  const build = () => {
+    const registry = retry(() => JSON.parse(fs.readFileSync(config.registry, 'utf8')));
+    const files = config.files.map(item => {
+      const target = path.join(config.memory, ...item.path.split('/'));
+      const before = retry(() => { try { return hash(fs.readFileSync(target)); } catch (error) { if (error.code === 'ENOENT') return null; throw error; } });
+      const source = path.join(config.dir, crypto.randomBytes(8).toString('hex') + '.src');
+      fs.writeFileSync(source, item.text);
+      return { path: item.path, before, after: hash(Buffer.from(item.text)), source };
+    });
+    const value = { version: 1, operationId: crypto.randomBytes(16).toString('hex'), workspaceId: config.workspaceId, kind: config.kind,
+      generation: registry.generation, session: config.session, replaces: null, task: config.task, files, folders: [], history: config.history };
+    const file = path.join(config.dir, value.operationId + '.json');
+    fs.writeFileSync(file, JSON.stringify(value));
+    return file;
+  };
+  const hooks = { onStep(name) {
+    if (name === 'locked') {
+      try { fs.mkdirSync(config.sentinel); } catch { fs.appendFileSync(config.violations, 'enter ' + process.pid + '\\n'); }
+      fs.appendFileSync(config.trace, 'enter ' + config.name + '\\n');
+      sleep(40);
+    }
+    if (name === 'releasing') {
+      fs.appendFileSync(config.trace, 'leave ' + config.name + '\\n');
+      try { fs.rmdirSync(config.sentinel); } catch { fs.appendFileSync(config.violations, 'leave ' + process.pid + '\\n'); }
+    }
+  } };
+  while (!fs.existsSync(config.go)) sleep(2);
+  const attempts = { busy: 0, stale: 0 };
+  let file = null;
+  let result = null;
+  for (let i = 0; i < 2000 && !result; i++) {
+    file ??= build();
+    const out = write(['write', config.project, file], hooks);
+    if (out.result.status === 'applied') result = { ...out.result, attempts };
+    else if (out.result.status === 'busy') { attempts.busy++; sleep(5 + Math.floor(Math.random() * 20)); }
+    else if (out.result.status === 'stale') { attempts.stale++; file = null; }
+    else result = { failed: out.result, attempts };
+  }
+  process.stdout.write(JSON.stringify(result ?? { failed: 'exhausted', attempts }));
+}
+`;
+
+let fx;
+
+function isolatedEnv(globalConfig) {
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) if (/^GIT_/i.test(key)) delete env[key];
+  return { ...env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: globalConfig };
+}
+
+function makeGit(env) {
+  return (cwd, ...args) => {
+    const result = spawnSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'init.defaultBranch=main', ...args],
+      { cwd, env, encoding: 'utf8', windowsHide: true, timeout: 30000 });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, args.join(' ') + ': ' + result.stderr);
+    return result.stdout;
+  };
+}
+
+/** 링크를 따라가지 않고 폴더 아래 파일 내용 지문을 모은다. */
+function snapshot(root) {
+  const result = {};
+  (function walk(directory) {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      const file = path.join(directory, entry.name);
+      const key = path.relative(root, file);
+      if (entry.isSymbolicLink()) result[key] = 'link';
+      else if (entry.isDirectory()) { result[key + path.sep] = 'directory'; walk(file); }
+      else result[key] = hash(fs.readFileSync(file));
+    }
+  })(root);
+  return result;
+}
+
+/** 루트 `.memory`의 초기 기록이다. registry는 따로 둔다. */
+function seedMemory(memory) {
+  put(path.join(memory, 'current.md'), '# Current\n\n## Active Task\n\n- 없음\n');
+  put(path.join(memory, 'plans', `${planId}.md`), `# Plan\n\n- Plan ID: ${planId}\n- Status: in_progress\n`);
+  put(path.join(memory, 'plans', '2026-01-02-other.md'), '# Plan\n\n- Plan ID: 2026-01-02-other\n');
+  put(path.join(memory, ...phaseDir.split('/'), 'phase.md'), `# Phase\n\n- Phase ID: ${phaseId}\n`);
+  for (const task of Object.values(tasks)) put(path.join(memory, ...task.dir.split('/'), 'task.md'), taskDoc(task.key));
+  put(path.join(memory, ...tasks.a.dir.split('/'), 'work', 'scratch.txt'), 'scratch\n');
+  put(path.join(memory, 'decisions', `${planId}.md`), '# Decision\n');
+  put(path.join(memory, 'history', '2026-01-01.md'), historyPrefix);
+}
+
+before(() => {
+  const parent = fs.realpathSync.native(os.tmpdir());
+  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(parent, 'grill-worktree-writes-')));
+  const globalConfig = path.join(base, 'global.gitconfig');
+  put(globalConfig, '');
+  const env = isolatedEnv(globalConfig);
+  // 같은 프로세스에서 부르는 관문도 사용자 Git 설정을 읽지 않게 한다(이 테스트 프로세스 전용).
+  for (const key of Object.keys(process.env)) if (/^GIT_/i.test(key)) delete process.env[key];
+  Object.assign(process.env, { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: globalConfig });
+  const git = makeGit(env);
+  const root = path.join(base, 'repo');
+  fs.mkdirSync(root);
+  git(root, 'init', '-q');
+  put(path.join(root, '.gitignore'), '/.memory/\n');
+  put(path.join(root, 'README.md'), 'fixture\n');
+  git(root, 'add', '.gitignore', 'README.md');
+  git(root, 'commit', '-q', '-m', 'init');
+  const rootId = id(), batchId = id(), workerId = id();
+  const worker = path.join(base, 'repo.worktrees', 'worker');
+  const workerBranch = `prj/task/${batchId}/${workerId}`;
+  fs.mkdirSync(path.dirname(worker));
+  git(root, 'worktree', 'add', '-q', '-b', workerBranch, worker);
+  const repositoryId = id();
+  git(root, 'config', '--local', 'prjMemory.repositoryId', repositoryId);
+  const registry = {
+    version: 1, rootId, rootPath: root, commonDir: fs.realpathSync.native(path.join(root, '.git')), repositoryId, generation: 0,
+    batches: [{ batchId, spaces: [
+      { workspaceId: rootId, role: 'root', path: root, branch: 'main' },
+      { workspaceId: workerId, role: 'worker', path: worker, branch: workerBranch },
+    ] }],
+  };
+  const templates = path.join(base, 'templates');
+  const rootTemplate = path.join(templates, 'root');
+  seedMemory(rootTemplate);
+  put(path.join(rootTemplate, 'worktrees', 'registry.json'), json(registry));
+  const workerTemplate = path.join(templates, 'worker');
+  seedMemory(workerTemplate);
+  put(path.join(workerTemplate, 'worktrees', 'identity.json'), json({ version: 1, rootId, rootPath: root, batchId, workspaceId: workerId, role: 'worker' }));
+
+  // 제어 폴더가 없는 저장소(기존 단일 흐름)다.
+  const plain = path.join(base, 'plain');
+  fs.mkdirSync(plain);
+  git(plain, 'init', '-q');
+  put(path.join(plain, '.gitignore'), '/.memory/\n');
+  seedMemory(path.join(plain, '.memory'));
+
+  const runner = path.join(base, 'runner.mjs');
+  put(runner, runnerSource);
+  fx = { base, env, root, worker, plain, rootId, workerId, rootTemplate, workerTemplate, runner, memory: path.join(root, '.memory'),
+    workerMemory: path.join(worker, '.memory'), requests: path.join(base, 'requests'), sources: path.join(base, 'sources'), counter: 0 };
+  fs.mkdirSync(fx.requests);
+  fs.mkdirSync(fx.sources);
+});
+
+after(() => {
+  if (fx?.base) fs.rmSync(fx.base, { recursive: true, force: true });
+});
+
+/** 각 테스트는 같은 초기 `.memory`에서 시작한다. */
+beforeEach(() => {
+  for (const [memory, template] of [[fx.memory, fx.rootTemplate], [fx.workerMemory, fx.workerTemplate]]) {
+    fs.rmSync(memory, { recursive: true, force: true });
+    fs.cpSync(template, memory, { recursive: true });
+  }
+});
+
+const memoryFile = (rel, memory = fx.memory) => path.join(memory, ...rel.split('/'));
+const digestOf = (rel, memory = fx.memory) => {
+  try { return hash(fs.readFileSync(memoryFile(rel, memory))); }
+  catch { return null; }
+};
+const read = (rel, memory = fx.memory) => fs.readFileSync(memoryFile(rel, memory), 'utf8');
+const exists = (rel, memory = fx.memory) => fs.existsSync(memoryFile(rel, memory));
+const generation = () => JSON.parse(read('worktrees/registry.json')).generation;
+
+function source(text) {
+  const file = path.join(fx.sources, `s${++fx.counter}.txt`);
+  put(file, text);
+  return { source: file, after: hash(Buffer.from(text)) };
+}
+const change = (rel, text, memory = fx.memory) => ({ path: rel, before: digestOf(rel, memory), ...source(text) });
+const removal = (rel, memory = fx.memory) => ({ path: rel, before: digestOf(rel, memory), after: null, source: null });
+function bodyFile(text) {
+  const file = path.join(fx.sources, `b${++fx.counter}.txt`);
+  put(file, text);
+  return file;
+}
+/** 요청 파일을 만든다. 기본은 루트의 task 요청이고, generation은 지금 세대다. */
+function request(fields = {}) {
+  const value = { version: 1, operationId: id(), workspaceId: fx.rootId, kind: 'task', generation: generation(), session: null, replaces: null,
+    task: null, files: [], folders: [], history: null, ...fields };
+  const file = path.join(fx.requests, `r${++fx.counter}.json`);
+  put(file, typeof fields.raw === 'string' ? fields.raw : json(value));
+  return { file, value };
+}
+const run = (req, project = fx.root, hooks) => gateModule.write(['write', project, req.file], hooks);
+const status = (project = fx.root) => gateModule.status(['status', project]);
+
+function applied(out) {
+  assert.equal(out.result.status, 'applied', JSON.stringify(out.result));
+  assert.equal(out.exit, 0);
+  return out.result;
+}
+
+function startSession(key = tasks.a.key) {
+  const session = id();
+  applied(run(request({ kind: 'session-start', session, task: key })));
+  return session;
+}
+
+/** history 전체의 [기록 N] 제목이다. */
+function records(memory = fx.memory) {
+  const dir = path.join(memory, 'history');
+  const found = [];
+  for (const name of fs.readdirSync(dir).filter(name => name.endsWith('.md')).sort()) {
+    for (const match of fs.readFileSync(path.join(dir, name), 'utf8').matchAll(/^## \[기록 (\d+)\] (.+)$/gm)) found.push([Number(match[1]), match[2]]);
+  }
+  return found;
+}
+
+/** 관문이 남기는 임시·대기 파일(pending·잠금 임시 파일·이양 기록)을 모은다. */
+function leftovers(memory = fx.memory) {
+  const found = [];
+  (function walk(directory) {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      const file = path.join(directory, entry.name);
+      if (entry.isDirectory()) walk(file);
+      else if (/\.pending$|\.tmp$|^takeover-|^writer\.lock$/.test(entry.name)) found.push(path.relative(memory, file));
+    }
+  })(memory);
+  return found.sort();
+}
+
+
+function configFile(config) {
+  const file = path.join(fx.requests, `c${++fx.counter}.json`);
+  put(file, JSON.stringify(config));
+  return file;
+}
+
+/** 요청 하나를 별도 프로세스에서 실행해 kill 단계에서 강제 종료한다. 종료되면 출력이 없다. */
+function crashAt(req, kill, project = fx.root) {
+  const result = spawnSync(process.execPath, [fx.runner, helperUrl, configFile({ mode: 'once', project, request: req.file, kill })],
+    { env: fx.env, encoding: 'utf8', windowsHide: true, timeout: 120000 });
+  assert.equal(result.stdout, '', `not killed at ${kill.step}: ${result.stdout} ${result.stderr}`);
+  assert.notEqual(result.status, 0);
+}
+
+/** 강제 종료한 PID를 다른 프로세스가 곧바로 다시 쓰면 소유자 종료를 확인할 수 없다(running). 그때만 잠시 뒤 다시 부른다. */
+function retryAfterCrash(req, project = fx.root) {
+  for (let attempt = 0; ; attempt++) {
+    const out = run(req, project);
+    if (out.result.status !== 'busy' || out.result.reason !== 'running' || attempt > 40) return out;
+    sleep(50);
+  }
+}
+
+function taskWrite(session, extra = {}) {
+  return request({
+    kind: 'task', session, task: tasks.a.key,
+    files: [change(`${tasks.a.dir}/report.md`, '# Report\n'), change(`${tasks.a.dir}/task.md`, taskDoc(tasks.a.key, 'in_progress'))],
+    history: bodyFile(taskDoneBody(tasks.a.key)),
+    ...extra,
+  });
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// AC3: 관리 공간의 쓰기 종류, 기존 호출 호환, 읽기 전용 요청
+
+test('unmanaged workspace: write returns not-managed and writes nothing; status reports single', () => {
+  const memory = path.join(fx.plain, '.memory');
+  const before = snapshot(fx.plain);
+  const req = request({ workspaceId: id(), kind: 'history', generation: null, history: bodyFile(decisionBody()) });
+  const out = run(req, fx.plain);
+  assert.deepEqual(out, { exit: 1, result: { status: 'blocked', reason: 'not-managed', operation: null, record: null, generation: null, files: null } });
+  assert.deepEqual(status(fx.plain), { exit: 0, result: { mode: 'single', workspaceId: null, generation: null, lock: null, journal: null, session: null, reason: null } });
+  assert.deepEqual(snapshot(fx.plain), before);
+  assert.deepEqual(leftovers(memory), []);
+});
+
+test('append-history keeps its CLI in unmanaged workspaces and refuses managed ones without writing', () => {
+  const plainMemory = path.join(fx.plain, '.memory');
+  const body = bodyFile(decisionBody('cli'));
+  const plainBefore = fs.readFileSync(path.join(plainMemory, 'history', '2026-01-01.md'));
+  const unmanaged = spawnSync(process.execPath, [historySource, plainMemory, body], { env: fx.env, encoding: 'utf8', windowsHide: true });
+  assert.equal(unmanaged.status, 0, unmanaged.stdout + unmanaged.stderr);
+  const output = JSON.parse(unmanaged.stdout);
+  assert.equal(output.record, 6);
+  assert.match(output.file, /^history\/\d{4}-\d{2}-\d{2}\.md$/);
+  assert.deepEqual(Object.keys(output), ['record', 'file']);
+  assert(fs.readFileSync(path.join(plainMemory, 'history', '2026-01-01.md')).equals(plainBefore));
+  fs.rmSync(path.join(plainMemory, ...output.file.split('/')));
+
+  const before = snapshot(fx.memory);
+  const managed = spawnSync(process.execPath, [historySource, fx.memory, body], { env: fx.env, encoding: 'utf8', windowsHide: true });
+  assert.equal(managed.status, 2);
+  assert.deepEqual(JSON.parse(managed.stdout), { status: 'error', error: { code: 'managed-workspace' } });
+  assert.deepEqual(snapshot(fx.memory), before);
+});
+
+test('session-start, task write with history, and generation bump in one exclusive step', () => {
+  const session = startSession();
+  assert.equal(generation(), 1);
+  const stored = JSON.parse(read('worktrees/session.json'));
+  assert.deepEqual(Object.keys(stored), ['version', 'workspaceId', 'sessionId', 'task', 'startedAt', 'startOperation']);
+  assert.equal(stored.sessionId, session);
+  assert.deepEqual(stored.task, tasks.a.key);
+  assert.match(stored.startedAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/);
+
+  const historyBefore = fs.readFileSync(memoryFile('history/2026-01-01.md'));
+  const req = taskWrite(session);
+  const result = applied(run(req));
+  assert.equal(result.record, 6);
+  assert.equal(result.generation, 2);
+  assert.equal(read(`${tasks.a.dir}/report.md`), '# Report\n');
+  assert.equal(read(`${tasks.a.dir}/task.md`), taskDoc(tasks.a.key, 'in_progress'));
+  assert.deepEqual(records().map(([n]) => n), [4, 5, 6]);
+  assert.equal(records().at(-1)[1], `task-done-${planId}-P01-T01`);
+  assert(fs.readFileSync(memoryFile('history/2026-01-01.md')).equals(historyBefore), 'existing history bytes are preserved');
+  assert.deepEqual(leftovers(), []);
+  const journal = JSON.parse(read('worktrees/journal.json'));
+  assert.equal(journal.step, 'done');
+  assert.equal(journal.operationId, req.value.operationId);
+  assert.deepEqual(journal.history, { record: 6, title: `task-done-${planId}-P01-T01` });
+  assert.deepEqual(journal.targets.map(target => target.path).slice(0, 2), [`${tasks.a.dir}/report.md`, `${tasks.a.dir}/task.md`]);
+  assert.deepEqual(journal.targets.slice(-2).map(target => target.path), ['worktrees/registry.json', 'worktrees/applied.json']);
+  assert.deepEqual(JSON.parse(read('worktrees/applied.json')).operations.at(-1).record, 6);
+
+  // 같은 요청을 다시 실행하면 이미 끝난 결과를 확인하고 history를 더하지 않는다.
+  const again = applied(run(req));
+  assert.equal(again.record, 6);
+  assert.equal(again.generation, 2);
+  assert.deepEqual(records().map(([n]) => n), [4, 5, 6]);
+
+  const seen = status();
+  assert.equal(seen.exit, 0);
+  assert.deepEqual(seen.result, { mode: 'root', workspaceId: fx.rootId, generation: 2, lock: null,
+    journal: { operationId: req.value.operationId, step: 'done' }, session: { task: tasks.a.key, startedAt: stored.startedAt }, reason: null });
+  assert(!JSON.stringify(seen).includes(session), 'status does not expose the session id');
+});
+
+test('task writes need the matching session and stay inside the session Task', () => {
+  const noSession = taskWrite(id());
+  assert.equal(run(noSession).result.reason, 'session-mismatch');
+  const session = startSession();
+  assert.equal(run(taskWrite(id())).result.reason, 'session-mismatch');
+  assert.equal(run(taskWrite(session, { task: tasks.b.key })).result.reason, 'session-mismatch');
+  const cases = [
+    [[change(`${tasks.b.dir}/report.md`, 'x\n')], 'task-mismatch'],
+    [[change(`${tasks.a.dir}/task.md`, taskDoc(tasks.b.key))], 'task-mismatch'],
+    [[change('plans/2026-01-02-other.md', '# Plan\n\n- Plan ID: 2026-01-02-other\nchanged\n')], 'task-mismatch'],
+    [[change(`plans/${planId}.md`, '# Plan\n\n- Plan ID: 2026-01-02-other\n')], 'task-mismatch'],
+    [[change(`${phaseDir}/notes.md`, 'x\n')], 'task-mismatch'],
+  ];
+  for (const [files, reason] of cases) {
+    const out = run(request({ kind: 'task', session, task: tasks.a.key, files }));
+    assert.equal(out.result.status, 'blocked', JSON.stringify([files[0].path, out.result]));
+    assert.equal(out.result.reason, reason, files[0].path);
+  }
+  const wrongTitle = run(request({ kind: 'task', session, task: tasks.a.key, files: [change(`${tasks.a.dir}/a.md`, 'a\n')],
+    history: bodyFile(taskDoneBody(tasks.b.key)) }));
+  assert.equal(wrongTitle.result.reason, 'task-mismatch');
+  assert.equal(generation(), 1);
+  // 세션 Task의 파일, 바로 위 phase.md, 같은 Plan ID의 plan, current는 쓸 수 있다.
+  applied(run(request({ kind: 'task', session, task: tasks.a.key, files: [
+    change(`${tasks.a.dir}/evidence/out.txt`, 'ok\n'), change(`${phaseDir}/phase.md`, '# Phase\n\nupdated\n'),
+    change(`plans/${planId}.md`, `# Plan\n\n- Plan ID: ${planId}\n- Status: done\n`), change('current.md', '# Current\n\nactive\n'),
+  ] })));
+  assert.deepEqual(leftovers(), []);
+});
+
+test('result writes for another Task are allowed during a session, never for the session Task', () => {
+  const session = startSession();
+  const own = run(request({ kind: 'result', task: tasks.a.key, files: [change(`${tasks.a.dir}/result.md`, 'r\n')] }));
+  assert.equal(own.result.reason, 'session-active');
+  const other = applied(run(request({ kind: 'result', task: tasks.b.key, files: [change(`${tasks.b.dir}/result.md`, 'r\n')],
+    history: bodyFile(taskDoneBody(tasks.b.key)) })));
+  assert.equal(other.record, 6);
+  assert.equal(read(`${tasks.b.dir}/result.md`), 'r\n');
+  const current = run(request({ kind: 'result', task: tasks.b.key, files: [change('current.md', 'x\n')] }));
+  assert.deepEqual([current.result.status, current.result.reason], ['invalid', 'target']);
+  assert.ok(session);
+});
+
+test('plan, wiki, history and cleanup kinds keep their allowed targets', () => {
+  // plan: current는 세션이 없을 때만, 지우기 없음
+  applied(run(request({ kind: 'plan', files: [change('current.md', '# Current\n\nplanned\n'), change(`decisions/${planId}.md`, '# D\n'),
+    change(`${phaseDir}/T04-delta/task.md`, taskDoc({ planId, phaseId, taskId: 'P01-T04' }))], history: bodyFile(decisionBody()) })));
+  assert.equal(run(request({ kind: 'plan', files: [removal(`decisions/${planId}.md`)] })).result.reason, 'target');
+  assert.equal(run(request({ kind: 'plan', files: [change(`${tasks.a.dir}/report.md`, 'x\n')] })).result.reason, 'target');
+  // wiki
+  applied(run(request({ kind: 'wiki', files: [change('wiki/topic.md', '# Topic\n')] })));
+  assert.equal(run(request({ kind: 'wiki', files: [change('notes.md', 'x\n')] })).result.reason, 'target');
+  // history only
+  const history = applied(run(request({ kind: 'history', history: bodyFile(decisionBody('h')) })));
+  assert.equal(history.record, 7);
+  // cleanup: Task 작업 파일과 빈 폴더, current 고치기. 실행 세션이 있으면 current와 그 세션 Task 폴더 안은 정리하지 않는다.
+  const session = startSession();
+  const blockedCurrent = run(request({ kind: 'cleanup', files: [change('current.md', 'x\n')] }));
+  assert.equal(blockedCurrent.result.reason, 'session-active');
+  const sessionFolder = run(request({ kind: 'cleanup', files: [removal(`${tasks.a.dir}/work/scratch.txt`)], folders: [`${tasks.a.dir}/work`] }));
+  assert.deepEqual([sessionFolder.result.status, sessionFolder.result.reason], ['blocked', 'session-active']);
+  assert(exists(`${tasks.a.dir}/work/scratch.txt`));
+  put(memoryFile(`${tasks.b.dir}/work/scratch.txt`), 'scratch\n');
+  applied(run(request({ kind: 'cleanup', files: [removal(`${tasks.b.dir}/work/scratch.txt`)], folders: [`${tasks.b.dir}/work`],
+    history: bodyFile('title: activity-tidy-memory\n- Target: work\n- Result: removed\n- Status: 완료\n') })));
+  assert(!exists(`${tasks.b.dir}/work`));
+  assert.equal(run(request({ kind: 'cleanup', files: [removal('worktrees/registry.json')] })).result.reason, 'target');
+  assert.equal(run(request({ kind: 'cleanup', files: [removal('history/2026-01-01.md')] })).result.reason, 'target');
+  // task kind의 빈 폴더 지우기는 세션 Task 안만
+  put(memoryFile(`${tasks.b.dir}/work/x.txt`), 'x\n');
+  const folderOutside = run(request({ kind: 'task', session, task: tasks.a.key, files: [removal(`${tasks.b.dir}/work/x.txt`)], folders: [`${tasks.b.dir}/work`] }));
+  assert.equal(folderOutside.result.reason, 'task-mismatch');
+  assert.deepEqual(leftovers(), []);
+});
+
+test('capture, project settings, protected records and Task history titles follow their kinds', () => {
+  // plan은 project.md를 만들고 고친다
+  applied(run(request({ kind: 'plan', files: [change('project.md', '# Project\n')] })));
+  applied(run(request({ kind: 'plan', files: [change('project.md', '# Project\n\nupdated\n')] })));
+  // capture는 captures/ 아래의 새 파일만 만든다
+  applied(run(request({ kind: 'capture', files: [change('captures/shot.png', 'png-bytes')] })));
+  assert.equal(read('captures/shot.png'), 'png-bytes');
+  for (const files of [[change('captures/shot.png', 'other')], [removal('captures/shot.png')], [change('notes/shot.png', 'x')], [change('shot.png', 'x')]]) {
+    const out = run(request({ kind: 'capture', files }));
+    assert.deepEqual([out.result.status, out.result.reason], ['invalid', 'target'], files[0].path);
+  }
+  assert.equal(run(request({ kind: 'capture', files: [change('captures/other.png', 'x')], history: bodyFile(decisionBody()) })).result.reason, 'request');
+  // cleanup은 지울 수 없는 기록을 대상으로 두지 않는다
+  put(memoryFile('wiki/topic.md'), '# Topic\n');
+  put(memoryFile(`${tasks.b.dir}/report.md`), '# Report\n');
+  put(memoryFile(`${tasks.b.dir}/evidence/notes.md`), '# Notes\n');
+  const before = snapshot(fx.memory);
+  for (const rel of ['project.md', `decisions/${planId}.md`, `plans/${planId}.md`, 'wiki/topic.md', 'captures/shot.png',
+    `${phaseDir}/phase.md`, `${tasks.b.dir}/task.md`, `${tasks.b.dir}/report.md`]) {
+    const out = run(request({ kind: 'cleanup', files: [removal(rel)] }));
+    assert.deepEqual([out.result.status, out.result.reason], ['invalid', 'target'], rel);
+  }
+  assert.deepEqual(snapshot(fx.memory), before, 'refused cleanups change nothing');
+  applied(run(request({ kind: 'cleanup', files: [removal(`${tasks.b.dir}/evidence/notes.md`)], folders: [`${tasks.b.dir}/evidence`] })));
+  // Task 기록 제목은 그 기록을 담을 수 있는 종류로만 보낸다
+  const doneByHistory = run(request({ kind: 'history', history: bodyFile(taskDoneBody(tasks.a.key)) }));
+  assert.deepEqual([doneByHistory.result.status, doneByHistory.result.reason], ['invalid', 'history-body']);
+  const doneByPlan = run(request({ kind: 'plan', files: [change(`decisions/${planId}.md`, '# D2\n')], history: bodyFile(taskDoneBody(tasks.a.key)) }));
+  assert.deepEqual([doneByPlan.result.status, doneByPlan.result.reason], ['invalid', 'history-body']);
+  const registered = `title: task-registered-${planId}-P01-T04\n- Task: P01-T04\n- Result: registered\n- Evidence: test\n- Status: 완료\n`;
+  applied(run(request({ kind: 'plan', files: [change(`${phaseDir}/T04-delta/task.md`, taskDoc({ planId, phaseId, taskId: 'P01-T04' }))], history: bodyFile(registered) })));
+  assert.deepEqual(leftovers(), []);
+});
+
+test('folders to delete are checked before any write: unlisted entries or a non-folder make the request stale', () => {
+  put(memoryFile(`${tasks.b.dir}/work/a.txt`), 'a\n');
+  put(memoryFile(`${tasks.b.dir}/work/keep.txt`), 'keep\n');
+  put(memoryFile(`${tasks.b.dir}/tmp/inner/x.txt`), 'x\n');
+  put(memoryFile(`${tasks.b.dir}/plain.txt`), 'plain\n');
+  const before = snapshot(fx.memory);
+  const cases = [
+    // 요청 밖 파일이 남는 폴더
+    { files: [removal(`${tasks.b.dir}/work/a.txt`)], folders: [`${tasks.b.dir}/work`] },
+    // 목록에 없는 안쪽 폴더
+    { files: [], folders: [`${tasks.b.dir}/tmp`] },
+    // 폴더가 아닌 경로
+    { files: [], folders: [`${tasks.b.dir}/plain.txt`] },
+  ];
+  for (const fields of cases) {
+    const out = run(request({ kind: 'cleanup', ...fields, history: bodyFile(decisionBody('folder')) }));
+    assert.deepEqual([out.result.status, out.result.reason, out.exit], ['stale', 'folder', 1], JSON.stringify(fields.folders));
+  }
+  assert.deepEqual(snapshot(fx.memory), before, 'nothing is deleted and no history is added');
+  assert.deepEqual(leftovers(), [], 'the lock is released');
+  // 안쪽 폴더부터 적으면 모두 지운다
+  applied(run(request({ kind: 'cleanup', files: [removal(`${tasks.b.dir}/tmp/inner/x.txt`)], folders: [`${tasks.b.dir}/tmp/inner`, `${tasks.b.dir}/tmp`] })));
+  assert(!exists(`${tasks.b.dir}/tmp`));
+});
+
+test('folder entries are compared by exact name: an entry differing only in case keeps the request stale', t => {
+  const rel = `${tasks.b.dir}/cased`;
+  const dir = memoryFile(rel);
+  fs.mkdirSync(dir, { recursive: true });
+  // Windows는 폴더별 대소문자 구분을 켠다. 켤 수 없거나 다른 OS의 대소문자 무시 파일시스템이면 두 파일이 한 파일이 되어 건너뛴다.
+  if (process.platform === 'win32') spawnSync('fsutil.exe', ['file', 'setCaseSensitiveInfo', dir, 'enable'], { windowsHide: true });
+  put(path.join(dir, 'a.txt'), 'a\n');
+  put(path.join(dir, 'A.txt'), 'upper\n');
+  if (fs.readdirSync(dir).length !== 2) {
+    t.skip('no case-sensitive folder on this machine');
+    return;
+  }
+  const before = snapshot(fx.memory);
+  const out = run(request({ kind: 'cleanup', files: [removal(`${rel}/a.txt`)], folders: [rel] }));
+  assert.deepEqual([out.result.status, out.result.reason, out.exit], ['stale', 'folder', 1]);
+  assert.deepEqual(snapshot(fx.memory), before, 'nothing is deleted');
+  assert.deepEqual(leftovers(), [], 'the lock is released');
+  // 대소문자만 다른 두 경로는 한 요청에 담을 수 없다. 하나씩 지우면 폴더까지 지운다.
+  const both = run(request({ kind: 'cleanup', files: [removal(`${rel}/a.txt`), removal(`${rel}/A.txt`)], folders: [rel] }));
+  assert.deepEqual([both.result.status, both.result.reason], ['invalid', 'request']);
+  applied(run(request({ kind: 'cleanup', files: [removal(`${rel}/A.txt`)] })));
+  applied(run(request({ kind: 'cleanup', files: [removal(`${rel}/a.txt`)], folders: [rel] })));
+  assert(!exists(rel));
+});
+
+test('a lock recording this very process is not treated as ended (busy, never taken over)', () => {
+  const req = request({ kind: 'history', history: bodyFile(decisionBody('self')) });
+  const lock = { version: 1, operationId: req.value.operationId, workspaceId: fx.rootId, ownerNonce: id(), createdAt: '2026-01-01T00:00:00+09:00',
+    expectedGeneration: generation(), pid: process.pid, host: os.hostname() };
+  put(memoryFile('worktrees/writer.lock'), json(lock));
+  const same = run(req);
+  assert.deepEqual([same.result.status, same.result.reason, same.result.operation], ['busy', 'running', req.value.operationId]);
+  const other = run(request({ kind: 'history', history: bodyFile(decisionBody('other')) }));
+  assert.deepEqual([other.result.status, other.result.reason], ['busy', 'held']);
+  assert.deepEqual(JSON.parse(read('worktrees/writer.lock')), lock, 'the lock is left as it was');
+  assert.deepEqual(leftovers(), ['worktrees/writer.lock'.split('/').join(path.sep)]);
+});
+
+test('invalid requests are refused before taking the lock', () => {
+  const before = snapshot(fx.memory);
+  const bad = [
+    [{ kind: 'plan', files: [change('../escape.md', 'x\n')] }, 'target'],
+    [{ kind: 'plan', files: [change('plans//a.md', 'x\n')] }, 'target'],
+    [{ kind: 'plan', files: [change('plans/.hidden.md', 'x\n')] }, 'target'],
+    [{ files: [change(`${tasks.a.dir}/x.md`, 'x\n')] }, 'request'],
+    [{ kind: 'plan', files: [change('worktrees/registry.json', '{}\n')] }, 'target'],
+    [{ kind: 'plan', files: [change('history/2026-01-01.md', 'x\n')] }, 'target'],
+    [{ kind: 'plan', files: [change('plans/CON.md', 'x\n')] }, 'target'],
+    [{ kind: 'plan', files: [change('plans/a.md.', 'x\n')] }, 'target'],
+    [{ kind: 'plan', files: [{ ...change('plans/new.md', 'x\n'), after: hash(Buffer.from('other')) }] }, 'source'],
+    [{ kind: 'plan', files: [change('plans/a.md', 'x\n'), change('plans/A.md', 'y\n')] }, 'request'],
+    [{ kind: 'plan', files: [{ ...change('plans/a.md', 'x\n'), extra: 1 }] }, 'request'],
+    [{ kind: 'history', history: bodyFile('title: not-a-title\n- Status: 완료\n') }, 'history-body'],
+    [{ kind: 'history', files: [change('plans/a.md', 'x\n')], history: bodyFile(decisionBody()) }, 'request'],
+    [{ kind: 'plan', files: [] }, 'request'],
+    [{ kind: 'wiki', folders: ['wiki'], files: [change('wiki/a.md', 'x\n')] }, 'request'],
+    [{ raw: '{"version":1,"version":1}' }, 'request'],
+    [{ raw: '﻿{}' }, 'request'],
+  ];
+  for (const [fields, reason] of bad) {
+    const out = run(request(fields));
+    assert.equal(out.exit, 1, JSON.stringify(fields));
+    assert.deepEqual([out.result.status, out.result.reason], ['invalid', reason], JSON.stringify(fields));
+  }
+  const version = request({ kind: 'history', history: bodyFile(decisionBody()) });
+  fs.writeFileSync(version.file, fs.readFileSync(version.file, 'utf8').replace('"version": 1', '"version": 1.0'));
+  assert.equal(run(version).result.reason, 'request');
+  assert.deepEqual(snapshot(fx.memory), before);
+});
+
+test('stale requests change nothing: generation, changed targets, workspace', () => {
+  const before = snapshot(fx.memory);
+  const old = run(request({ kind: 'history', generation: 5, history: bodyFile(decisionBody()) }));
+  assert.deepEqual(old.result, { status: 'stale', reason: 'generation', operation: null, record: null, generation: 0, files: null });
+  const target = change('plans/new.md', 'x\n');
+  const changed = run(request({ kind: 'plan', files: [change('current.md', 'x\n'), { ...target, before: hash(Buffer.from('nope')) }] }));
+  assert.deepEqual([changed.result.status, changed.result.reason, changed.result.files], ['stale', 'changed', [1]]);
+  const workspace = run(request({ kind: 'history', workspaceId: id(), history: bodyFile(decisionBody()) }));
+  assert.deepEqual([workspace.result.status, workspace.result.reason], ['blocked', 'workspace-mismatch']);
+  const missingGeneration = run(request({ kind: 'history', generation: null, history: bodyFile(decisionBody()) }));
+  assert.deepEqual([missingGeneration.result.status, missingGeneration.result.reason], ['invalid', 'request']);
+  assert.deepEqual(snapshot(fx.memory), before);
+});
+
+test('worker writes its own .memory with generation null and leaves the root generation alone', () => {
+  const session = id();
+  const start = request({ workspaceId: fx.workerId, kind: 'session-start', generation: null, session, task: tasks.a.key });
+  const started = applied(run(start, fx.worker));
+  assert.equal(started.generation, null);
+  const req = request({ workspaceId: fx.workerId, kind: 'task', generation: null, session, task: tasks.a.key,
+    files: [change(`${tasks.a.dir}/report.md`, 'w\n', fx.workerMemory)], history: bodyFile(taskDoneBody(tasks.a.key)) });
+  const result = applied(run(req, fx.worker));
+  assert.equal(result.record, 6);
+  assert.equal(read(`${tasks.a.dir}/report.md`, fx.workerMemory), 'w\n');
+  assert.equal(generation(), 0);
+  assert(!exists(`${tasks.a.dir}/report.md`));
+  const withGeneration = request({ workspaceId: fx.workerId, kind: 'history', generation: 0, history: bodyFile(decisionBody()) });
+  assert.deepEqual([run(withGeneration, fx.worker).result.status, run(withGeneration, fx.worker).result.reason], ['invalid', 'request']);
+  assert.equal(run(request({ workspaceId: fx.rootId, kind: 'history', generation: null, history: bodyFile(decisionBody()) }), fx.worker).result.reason,
+    'workspace-mismatch');
+  assert.deepEqual(leftovers(fx.workerMemory), []);
+});
+
+test('session-start needs the user-confirmed replaces to take over another session; session-end needs the same id', () => {
+  const first = startSession();
+  const second = id();
+  assert.equal(run(request({ kind: 'session-start', session: second, task: tasks.b.key })).result.reason, 'session-active');
+  assert.equal(run(request({ kind: 'session-start', session: second, replaces: id(), task: tasks.b.key })).result.reason, 'session-active');
+  assert.equal(run(request({ kind: 'session-end', session: second })).result.reason, 'session-mismatch');
+  applied(run(request({ kind: 'session-start', session: second, replaces: first, task: tasks.b.key })));
+  assert.equal(JSON.parse(read('worktrees/session.json')).sessionId, second);
+  applied(run(request({ kind: 'session-end', session: second })));
+  assert(!exists('worktrees/session.json'));
+});
+
+test('read-only calls (status, inspect) create no lock and change nothing', () => {
+  startSession();
+  const before = snapshot(fx.memory);
+  const seen = status();
+  assert.equal(seen.exit, 0);
+  assert.equal(seen.result.lock, null);
+  assert.deepEqual(gateModule.inspect(['inspect', fx.root]).result.mode, 'root');
+  assert.deepEqual(status(fx.worker).result.mode, 'worker');
+  assert.deepEqual(snapshot(fx.memory), before);
+  assert.deepEqual(leftovers(), []);
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// AC2: 중단과 외부 수정
+
+const killPoints = [
+  ['before any write (lock only)', { step: 'locked' }],
+  ['while preparing pending files', { step: 'pending' }],
+  ['after journal prepared, before replacing', { step: 'journal-prepared' }],
+  ['right after the Task file replace', { step: 'applied', path: `${tasks.a.dir}/report.md` }],
+  ['right after the history append', { step: 'applied', history: true }],
+  ['right after the generation update', { step: 'applied', path: 'worktrees/registry.json' }],
+  ['right after the applied-ledger update', { step: 'applied', path: 'worktrees/applied.json' }],
+  ['after journal done, before releasing the lock', { step: 'journal-done' }],
+];
+
+for (const [label, point] of killPoints) {
+  test(`interrupted ${label}: other requests wait, the same request converges once`, () => {
+    const session = startSession();
+    const req = taskWrite(session);
+    // history 대상은 관문이 정한 오늘 파일(같은 컴퓨터의 지역 날짜)이다.
+    const kill = point.history ? { step: 'applied', path: `history/${today()}.md` } : point;
+    crashAt(req, kill);
+    assert(exists('worktrees/writer.lock'), 'the crashed lock stays');
+    const other = run(request({ kind: 'history', generation: generation(), history: bodyFile(decisionBody('other')) }));
+    assert.deepEqual([other.result.status, other.result.reason, other.result.operation], ['busy', 'interrupted', req.value.operationId]);
+    const seen = status();
+    assert.equal(seen.result.lock.operationId, req.value.operationId);
+    assert.equal(seen.result.lock.owner, 'ended');
+    const result = applied(retryAfterCrash(req));
+    assert.equal(result.record, 6);
+    assert.equal(result.generation, 2);
+    assert.equal(generation(), 2);
+    assert.deepEqual(records().map(([n]) => n), [4, 5, 6]);
+    assert.equal(read(`${tasks.a.dir}/report.md`), '# Report\n');
+    assert.deepEqual(leftovers(), []);
+    const last = JSON.parse(read('worktrees/applied.json')).operations.at(-1);
+    assert.deepEqual([last.operationId, last.record], [req.value.operationId, 6], 'the recovery completes the applied ledger');
+    applied(run(req));
+    assert.deepEqual(records().map(([n]) => n), [4, 5, 6]);
+    // 다른 요청이 끝난 뒤 다시 실행해도 같은 번호이고 history는 그대로다
+    assert.equal(applied(run(request({ kind: 'history', generation: generation(), history: bodyFile(decisionBody('after')) }))).record, 7);
+    assert.equal(applied(run(req)).record, 6);
+    assert.deepEqual(records().map(([n]) => n), [4, 5, 6, 7]);
+  });
+}
+
+test('a crashed recoverer is followed through the takeover chain', () => {
+  const session = startSession();
+  const req = taskWrite(session);
+  crashAt(req, { step: 'journal-prepared' });
+  crashAt(req, { step: 'locked' });
+  const markers = fs.readdirSync(memoryFile('worktrees')).filter(name => name.startsWith('takeover-'));
+  assert.equal(markers.length, 1, 'the crashed recoverer left its takeover record');
+  const result = applied(retryAfterCrash(req));
+  assert.equal(result.record, 6);
+  assert.deepEqual(leftovers(), []);
+});
+
+test('external edits and lost pending files block that request, hold the lock for the user and keep the evidence', () => {
+  const session = startSession();
+  const req = taskWrite(session);
+  crashAt(req, { step: 'applied', path: `${tasks.a.dir}/report.md` });
+  // 사용자가 아직 교체되지 않은 대상을 고쳤다.
+  put(memoryFile(`${tasks.a.dir}/task.md`), 'user edit\n');
+  const out = retryAfterCrash(req);
+  assert.deepEqual([out.result.status, out.result.reason], ['blocked', 'external-change']);
+  assert.equal(read(`${tasks.a.dir}/task.md`), 'user edit\n', 'the user edit is preserved');
+  assert(exists('worktrees/writer.lock'));
+  assert.equal(JSON.parse(read('worktrees/journal.json')).step, 'prepared');
+  assert(leftovers().some(name => name.endsWith('.pending')));
+  const other = run(request({ kind: 'history', generation: generation(), history: bodyFile(decisionBody()) }));
+  assert.equal(other.result.status, 'busy');
+
+  // pending 소실
+  fs.rmSync(fx.memory, { recursive: true, force: true });
+  fs.cpSync(fx.rootTemplate, fx.memory, { recursive: true });
+  const session2 = startSession();
+  const req2 = taskWrite(session2);
+  crashAt(req2, { step: 'journal-prepared' });
+  const pending = leftovers().find(name => name.includes('report.md') && name.endsWith('.pending'));
+  fs.rmSync(path.join(fx.memory, pending));
+  const lost = retryAfterCrash(req2);
+  assert.deepEqual([lost.result.status, lost.result.reason], ['blocked', 'recovery-data-missing']);
+  assert(exists('worktrees/writer.lock'));
+});
+
+test('a recovery stopped by the identity check keeps the lock, journal and pending files', () => {
+  const session = startSession();
+  const req = taskWrite(session);
+  crashAt(req, { step: 'journal-prepared' });
+  const before = leftovers();
+  // 잠금 뒤 판별이 보류되는 상태(신원 파일 충돌)를 만든다.
+  put(memoryFile('worktrees/identity.json'), '{}\n');
+  const out = retryAfterCrash(req);
+  assert.deepEqual([out.result.status, out.result.reason], ['blocked', 'control-conflict']);
+  assert.equal(JSON.parse(read('worktrees/journal.json')).step, 'prepared');
+  assert.deepEqual(leftovers(), before, 'the lock and pending files stay; no takeover record is left behind');
+  fs.rmSync(memoryFile('worktrees/identity.json'));
+  assert.equal(applied(retryAfterCrash(req)).record, 6);
+  assert.deepEqual(leftovers(), []);
+});
+
+test('a recovery stopped by the identity check over a preparing journal clears its own pending files and journal', () => {
+  const session = startSession();
+  const req = taskWrite(session);
+  crashAt(req, { step: 'pending' });
+  assert.equal(JSON.parse(read('worktrees/journal.json')).step, 'preparing');
+  assert(leftovers().some(name => name.endsWith('.pending')));
+  put(memoryFile('worktrees/identity.json'), '{}\n');
+  const out = retryAfterCrash(req);
+  assert.deepEqual([out.result.status, out.result.reason], ['blocked', 'control-conflict']);
+  assert(!exists('worktrees/journal.json'), 'the preparing journal of this request is removed');
+  assert.deepEqual(leftovers(), [], 'pending files, the ended lock and the takeover record are cleared');
+  fs.rmSync(memoryFile('worktrees/identity.json'));
+  // 원래 요청은 처음부터 다시 할 수 있고, 다른 요청도 journal-conflict 없이 진행한다.
+  assert.equal(applied(run(req)).record, 6);
+  applied(run(request({ kind: 'history', history: bodyFile(decisionBody('next')) })));
+});
+
+test('a lock of another request or computer is never removed or taken over', () => {
+  const session = startSession();
+  const req = taskWrite(session);
+  crashAt(req, { step: 'locked' });
+  const lockFile = memoryFile('worktrees/writer.lock');
+  const lock = JSON.parse(fs.readFileSync(lockFile, 'utf8'));
+  // 다른 컴퓨터의 같은 요청 잠금: 소유자 종료를 확인할 수 없다.
+  fs.writeFileSync(lockFile, json({ ...lock, host: 'another-computer' }));
+  const foreign = run(req);
+  assert.deepEqual([foreign.result.status, foreign.result.reason], ['busy', 'running']);
+  // 다른 요청이 살아 있는 프로세스로 잡은 잠금으로 바뀌었다.
+  const sleeper = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore', windowsHide: true });
+  try {
+    const replaced = json({ ...lock, operationId: id(), ownerNonce: id(), pid: sleeper.pid, host: os.hostname() });
+    fs.writeFileSync(lockFile, replaced);
+    const held = run(req);
+    assert.deepEqual([held.result.status, held.result.reason, held.result.operation], ['busy', 'held', req.value.operationId]);
+    assert.equal(fs.readFileSync(lockFile, 'utf8'), replaced, 'the other lock is untouched');
+    const unreadable = '{"version":1';
+    fs.writeFileSync(lockFile, unreadable);
+    assert.deepEqual([run(req).result.status, run(req).result.reason], ['blocked', 'owner-unknown']);
+    assert.equal(fs.readFileSync(lockFile, 'utf8'), unreadable);
+  } finally {
+    sleeper.kill();
+  }
+});
+
+test('an unfinished journal of another request without a lock blocks with journal-conflict', () => {
+  startSession();
+  const journal = JSON.parse(read('worktrees/journal.json'));
+  fs.writeFileSync(memoryFile('worktrees/journal.json'), json({ ...journal, operationId: id(), step: 'prepared' }));
+  const out = run(request({ kind: 'history', generation: generation(), history: bodyFile(decisionBody()) }));
+  assert.deepEqual([out.result.status, out.result.reason], ['blocked', 'journal-conflict']);
+  assert(!exists('worktrees/writer.lock'), 'its own lock is released');
+});
+
+test('a changed request file under the same operationId is refused as request-mismatch', () => {
+  const session = startSession();
+  const req = taskWrite(session);
+  crashAt(req, { step: 'journal-prepared' });
+  const value = JSON.parse(fs.readFileSync(req.file, 'utf8'));
+  value.files[0] = change(`${tasks.a.dir}/report.md`, '# Other\n');
+  fs.writeFileSync(req.file, json(value));
+  const out = retryAfterCrash(req);
+  assert.deepEqual([out.result.status, out.result.reason], ['blocked', 'request-mismatch']);
+  assert(exists('worktrees/writer.lock'));
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// AC1: 같은 기록에 동시에 들어온 세 요청(루트 Task 변경과 두 결과)
+
+/** 세 프로세스를 함께 시작해 결과를 확인하고, 잠금을 기다린(busy) 횟수를 돌려준다. */
+async function raceRound() {
+  const session = startSession();
+  const raceDir = path.join(fx.base, `race-${++fx.counter}`);
+  fs.mkdirSync(raceDir);
+  const shared = { mode: 'race', project: fx.root, memory: fx.memory, registry: memoryFile('worktrees/registry.json'), dir: raceDir,
+    go: path.join(raceDir, 'go'), sentinel: path.join(raceDir, 'inside'), violations: path.join(raceDir, 'violations.log'), trace: path.join(raceDir, 'trace.log'),
+    workspaceId: fx.rootId };
+  const writers = [
+    { name: 'root-task', kind: 'task', session, task: tasks.a.key, files: [{ path: `${tasks.a.dir}/report.md`, text: 'root\n' }], history: bodyFile(taskDoneBody(tasks.a.key)) },
+    { name: 'result-b', kind: 'result', session: null, task: tasks.b.key, files: [{ path: `${tasks.b.dir}/result.md`, text: 'b\n' }], history: bodyFile(taskDoneBody(tasks.b.key)) },
+    { name: 'result-c', kind: 'result', session: null, task: tasks.c.key, files: [{ path: `${tasks.c.dir}/result.md`, text: 'c\n' }], history: bodyFile(taskDoneBody(tasks.c.key)) },
+  ];
+  const historyBefore = fs.readFileSync(memoryFile('history/2026-01-01.md'));
+  const children = writers.map(writer => new Promise(resolve => {
+    const child = spawn(process.execPath, [fx.runner, helperUrl, configFile({ ...shared, ...writer })], { env: fx.env, windowsHide: true });
+    let out = '', err = '';
+    child.stdout.on('data', chunk => { out += chunk; });
+    child.stderr.on('data', chunk => { err += chunk; });
+    child.on('close', code => resolve({ name: writer.name, code, out, err }));
+  }));
+  sleep(300);
+  fs.writeFileSync(shared.go, '');
+  const results = await Promise.all(children);
+  for (const result of results) {
+    assert.equal(result.code, 0, `${result.name}: ${result.err}`);
+    const parsed = JSON.parse(result.out);
+    assert.equal(parsed.status, 'applied', `${result.name}: ${result.out}`);
+  }
+  assert(!fs.existsSync(shared.violations), fs.existsSync(shared.violations) ? fs.readFileSync(shared.violations, 'utf8') : '');
+  const trace = fs.readFileSync(shared.trace, 'utf8').trim().split('\n');
+  let inside = 0, most = 0;
+  for (const line of trace) {
+    inside += line.startsWith('enter ') ? 1 : -1;
+    most = Math.max(most, inside);
+  }
+  assert.equal(most, 1, trace.join('\n'));
+  assert.equal(inside, 0);
+  assert.equal(read(`${tasks.a.dir}/report.md`), 'root\n');
+  assert.equal(read(`${tasks.b.dir}/result.md`), 'b\n');
+  assert.equal(read(`${tasks.c.dir}/result.md`), 'c\n');
+  const all = records();
+  assert.deepEqual(all.map(([n]) => n), [4, 5, 6, 7, 8]);
+  assert.deepEqual(all.slice(2).map(([, title]) => title).sort(), writers.map(writer => `task-done-${planId}-${writer.task.taskId}`).sort());
+  assert(fs.readFileSync(memoryFile('history/2026-01-01.md')).equals(historyBefore));
+  assert.equal(generation(), 4);
+  assert.deepEqual(leftovers(), []);
+  return results.map(result => JSON.parse(result.out).attempts.busy).reduce((sum, count) => sum + count, 0);
+}
+
+test('a request re-run after other requests is answered from the applied ledger: same record, no second history entry', () => {
+  // worker: 세대가 없는 history 전용 요청
+  const workerReq = request({ kind: 'history', workspaceId: fx.workerId, generation: null, history: bodyFile(decisionBody('worker-a')) });
+  const first = applied(run(workerReq, fx.worker));
+  applied(run(request({ kind: 'history', workspaceId: fx.workerId, generation: null, history: bodyFile(decisionBody('worker-b')) }), fx.worker));
+  const workerRecords = records(fx.workerMemory);
+  const again = applied(run(workerReq, fx.worker));
+  assert.equal(again.record, first.record);
+  assert.deepEqual(records(fx.workerMemory), workerRecords, 'no second history entry in the worker');
+  // 다른 요청이 6단계에서 멈춰 journal을 지운 뒤에도 원장으로 판정한다
+  const sourceFile = path.join(fx.sources, 'late-change.txt');
+  put(sourceFile, 'first\n');
+  const late = request({ kind: 'wiki', workspaceId: fx.workerId, generation: null,
+    files: [{ path: 'wiki/late.md', before: null, after: hash(Buffer.from('first\n')), source: sourceFile }] });
+  const stopped = run(late, fx.worker, { onStep(name) { if (name === 'journal-preparing') put(sourceFile, 'changed\n'); } });
+  assert.deepEqual([stopped.result.status, stopped.result.reason], ['invalid', 'source']);
+  assert(!exists('worktrees/journal.json', fx.workerMemory), 'the stopped request removed its preparing journal');
+  assert.equal(applied(run(workerReq, fx.worker)).record, first.record);
+  assert.deepEqual(records(fx.workerMemory), workerRecords);
+
+  // root: 세대가 바뀐 뒤의 재실행도 stale이 아니라 applied(같은 번호)다
+  const session = startSession();
+  const reportRel = `${tasks.a.dir}/report.md`;
+  const original = exists(reportRel) ? read(reportRel) : null;
+  const rootReq = taskWrite(session);
+  const rootFirst = applied(run(rootReq));
+  applied(run(request({ kind: 'history', history: bodyFile(decisionBody('root-b')) })));
+  const rootRecords = records();
+  const generationNow = generation();
+  const rootAgain = applied(run(rootReq));
+  assert.deepEqual([rootAgain.record, rootAgain.generation], [rootFirst.record, generationNow]);
+  assert.deepEqual(records(), rootRecords);
+  assert.equal(generation(), generationNow, 'the re-run does not bump the generation');
+  // 대상을 요청 전 내용으로 되돌린 뒤(ABA) 다시 실행해도 다시 쓰지 않는다
+  if (original === null) fs.rmSync(memoryFile(reportRel));
+  else put(memoryFile(reportRel), original);
+  assert.equal(applied(run(rootReq)).record, rootFirst.record);
+  assert.equal(exists(reportRel) ? read(reportRel) : null, original, 'the reverted target is left as it is');
+  assert.deepEqual(records(), rootRecords);
+
+  // 다른 요청 없이 곧바로(같은 요청의 done journal이 남은 상태) 내용만 바꿔 다시 실행해도 request-mismatch다
+  const fresh = request({ kind: 'history', workspaceId: fx.workerId, generation: null, history: bodyFile(decisionBody('fresh')) });
+  applied(run(fresh, fx.worker));
+  assert.equal(JSON.parse(read('worktrees/journal.json', fx.workerMemory)).operationId, fresh.value.operationId);
+  const freshRecords = records(fx.workerMemory);
+  put(fresh.file, json({ ...fresh.value, history: bodyFile(decisionBody('fresh-changed')) }));
+  const freshMismatch = run(fresh, fx.worker);
+  assert.deepEqual([freshMismatch.result.status, freshMismatch.result.reason], ['blocked', 'request-mismatch']);
+  assert.deepEqual(records(fx.workerMemory), freshRecords);
+  assert.deepEqual(leftovers(fx.workerMemory), []);
+
+  // 같은 operationId인데 내용이 다르면 request-mismatch다
+  const value = { ...workerReq.value, history: bodyFile(decisionBody('worker-a-changed')) };
+  put(workerReq.file, json(value));
+  const mismatch = run(workerReq, fx.worker);
+  assert.deepEqual([mismatch.result.status, mismatch.result.reason], ['blocked', 'request-mismatch']);
+  assert.deepEqual(records(fx.workerMemory), freshRecords);
+  assert.deepEqual(leftovers(fx.workerMemory), []);
+  assert.deepEqual(leftovers(), []);
+});
+
+test('the applied ledger keeps the latest 1024 requests and a damaged ledger stops writes', () => {
+  const operations = Array.from({ length: 1024 }, () => ({ operationId: id(), fingerprint: hash(Buffer.from(id())), record: null }));
+  put(memoryFile('worktrees/applied.json'), JSON.stringify({ version: 1, operations }) + '\n');
+  const req = request({ kind: 'history', history: bodyFile(decisionBody('ledger')) });
+  const out = applied(run(req));
+  const ledger = JSON.parse(read('worktrees/applied.json'));
+  assert.equal(ledger.operations.length, 1024);
+  assert.equal(ledger.operations[0].operationId, operations[1].operationId, 'the oldest entry is dropped');
+  assert.deepEqual(ledger.operations.at(-1), { operationId: req.value.operationId, fingerprint: ledger.operations.at(-1).fingerprint, record: out.record });
+  // 원장을 읽을 수 없으면 판독 오류로 멈추고 아무것도 쓰지 않는다
+  put(memoryFile('worktrees/applied.json'), '{"version":1,"operations":[{"operationId":"x"}]}\n');
+  const before = snapshot(fx.memory);
+  const damaged = run(request({ kind: 'history', history: bodyFile(decisionBody('damaged')) }));
+  assert.deepEqual([damaged.result.status, damaged.result.reason, damaged.exit], ['error', 'unreadable-control', 2]);
+  assert.deepEqual(snapshot(fx.memory), before);
+  assert.deepEqual(leftovers(), []);
+});
+
+test('three processes started together enter the exclusive section one at a time and each change lands once', async () => {
+  // 잠금 경합(busy)이 실제로 일어난 회차가 있어야 한다. 일정 때문에 겹치지 않은 회차는 처음 상태에서 다시 한다(최대 3회).
+  const busyByRound = [];
+  for (let round = 0; round < 3 && !busyByRound.some(count => count > 0); round++) {
+    if (round) {
+      fs.rmSync(fx.memory, { recursive: true, force: true });
+      fs.cpSync(fx.rootTemplate, fx.memory, { recursive: true });
+    }
+    busyByRound.push(await raceRound());
+  }
+  assert(busyByRound.some(count => count > 0), `the lock was never contended: busy per round ${busyByRound.join(',')}`);
+  console.log(`race busy attempts per round: ${busyByRound.join(',')}`);
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 배포: 관문이 가져오는 history 도우미가 모든 배포 사본에서 같은 폴더에 있다.
+
+test('every published copy of worktrees.mjs has append-history.mjs beside it with the same bytes', () => {
+  const published = path.join(repository, 'skills');
+  const found = [];
+  (function walk(directory) {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      const file = path.join(directory, entry.name);
+      if (entry.isDirectory()) walk(file);
+      else if (entry.name === 'worktrees.mjs') found.push(file);
+    }
+  })(published);
+  assert(found.length > 0);
+  for (const file of found) {
+    assert.deepEqual(fs.readFileSync(file), fs.readFileSync(helperSource), file);
+    assert.deepEqual(fs.readFileSync(path.join(path.dirname(file), 'append-history.mjs')), fs.readFileSync(historySource), file);
+  }
+});

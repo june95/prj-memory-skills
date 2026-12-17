@@ -77,7 +77,7 @@ Workflow에서 운영 반영용 `deploy`를 선언했으면 [반영 Task](refere
 
 ## Commit and Resume
 
-사용자 지시의 지속·우선순위와 커밋 없는 완료 의미는 [Evidence and Completion](references/conventions.md#evidence-and-completion)을 따른다. Task 후보와 사용자 index를 분리하고 기본 로컬 .memory는 stage하지 않는다. 실제 ignore/staged entry/메시지 확인은 commit-check, 중단·성공 뒤 복구와 원자적 기록은 resume의 절차를 사용한다. 커밋 뒤나 done 뒤 끊긴 완료 처리를 복구할 때 빠진 history 완료 기록도 함께 남기며, 기록하지 못하면 Phase·Plan·current를 진행하지 않는다. prepared/failed를 덮어쓰거나 성공을 현재 diff 없음으로 지우지 않는다.
+사용자 지시의 지속·우선순위와 커밋 없는 완료 의미는 [Evidence and Completion](references/conventions.md#evidence-and-completion)을 따른다. Task 후보와 사용자 index를 분리하고 기본 로컬 .memory는 stage하지 않는다. 실제 ignore/staged entry/메시지 확인은 commit-check, 중단·성공 뒤 복구와 원자적 기록은 resume의 절차를 사용한다. 커밋 뒤나 done 뒤 끊긴 완료 처리를 복구할 때 빠진 history 완료 기록도 함께 남기며, 기록하지 못하면 Phase·Plan·current를 진행하지 않는다. prepared/failed를 덮어쓰거나 성공을 현재 diff 없음으로 지우지 않는다. 제어 폴더가 있는 공간은 실행 전에 [실행 세션](references/worktrees.md#실행-세션)을 얻는다. current·Task·보고·history 쓰기는 [쓰기 관문](references/worktrees.md#writes)으로 하고, 실행을 마치면 세션을 놓는다.
 
 ## Report
 

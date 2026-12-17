@@ -1,15 +1,18 @@
 import fs from 'node:fs';
-import { createHash } from 'node:crypto';
+import os from 'node:os';
+import { createHash, randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+// 같은 폴더에 함께 배포된다(scripts/build-skills.mjs의 checkerImports).
+import { planAppend, readHistoryBody, parseHistoryBody } from './append-history.mjs';
 
 // 승인된 병렬 작업 공간의 신원을 읽기 전용으로 판별한다(worktrees.md의 Identity).
 // 사용법: node worktrees.mjs inspect <프로젝트 절대 경로>
 // 출력: JSON 하나 {"mode","rootId","workspaceId","reason"}. 경로와 기록 원문은 옮기지 않는다.
 //   exit 0: single·root·worker·integration, exit 1: 정책상 보류(blocked), exit 2: 판독·사용 오류(blocked)
-// 파일·Git·history를 바꾸지 않는다(분할 인덱스에서 Git이 하는 공유 인덱스 수정 시각 갱신만 예외). Git은 PATH의 절대 경로에서
-// 찾아 셸 없이 읽기 명령만 실행한다.
+// 판별은 파일·Git·history를 바꾸지 않는다(분할 인덱스에서 Git이 하는 공유 인덱스 수정 시각 갱신만 예외). Git은 PATH의 절대 경로에서
+// 찾아 셸 없이 읽기 명령만 실행한다. 관리 공간의 쓰기(write)와 상태 읽기(status)는 아래 쓰기 관문 절에 있다.
 
 const recordLimit = 1024 * 1024;
 const hex32 = /^[0-9a-f]{32}$/;
@@ -846,6 +849,1031 @@ function single() {
   return { exit: 0, result: { mode: 'single', rootId: null, workspaceId: null, reason: null } };
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// 쓰기 관문(worktrees.md의 Writes). 제어 폴더가 있는 공간의 `.memory`는 이 관문으로만 쓴다.
+// 사용법: node worktrees.mjs write <프로젝트 절대 경로> <요청 파일 절대 경로>
+//         node worktrees.mjs status <프로젝트 절대 경로>
+// write 출력: JSON 하나 {"status","reason","operation","record","generation","files"}. 경로와 기록 원문은 옮기지 않는다.
+//   exit 0: applied, exit 1: busy·stale·blocked·invalid, exit 2: error
+// status는 읽기만 한다. 잠금을 만들거나 복구하지 않는다.
+
+const requestKeys = ['version', 'operationId', 'workspaceId', 'kind', 'generation', 'session', 'replaces', 'task', 'files', 'folders', 'history'];
+const requestFileKeys = ['path', 'before', 'after', 'source'];
+const taskKeyNames = ['planId', 'phaseId', 'taskId'];
+const lockKeys = ['version', 'operationId', 'workspaceId', 'ownerNonce', 'createdAt', 'expectedGeneration', 'pid', 'host'];
+const markerKeys = ['version', 'operationId', 'ownerNonce', 'previousNonce', 'createdAt', 'pid', 'host'];
+const journalKeys = ['version', 'operationId', 'kind', 'workspaceId', 'step', 'targets', 'history'];
+const sessionKeys = ['version', 'workspaceId', 'sessionId', 'task', 'startedAt', 'startOperation'];
+const writeKinds = ['task', 'result', 'plan', 'wiki', 'capture', 'history', 'cleanup', 'session-start', 'session-end'];
+// 적용 원장에 남기는 최근 요청 수다. 그보다 오래된 요청 파일의 재실행은 세대·지문 대조만 적용된다(보장 밖).
+const ledgerLimit = 1024;
+const journalSteps = ['preparing', 'prepared', 'done'];
+const hex64 = /^[0-9a-f]{64}$/;
+const contentLimit = 32 * 1024 * 1024;
+const maxEntries = 256;
+
+class Outcome extends Error {
+  /** @param {string} status @param {string|null} reason @param {object} extra operation·generation·files */
+  constructor(status, reason, extra = {}) {
+    super(reason ?? status);
+    this.status = status;
+    this.reason = reason;
+    this.extra = extra;
+  }
+}
+const busy = (reason, operation) => new Outcome('busy', reason, { operation });
+const stale = (reason, extra) => new Outcome('stale', reason, extra);
+const blocked = reason => new Outcome('blocked', reason);
+const invalid = reason => new Outcome('invalid', reason);
+const broken = reason => new Outcome('error', reason);
+const exitOf = status => status === 'applied' ? 0 : status === 'error' ? 2 : 1;
+/** 판별 helper의 Stop을 관문 결과로 옮긴다. 정책상 보류는 blocked, 판독·사용 오류는 error다. */
+const fromStop = stop => stop.exit === 1 ? blocked(stop.reason) : broken(stop.reason);
+
+const randomHex = () => randomBytes(16).toString('hex');
+const isDigest = value => typeof value === 'string' && hex64.test(value);
+const pad2 = value => String(value).padStart(2, '0');
+/** 초까지와 ±hh:mm offset의 ISO 8601 시각이다. */
+function stampOf(date) {
+  const minutes = -date.getTimezoneOffset();
+  const offset = Math.abs(minutes);
+  return `${String(date.getFullYear()).padStart(4, '0')}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}T` +
+    `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}` +
+    `${minutes < 0 ? '-' : '+'}${pad2(Math.floor(offset / 60))}:${pad2(offset % 60)}`;
+}
+const keyText = value => typeof value === 'string' && value.length > 0 && value.length <= 200 && value.trim() === value &&
+  !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(value);
+const isTaskKey = value => plainObject(value) && exactKeys(value, taskKeyNames) && taskKeyNames.every(name => keyText(value[name]));
+const sameTask = (a, b) => Boolean(a && b) && taskKeyNames.every(name => a[name] === b[name]);
+const taskKeyOf = value => ({ planId: value.planId, phaseId: value.phaseId, taskId: value.taskId });
+const reservedDevice = /^(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]|conin\$|conout\$)$/i;
+
+/** `.memory` 기준 상대 경로의 구성 요소다. 형식이 틀리면 null이다(`..`·빈 구성 요소·장치 이름·끝의 점 포함). */
+function relativeParts(value) {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 1024) return null;
+  const parts = value.split('/');
+  for (const part of parts) {
+    if (part.length > 255 || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(part) || part.endsWith('.')) return null;
+    if (reservedDevice.test(part.split('.')[0])) return null;
+  }
+  return parts;
+}
+const lowerPath = value => value.toLowerCase();
+/** a가 b 안(b의 하위 경로)인지 대소문자를 무시해 본다. */
+const insidePath = (a, b) => lowerPath(a).startsWith(lowerPath(b) + '/') || a.toUpperCase().startsWith(b.toUpperCase() + '/');
+
+/** 엄격한 JSON 기록이다. BOM 없는 UTF-8, 객체, 정의된 키만, 중복 키 없음, version 정수 1. 아니면 null이다. */
+function parseStrict(bytes, keys) {
+  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return null;
+  let text, value, sources;
+  try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+  catch { return null; }
+  try { value = JSON.parse(text); }
+  catch { return null; }
+  try { sources = scanJson(text); }
+  catch { return null; }
+  if (!plainObject(value) || !exactKeys(value, keys)) return null;
+  numberSources.set(value, sources);
+  if (value.version !== 1 || !integerText(value, 'version')) return null;
+  return value;
+}
+
+/** 링크가 아닌 일반 파일을 상한 안에서 읽는다. 없으면 null이다. 링크·일반 파일 아님·판독 실패는 bad()를 던진다. */
+function readPlain(file, limit, bad) {
+  let stat;
+  try { stat = lstat(file, { bigint: true }); }
+  catch { throw bad(); }
+  if (!stat) return null;
+  if (stat.isSymbolicLink() || !stat.isFile() || stat.size > BigInt(limit)) throw bad();
+  try { return readHandle(file, stat, limit, 'unreadable-control'); }
+  catch { throw bad(); }
+}
+
+/** 배타 생성한 새 파일에 bytes를 쓰고 fsync한다. 실패하면 만든 파일을 지우고 write-failed다. */
+function writeNew(file, bytes, mode) {
+  const permission = mode === undefined || mode === null ? null : mode & 0o777;
+  let fd;
+  try { fd = fs.openSync(file, 'wx', permission ?? 0o666); }
+  catch { throw broken('write-failed'); }
+  try {
+    // POSIX에서는 umask로 줄어든 권한을 기존 대상과 같게 맞춘다. Windows의 mode는 읽기 전용 표시뿐이라 건드리지 않는다.
+    if (permission !== null && process.platform !== 'win32') fs.fchmodSync(fd, permission);
+    let offset = 0;
+    while (offset < bytes.length) offset += fs.writeSync(fd, bytes, offset, bytes.length - offset);
+    fs.fsyncSync(fd);
+  } catch {
+    try { fs.closeSync(fd); } catch { /* 아래에서 지운다 */ }
+    fd = null;
+    try { fs.unlinkSync(file); } catch { /* 남은 임시 파일은 이름으로 알아볼 수 있다 */ }
+    throw broken('write-failed');
+  } finally {
+    if (fd !== null) fs.closeSync(fd);
+  }
+}
+
+/**
+ * 내용을 다 쓴 임시 파일(`.memory` 바로 아래)을 하드 링크로 target에 배타 생성한다. 이미 있으면 false다.
+ * 내용 없는 기록이 남지 않고, 기다리는 요청이 제어 폴더 항목을 바꾸지 않는다.
+ */
+function publish(memory, target, record) {
+  const temp = path.join(memory, `.${path.basename(target)}.${randomHex()}.tmp`);
+  writeNew(temp, Buffer.from(JSON.stringify(record, null, 2) + '\n'));
+  try {
+    fs.linkSync(temp, target);
+    return true;
+  } catch (error) {
+    if (error.code === 'EEXIST') return false;
+    throw broken('write-failed');
+  } finally {
+    try { fs.unlinkSync(temp); } catch { /* 이름으로 알아볼 수 있는 임시 파일만 남는다 */ }
+  }
+}
+
+/** 같은 폴더의 임시 파일에 다 쓴 뒤 이름 바꾸기로 교체한다. */
+function replaceFile(file, bytes) {
+  const temp = path.join(path.dirname(file), `.${path.basename(file)}.${randomHex()}.tmp`);
+  writeNew(temp, bytes);
+  try { fs.renameSync(temp, file); }
+  catch {
+    try { fs.unlinkSync(temp); } catch { /* 남긴다 */ }
+    throw broken('write-failed');
+  }
+}
+
+function unlinkIfPresent(file) {
+  try { fs.unlinkSync(file); }
+  catch (error) {
+    if (error.code !== 'ENOENT') throw broken('write-failed');
+  }
+}
+
+/** 잠금·이양 기록이다. 없으면 null, 읽을 수 없거나 형식이 다르면 owner-unknown이다. */
+function readOwner(file, keys) {
+  const bytes = readPlain(file, recordLimit, () => blocked('owner-unknown'));
+  if (!bytes) return null;
+  const value = parseStrict(bytes, keys);
+  const lock = keys === lockKeys;
+  if (!value || !isId(value.operationId) || !isId(value.ownerNonce) || typeof value.createdAt !== 'string' ||
+      !Number.isSafeInteger(value.pid) || value.pid <= 0 || !integerText(value, 'pid') ||
+      typeof value.host !== 'string' || !value.host || value.host.length > 255 ||
+      (lock ? !isId(value.workspaceId) || !(value.expectedGeneration === null ||
+        Number.isSafeInteger(value.expectedGeneration) && value.expectedGeneration >= 0 && integerText(value, 'expectedGeneration'))
+        : !isId(value.previousNonce))) throw blocked('owner-unknown');
+  return value;
+}
+
+/**
+ * 기록한 소유 프로세스의 상태다. 같은 컴퓨터에서 그 PID의 프로세스가 없을 때만 ended다.
+ * 다른 컴퓨터의 기록이거나 프로세스가 있으면(재사용·자기 프로세스 포함, 권한 없음 포함) 확인되지 않은 것이다. 경과 시간은 보지 않는다.
+ */
+function ownerState(record) {
+  if (record.host !== os.hostname()) return 'unknown';
+  try {
+    process.kill(record.pid, 0);
+    return 'active';
+  } catch (error) {
+    return error.code === 'ESRCH' ? 'ended' : 'active';
+  }
+}
+
+/** 쓰기 잠금을 얻는다. 같은 요청의 잠금이고 소유자 종료가 확인되면 이양 기록 사슬로 넘겨받는다. */
+function acquire(memory, control, request, nonce) {
+  const lockFile = path.join(control, 'writer.lock');
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const record = { version: 1, operationId: request.operationId, workspaceId: request.workspaceId, ownerNonce: nonce,
+      createdAt: stampOf(new Date()), expectedGeneration: request.generation, pid: process.pid, host: os.hostname() };
+    if (publish(memory, lockFile, record)) return { control, lockNonce: nonce, nonce, markers: [], mine: null, takeover: false };
+    const held = readOwner(lockFile, lockKeys);
+    if (!held) continue;
+    const state = ownerState(held);
+    if (held.operationId !== request.operationId) {
+      throw state === 'ended' ? busy('interrupted', held.operationId) : busy('held', request.operationId);
+    }
+    if (state !== 'ended') throw busy('running', request.operationId);
+    const own = takeover(memory, control, held, request, nonce);
+    if (own) return own;
+  }
+  throw busy('held', request.operationId);
+}
+
+/**
+ * 끝난 소유자의 nonce에 대한 이양 기록을 배타 생성해 차례를 얻는다. 그 기록의 소유자도 끝났으면 그 nonce로 이어 간다.
+ * 얻은 뒤 잠금이 그대로인지 다시 본다. 바뀌었으면 자기 이양 기록을 지우고 null(처음부터 다시)이다.
+ */
+function takeover(memory, control, held, request, nonce) {
+  const lockFile = path.join(control, 'writer.lock');
+  const chain = [];
+  let dead = held.ownerNonce;
+  for (let depth = 0; depth < 64; depth++) {
+    const markerFile = path.join(control, `takeover-${dead}.json`);
+    const marker = { version: 1, operationId: request.operationId, ownerNonce: nonce, previousNonce: dead,
+      createdAt: stampOf(new Date()), pid: process.pid, host: os.hostname() };
+    if (publish(memory, markerFile, marker)) {
+      const again = readOwner(lockFile, lockKeys);
+      if (!again || again.ownerNonce !== held.ownerNonce || again.operationId !== held.operationId) {
+        unlinkIfPresent(markerFile);
+        return null;
+      }
+      return { control, lockNonce: held.ownerNonce, nonce, markers: [...chain, markerFile], mine: markerFile, takeover: true };
+    }
+    const existing = readOwner(markerFile, markerKeys);
+    if (!existing) return null;
+    if (existing.operationId !== request.operationId || existing.previousNonce !== dead) throw blocked('owner-unknown');
+    if (ownerState(existing) !== 'ended') throw busy('running', request.operationId);
+    chain.push(markerFile);
+    dead = existing.ownerNonce;
+  }
+  throw blocked('owner-unknown');
+}
+
+/** 잠금이 아직 이 실행의 것인지 본다(얻은 잠금의 nonce 그대로). */
+function checkOwn(own) {
+  const record = readOwner(path.join(own.control, 'writer.lock'), lockKeys);
+  if (!record || record.ownerNonce !== own.lockNonce) throw blocked('owner-unknown');
+}
+
+/** 자기 nonce(넘겨받은 경우 넘겨받은 잠금의 nonce)가 적힌 잠금을 지우고, 이어 이양 기록을 지운다. */
+function release(own) {
+  checkOwn(own);
+  unlinkIfPresent(path.join(own.control, 'writer.lock'));
+  for (const marker of own.markers) unlinkIfPresent(marker);
+}
+
+/** 잠금은 남기고 이 실행이 만든 이양 기록만 지운다. 남은 상태는 같은 요청의 재실행이 이어 간다. */
+function leave(own) {
+  if (own.mine) {
+    try { fs.unlinkSync(own.mine); } catch { /* 다음 복구가 이 기록의 소유자 종료를 확인하고 이어 간다 */ }
+  }
+}
+
+/** journal이다. 없으면 null, 읽을 수 없거나 형식이 다르면 journal-conflict다. */
+function readJournal(control) {
+  const bytes = readPlain(path.join(control, 'journal.json'), recordLimit, () => blocked('journal-conflict'));
+  if (!bytes) return null;
+  const value = parseStrict(bytes, journalKeys);
+  if (!value || !isId(value.operationId) || !writeKinds.includes(value.kind) || !isId(value.workspaceId) ||
+      !journalSteps.includes(value.step) || !Array.isArray(value.targets) || value.targets.length > maxEntries * 2 + 4) {
+    throw blocked('journal-conflict');
+  }
+  for (const target of value.targets) {
+    if (!plainObject(target) || !exactKeys(target, ['path', 'before', 'after']) || !relativeParts(target.path)) throw blocked('journal-conflict');
+    const fine = target.before === 'folder' ? target.after === null
+      : (target.before === null || isDigest(target.before)) && (target.after === null || isDigest(target.after)) && target.before !== target.after;
+    if (!fine) throw blocked('journal-conflict');
+  }
+  const history = value.history;
+  if (!(history === null || plainObject(history) && exactKeys(history, ['record', 'title']) && Number.isSafeInteger(history.record) &&
+      history.record > 0 && typeof history.title === 'string')) throw blocked('journal-conflict');
+  return value;
+}
+
+/**
+ * 적용 원장이다. 관문이 적용한 최근 요청의 operationId·요청 지문·history 번호를 둔다. 없으면 null,
+ * 읽을 수 없거나 형식이 다르면 판독 오류(unreadable-control)다.
+ */
+function readLedger(control) {
+  const bytes = readPlain(path.join(control, 'applied.json'), recordLimit, () => broken('unreadable-control'));
+  if (!bytes) return null;
+  const value = parseStrict(bytes, ['version', 'operations']);
+  if (!value || value.version !== 1 || !Array.isArray(value.operations) || value.operations.length > ledgerLimit) {
+    throw broken('unreadable-control');
+  }
+  for (const entry of value.operations) {
+    if (!plainObject(entry) || !exactKeys(entry, ['operationId', 'fingerprint', 'record']) || !isId(entry.operationId) ||
+        !isDigest(entry.fingerprint) || !(entry.record === null || Number.isSafeInteger(entry.record) && entry.record > 0)) {
+      throw broken('unreadable-control');
+    }
+  }
+  return { value, digest: digest(bytes) };
+}
+
+/** 같은 요청인지 가리는 요청 지문이다(종류·공간·세대·세션·Task·대상 경로와 전후 지문·지울 폴더·history 본문). */
+function fingerprintOf(request, body) {
+  return digest(Buffer.from(JSON.stringify([
+    request.kind, request.workspaceId, request.generation, request.session, request.replaces,
+    request.task ? taskKeyOf(request.task) : null,
+    request.files.map(item => [item.path, item.before, item.after]),
+    request.folders,
+    body ? digest(Buffer.from(body.text)) : null,
+  ])));
+}
+
+function writeJournal(control, journal) {
+  replaceFile(path.join(control, 'journal.json'), Buffer.from(JSON.stringify(journal, null, 2) + '\n'));
+}
+
+/** 실행 세션 기록이다. 없으면 null, 읽을 수 없거나 형식이 다르면 session-mismatch다. */
+function readSession(control) {
+  const bytes = readPlain(path.join(control, 'session.json'), recordLimit, () => blocked('session-mismatch'));
+  if (!bytes) return null;
+  const value = parseStrict(bytes, sessionKeys);
+  if (!value || !isId(value.workspaceId) || !isId(value.sessionId) || !isTaskKey(value.task) || typeof value.startedAt !== 'string' ||
+      !isId(value.startOperation)) throw blocked('session-mismatch');
+  return { record: value, digest: digest(bytes) };
+}
+
+/** 요청 파일을 읽고 형식·종류별 대상(정적 규칙)을 확인한다. `.memory`를 읽지 않는다. */
+function readRequest(file) {
+  if (typeof file !== 'string' || file.includes('\0') || !path.isAbsolute(file)) throw broken('usage');
+  const bytes = readPlain(file, recordLimit, () => invalid('request'));
+  if (!bytes) throw invalid('request');
+  const request = parseStrict(bytes, requestKeys);
+  if (!request) throw invalid('request');
+  const { kind } = request;
+  if (!isId(request.operationId) || !isId(request.workspaceId) || !writeKinds.includes(kind)) throw invalid('request');
+  if (!(request.generation === null || Number.isSafeInteger(request.generation) && request.generation >= 0 &&
+      integerText(request, 'generation'))) throw invalid('request');
+  const sessionKind = ['task', 'session-start', 'session-end'].includes(kind);
+  if (sessionKind ? !isId(request.session) : request.session !== null) throw invalid('request');
+  if (kind === 'session-start' ? !(request.replaces === null || isId(request.replaces) && request.replaces !== request.session)
+    : request.replaces !== null) throw invalid('request');
+  if (['task', 'result', 'session-start'].includes(kind) ? !isTaskKey(request.task) : request.task !== null) throw invalid('request');
+  if (!Array.isArray(request.files) || request.files.length > maxEntries || !Array.isArray(request.folders) ||
+      request.folders.length > maxEntries) throw invalid('request');
+  if (!(request.history === null || nativeAbsolute(request.history))) throw invalid('request');
+  if (['history', 'session-start', 'session-end'].includes(kind) && request.files.length) throw invalid('request');
+  if (!['task', 'cleanup'].includes(kind) && request.folders.length) throw invalid('request');
+  if ((kind.startsWith('session-') || kind === 'capture') && request.history !== null) throw invalid('request');
+  if (kind === 'history' && request.history === null) throw invalid('request');
+  if (!kind.startsWith('session-') && !request.files.length && !request.folders.length && request.history === null) throw invalid('request');
+
+  const seen = [];
+  const overlaps = value => seen.some(other => samePath(other, value) || insidePath(other, value) || insidePath(value, other));
+  for (const item of request.files) {
+    if (!plainObject(item) || !exactKeys(item, requestFileKeys)) throw invalid('request');
+    const parts = relativeParts(item.path);
+    if (!parts) throw invalid('target');
+    if (item.before !== null && !isDigest(item.before) || item.after !== null && !isDigest(item.after) ||
+        item.before === item.after) throw invalid('request');
+    if (item.after === null ? item.source !== null : !nativeAbsolute(item.source)) throw invalid('request');
+    if (overlaps(item.path)) throw invalid('request');
+    seen.push(item.path);
+    staticTarget(kind, parts, item);
+  }
+  const folders = [];
+  for (const folder of request.folders) {
+    const parts = relativeParts(folder);
+    if (!parts) throw invalid('target');
+    // 안쪽 폴더부터 적는다. 앞에 적은 폴더의 하위 폴더가 뒤에 오면 앞 폴더를 지울 때 비어 있지 않다.
+    if (seen.some(other => samePath(other, folder)) || folders.some(other => samePath(other, folder) || insidePath(folder, other))) {
+      throw invalid('request');
+    }
+    // 지울 폴더 안의 파일은 같은 요청에서 지우는 것만 둔다.
+    if (request.files.some(item => insidePath(item.path, folder) && item.after !== null)) throw invalid('request');
+    staticFolder(kind, parts);
+    folders.push(folder);
+  }
+  return request;
+}
+
+/** 종류별 허용 대상(경로 형태)이다. Task 폴더·Plan ID는 잠금 뒤 확인한다. */
+function staticTarget(kind, parts, item) {
+  const top = parts[0];
+  if (samePath(top, 'worktrees') || samePath(top, 'history')) throw invalid('target');
+  const name = parts.at(-1);
+  const current = parts.length === 1 && top === 'current.md';
+  const plan = parts.length === 2 && top === 'plans' && name.endsWith('.md');
+  const phases = parts.length >= 3 && top === 'phases';
+  const deleting = item.after === null;
+  switch (kind) {
+    case 'task':
+    case 'result':
+      if (!(kind === 'task' && current || plan || phases)) throw invalid('target');
+      if (deleting && (current || plan || name === 'phase.md' || name === 'task.md')) throw invalid('target');
+      return;
+    case 'plan':
+      if (deleting || !(current || plan || phases && (name === 'phase.md' || name === 'task.md') ||
+          parts.length === 1 && top === 'project.md' ||
+          parts.length === 2 && top === 'decisions' && name.endsWith('.md'))) throw invalid('target');
+      return;
+    case 'wiki':
+      if (deleting || top !== 'wiki' || parts.length < 2) throw invalid('target');
+      return;
+    case 'capture':
+      // 단독 캡처 최종본은 새 파일로만 저장한다(덮어쓰기·지우기 없음).
+      if (deleting || item.before !== null || top !== 'captures' || parts.length < 2) throw invalid('target');
+      return;
+    case 'cleanup':
+      if (current ? deleting : !deleting || item.before === null) throw invalid('target');
+      // 정리로 지울 수 없는 기록이다. Task 폴더 바로 아래의 기록 md는 잠금 뒤 Task 폴더를 찾아 확인한다.
+      if (deleting && (['project.md', 'decisions', 'plans', 'wiki', 'captures'].includes(top) ||
+          phases && (name === 'phase.md' || name === 'task.md'))) throw invalid('target');
+      return;
+    default:
+      throw invalid('target');
+  }
+}
+
+function staticFolder(kind, parts) {
+  const top = parts[0];
+  if (samePath(top, 'worktrees') || samePath(top, 'history')) throw invalid('target');
+  if (kind === 'task' && !(top === 'phases' && parts.length >= 4)) throw invalid('target');
+}
+
+/**
+ * `.memory` 안의 대상 경로다. 있는 구성 요소마다 링크·junction이 아니고 실제 경로와 글자 그대로 같아야 하며,
+ * 중간 구성 요소는 폴더여야 한다. 아니면 bad()를 던진다.
+ */
+function targetPath(memory, relative, bad = () => invalid('target')) {
+  const parts = relative.split('/');
+  let current = memory;
+  for (const [index, part] of parts.entries()) {
+    current = path.join(current, part);
+    let stat;
+    try { stat = lstat(current); }
+    catch { throw bad(); }
+    if (!stat) return path.join(memory, ...parts);
+    if (stat.isSymbolicLink() || index < parts.length - 1 && !stat.isDirectory() || !isCanonical(current)) throw bad();
+  }
+  return current;
+}
+
+/** 대상 파일의 지금 지문이다. 없으면 null이다. 링크·일반 파일 아님·상한 초과·판독 실패는 bad()를 던진다. */
+function contentDigest(file, bad) {
+  const bytes = readPlain(file, contentLimit, bad);
+  return bytes === null ? null : digest(bytes);
+}
+
+const pendingPath = (file, operationId) => path.join(path.dirname(file), `.${path.basename(file)}.${operationId}.pending`);
+
+function decodeLines(bytes) {
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes).replace(/^﻿/, '').split(/\r?\n/); }
+  catch { return null; }
+}
+
+/** task.md의 Metadata 절에서 Plan ID·Phase ID·Task ID를 읽는다. 각 필드가 정확히 한 줄이 아니면 null 값이다. */
+function taskMetadata(bytes) {
+  const lines = decodeLines(bytes);
+  if (!lines) return null;
+  const start = lines.findIndex(line => /^## Metadata[ \t]*$/.test(line));
+  if (start < 0) return null;
+  let end = lines.findIndex((line, index) => index > start && /^#{1,2}[ \t]/.test(line));
+  if (end < 0) end = lines.length;
+  const section = lines.slice(start + 1, end);
+  const field = name => {
+    const found = section.filter(line => line.startsWith(`- ${name}:`));
+    return found.length === 1 ? found[0].slice(name.length + 3).trim() : null;
+  };
+  return { planId: field('Plan ID'), phaseId: field('Phase ID'), taskId: field('Task ID') };
+}
+
+/** Plan 파일의 `- Plan ID:` 줄 값이다. 정확히 한 줄이 아니면 null이다. */
+function planIdOf(bytes) {
+  const lines = decodeLines(bytes);
+  const found = lines?.filter(line => line.startsWith('- Plan ID:')) ?? [];
+  return found.length === 1 ? found[0].slice('- Plan ID:'.length).trim() : null;
+}
+
+/** 폴더의 task.md Metadata다. task.md가 없으면 undefined, 링크·일반 파일 아님·판독 실패면 null이다. */
+function folderTask(memory, parts) {
+  const file = path.join(memory, ...parts, 'task.md');
+  let bytes;
+  try { bytes = readPlain(file, contentLimit, () => blocked('task-mismatch')); }
+  catch { return null; }
+  return bytes === null ? undefined : taskMetadata(bytes);
+}
+
+/** 대상의 상위 폴더 중 task.md가 있는 가장 가까운 폴더다(`phases/<plan>` 아래). */
+function nearestTask(memory, parts) {
+  for (let length = parts.length - 1; length >= 2; length--) {
+    const meta = folderTask(memory, parts.slice(0, length));
+    if (meta !== undefined) return { parts: parts.slice(0, length), meta };
+  }
+  return null;
+}
+
+/** 폴더 바로 아래에 Task 키와 Metadata가 같은 Task 폴더가 정확히 하나 있는지 본다. */
+function childTaskCount(memory, parts, key) {
+  let entries;
+  try { entries = fs.readdirSync(path.join(memory, ...parts), { withFileTypes: true }); }
+  catch { return 0; }
+  return entries.filter(entry => entry.isDirectory() && !entry.isSymbolicLink() &&
+    sameTask(folderTask(memory, [...parts, entry.name]), key)).length;
+}
+
+/**
+ * `task`·`result` 대상이 요청의 Task 키에 속하는지 본다. Task 폴더는 경로를 조립하지 않고 상위 폴더 task.md의 Metadata로 찾는다.
+ * 새 내용이 필요한 확인(task.md·Plan 파일)은 newBytes(index)로 읽는다.
+ */
+function checkTaskTargets(memory, request, newBytes) {
+  const key = request.task;
+  request.files.forEach((item, index) => {
+    const parts = item.path.split('/');
+    if (item.path === 'current.md') return;
+    if (parts[0] === 'plans') {
+      if (item.before !== null) {
+        const bytes = readPlain(path.join(memory, ...parts), contentLimit, () => blocked('task-mismatch'));
+        if (!bytes || planIdOf(bytes) !== key.planId) throw blocked('task-mismatch');
+      }
+      if (planIdOf(newBytes(index)) !== key.planId) throw blocked('task-mismatch');
+      return;
+    }
+    const owner = nearestTask(memory, parts);
+    if (owner) {
+      if (!sameTask(owner.meta, key)) throw blocked('task-mismatch');
+      if (parts.length === owner.parts.length + 1 && parts.at(-1) === 'task.md' && !sameTask(taskMetadata(newBytes(index)), key)) {
+        throw blocked('task-mismatch');
+      }
+      return;
+    }
+    if (parts.at(-1) === 'phase.md' && childTaskCount(memory, parts.slice(0, -1), key) === 1) return;
+    throw blocked('task-mismatch');
+  });
+  for (const folder of request.folders) {
+    const parts = folder.split('/');
+    if (folderTask(memory, parts) !== undefined) throw blocked('task-mismatch');
+    const owner = nearestTask(memory, parts);
+    if (!owner || !sameTask(owner.meta, key)) throw blocked('task-mismatch');
+  }
+}
+
+/**
+ * cleanup 대상이 Task 폴더 바로 아래의 기록 md면 지울 수 없다(target). 실행 세션이 있으면 그 Task 폴더 안(Task를 확인할 수 없는
+ * 폴더 포함)은 정리하지 않는다(session-active).
+ */
+function checkCleanupTargets(memory, request, session) {
+  const sessionTask = session ? session.record.task : null;
+  const inSession = owner => sessionTask && owner && (owner.meta === null || sameTask(owner.meta, sessionTask));
+  for (const item of request.files) {
+    if (item.path === 'current.md') continue;
+    const parts = item.path.split('/');
+    const owner = nearestTask(memory, parts);
+    if (owner && parts.length === owner.parts.length + 1 && parts.at(-1).toLowerCase().endsWith('.md')) throw invalid('target');
+    if (inSession(owner)) throw blocked('session-active');
+  }
+  for (const folder of request.folders) {
+    const parts = folder.split('/');
+    const meta = folderTask(memory, parts);
+    if (inSession(meta !== undefined ? { parts, meta } : nearestTask(memory, parts))) throw blocked('session-active');
+  }
+}
+
+/** Task 기록 제목을 담을 수 있는 종류다. 그 밖의 종류로는 Task 기록을 남기지 않는다. */
+const taskEventKinds = {
+  registered: ['plan'],
+  revision: ['plan', 'task'],
+  blocked: ['task', 'result'],
+  unblocked: ['task', 'result'],
+  done: ['task', 'result'],
+};
+
+/**
+ * history 제목이 Task 기록이면 종류가 그 기록을 담을 수 있어야 한다(아니면 history-body).
+ * task·result는 그 Plan ID·Task ID가 요청의 Task 키와도 같아야 한다.
+ */
+function checkHistoryTitle(request, title) {
+  if (!title) return;
+  const match = title.match(/^task-(registered|revision|blocked|unblocked|done)-(.+)-(P\d{2}-T\d{2})$/);
+  if (!match) return;
+  if (!taskEventKinds[match[1]].includes(request.kind)) throw invalid('history-body');
+  if (['task', 'result'].includes(request.kind) && (match[2] !== request.task.planId || match[3] !== request.task.taskId)) {
+    throw blocked('task-mismatch');
+  }
+}
+
+/** 요청과 journal이 같은 요청인지 본다(종류·공간·요청 대상의 경로와 지문, history 유무). */
+function sameRequest(journal, request) {
+  const expected = [
+    ...request.files.map(item => ({ path: item.path, before: item.before, after: item.after })),
+    ...request.folders.map(folder => ({ path: folder, before: 'folder', after: null })),
+  ];
+  const same = journal.kind === request.kind && journal.workspaceId === request.workspaceId &&
+    (journal.history !== null) === (request.history !== null) && journal.targets.length >= expected.length &&
+    expected.every((item, index) => ['path', 'before', 'after'].every(name => journal.targets[index][name] === item[name]));
+  if (!same) throw blocked('request-mismatch');
+}
+
+/** 폴더를 만든다(없는 구성 요소만). 링크·폴더 아닌 구성 요소는 bad()다. */
+function ensureFolder(memory, parts, bad) {
+  let current = memory;
+  for (const part of parts) {
+    current = path.join(current, part);
+    const stat = lstat(current);
+    if (!stat) {
+      try { fs.mkdirSync(current); }
+      catch (error) { if (error.code !== 'EEXIST') throw broken('write-failed'); }
+      continue;
+    }
+    if (stat.isSymbolicLink() || !stat.isDirectory() || !isCanonical(current)) throw bad();
+  }
+}
+
+/** journal 대상의 이 요청 pending을 지운다. */
+function dropPendings(memory, operationId, targets) {
+  for (const target of targets) {
+    if (target.before === 'folder' || target.after === null) continue;
+    const file = targetPath(memory, target.path, () => blocked('external-change'));
+    const pending = pendingPath(file, operationId);
+    const stat = lstat(pending);
+    if (!stat) continue;
+    if (stat.isSymbolicLink() || !stat.isFile()) throw blocked('external-change');
+    unlinkIfPresent(pending);
+  }
+}
+
+/**
+ * journal 대상 하나를 적용한다. 지문이 after면 건너뛰고, before면 pending으로 교체(지우기는 지움)한다. 지울 폴더는 없으면 건너뛰고
+ * 비어 있으면 지운다. 둘 다 아니면 external-change, 교체할 pending이 없거나 지문이 다르면 recovery-data-missing이다.
+ */
+function applyTarget(memory, operationId, target) {
+  const file = targetPath(memory, target.path, () => blocked('external-change'));
+  if (target.before === 'folder') {
+    const stat = lstat(file);
+    if (!stat) return;
+    if (stat.isSymbolicLink() || !stat.isDirectory()) throw blocked('external-change');
+    let entries;
+    try { entries = fs.readdirSync(file); }
+    catch { throw broken('write-failed'); }
+    if (entries.length) throw blocked('external-change');
+    try { fs.rmdirSync(file); }
+    catch { throw broken('write-failed'); }
+    return;
+  }
+  const now = contentDigest(file, () => blocked('external-change'));
+  if (now === target.after) return;
+  if (now !== target.before) throw blocked('external-change');
+  if (target.after === null) {
+    unlinkIfPresent(file);
+    return;
+  }
+  const pending = pendingPath(file, operationId);
+  if (contentDigest(pending, () => blocked('recovery-data-missing')) !== target.after) throw blocked('recovery-data-missing');
+  try { fs.renameSync(pending, file); }
+  catch { throw broken('write-failed'); }
+}
+
+/** 루트 registry의 지금 내용이다. */
+function readRegistry(control) {
+  const bytes = readPlain(path.join(control, 'registry.json'), recordLimit, () => broken('unreadable-control'));
+  const value = bytes && parseStrict(bytes, registryKeys);
+  if (!value || !Number.isSafeInteger(value.generation) || value.generation < 0 || !integerText(value, 'generation')) {
+    throw broken('unreadable-control');
+  }
+  return { value, bytes };
+}
+
+/** journal을 적용하고 done으로 바꾼 뒤 잠금을 푼다. */
+function applyJournal(ctx, journal) {
+  const { memory, control, own, step } = ctx;
+  ctx.phase = 'prepared';
+  checkOwn(own);
+  journal.targets.forEach((target, index) => {
+    applyTarget(memory, journal.operationId, target);
+    step('applied', { index, path: target.path });
+  });
+  writeJournal(control, { ...journal, step: 'done' });
+  ctx.phase = 'done';
+  step('journal-done');
+  return finishApplied(ctx, journal);
+}
+
+function finishApplied(ctx, journal) {
+  const generation = ctx.root ? readRegistry(ctx.control).value.generation : null;
+  ctx.step('releasing');
+  release(ctx.own);
+  ctx.phase = 'released';
+  ctx.step('released');
+  return { status: 'applied', reason: null, operation: null, record: journal.history ? journal.history.record : null, generation, files: null };
+}
+
+/** 잠금을 잡은 뒤의 처리 순서(3~7)다. */
+function runLocked(ctx) {
+  const { project, memory, control, request, body, own, step } = ctx;
+  const identity = inspect(['inspect', project]);
+  if (identity.exit !== 0) throw identity.exit === 1 ? blocked(identity.result.reason) : broken(identity.result.reason);
+  if (identity.result.mode === 'single') throw blocked('not-managed');
+  if (identity.result.workspaceId !== request.workspaceId) throw blocked('workspace-mismatch');
+  ctx.root = identity.result.mode === 'root';
+  if (ctx.root !== (request.generation !== null)) throw invalid('request');
+
+  // 적용 원장에서 이 요청을 찾는다(필요할 때 한 번만 읽는다).
+  const lookup = () => {
+    const ledger = readLedger(control);
+    const fingerprint = fingerprintOf(request, body);
+    return { ledger, fingerprint, entry: ledger?.value.operations.find(item => item.operationId === request.operationId) ?? null };
+  };
+
+  const journal = readJournal(control);
+  if (journal && journal.operationId === request.operationId) {
+    // 대상이 바뀌었을 수 있는 상태(prepared)는 어떤 결과로 멈춰도 잠금·journal·pending을 그대로 둔다.
+    if (journal.step === 'prepared') ctx.phase = 'prepared';
+    sameRequest(journal, request);
+    if (journal.step === 'done') {
+      // 끝난 요청은 원장의 요청 지문까지 대조한다. 본문·세대·세션만 바뀐 재실행도 시점과 관계없이 request-mismatch다.
+      const { entry, fingerprint } = lookup();
+      if (entry && entry.fingerprint !== fingerprint) throw blocked('request-mismatch');
+      ctx.phase = 'done';
+      return finishApplied(ctx, journal);
+    }
+    if (journal.step === 'prepared') return applyJournal(ctx, journal);
+    // preparing: 아직 아무 대상도 바뀌지 않았다. 이 요청의 pending을 지우고 처음부터 한다.
+    ctx.phase = 'preparing';
+    ctx.targets = journal.targets;
+    dropPendings(memory, request.operationId, journal.targets);
+  } else if (journal && journal.step !== 'done') {
+    throw blocked('journal-conflict');
+  }
+
+  // 이미 적용한 요청이면(적용 원장) 아무것도 쓰지 않는다. 다른 요청이 journal을 바꾼 뒤의 재실행도 여기서 가린다.
+  const { ledger, fingerprint, entry: done } = lookup();
+  if (done) {
+    if (done.fingerprint !== fingerprint) throw blocked('request-mismatch');
+    ctx.phase = 'done';
+    return finishApplied(ctx, { history: done.record === null ? null : { record: done.record } });
+  }
+
+  // 3. 잠금 뒤 확인: generation, 세션, Task 폴더·Plan 파일, before 지문, source 지문.
+  let registry = null;
+  if (ctx.root) {
+    registry = readRegistry(control);
+    if (registry.value.generation !== request.generation) throw stale('generation', { generation: registry.value.generation });
+  }
+  const session = readSession(control);
+  if (session && session.record.workspaceId !== request.workspaceId) throw blocked('session-mismatch');
+  const writesCurrent = request.files.some(item => item.path === 'current.md');
+  switch (request.kind) {
+    case 'task':
+      if (!session || session.record.sessionId !== request.session || !sameTask(session.record.task, request.task)) {
+        throw blocked('session-mismatch');
+      }
+      break;
+    case 'result':
+      if (session && sameTask(session.record.task, request.task)) throw blocked('session-active');
+      break;
+    case 'plan':
+    case 'cleanup':
+      if (session && writesCurrent) throw blocked('session-active');
+      break;
+    case 'session-start':
+      if (session && session.record.sessionId !== request.replaces) throw blocked('session-active');
+      break;
+    case 'session-end':
+      if (!session || session.record.sessionId !== request.session) throw blocked('session-mismatch');
+      break;
+  }
+
+  const paths = request.files.map(item => targetPath(memory, item.path));
+  const folderPaths = request.folders.map(folder => targetPath(memory, folder));
+  const changed = [];
+  request.files.forEach((item, index) => {
+    const now = contentDigest(paths[index], () => invalid('target'));
+    if (now !== item.before) changed.push(index);
+  });
+  if (changed.length) throw stale('changed', { files: changed });
+  // 지울 폴더는 없거나, 링크가 아닌 폴더이면서 안의 항목이 이 요청에서 지우는 파일과 앞에 적은 안쪽 폴더뿐이어야 한다.
+  const removing = request.files.filter(item => item.after === null).map(item => item.path);
+  request.folders.forEach((folder, index) => {
+    const stat = lstat(folderPaths[index]);
+    if (!stat) return;
+    if (stat.isSymbolicLink() || !stat.isDirectory()) throw stale('folder');
+    let entries;
+    try { entries = fs.readdirSync(folderPaths[index]); }
+    catch { throw broken('internal'); }
+    const covered = [...removing, ...request.folders.slice(0, index)];
+    // 요청 경로와 있는 안쪽 폴더는 targetPath가 실제 이름과 같음을 확인했다. 그래서 항목 이름을 글자 그대로 대조한다.
+    // 대소문자를 구분하는 파일시스템에서 대소문자만 다른 항목도 요청 밖이다.
+    if (entries.some(name => !covered.includes(`${folder}/${name}`))) throw stale('folder');
+  });
+  for (const [index, item] of request.files.entries()) {
+    if (item.before === null) continue;
+    const stat = lstat(paths[index], { bigint: true });
+    if (!(Number(stat.mode) & 0o200)) throw invalid('target');
+  }
+  const sourceBytes = new Map();
+  const newBytes = index => {
+    if (!sourceBytes.has(index)) {
+      const bytes = readPlain(request.files[index].source, contentLimit, () => invalid('source'));
+      if (!bytes || digest(bytes) !== request.files[index].after) throw invalid('source');
+      sourceBytes.set(index, bytes);
+    }
+    return sourceBytes.get(index);
+  };
+  request.files.forEach((item, index) => {
+    if (item.after !== null) newBytes(index);
+  });
+  if (['task', 'result'].includes(request.kind)) checkTaskTargets(memory, request, newBytes);
+  if (request.kind === 'cleanup') checkCleanupTargets(memory, request, session);
+  checkHistoryTitle(request, body?.title);
+  sourceBytes.clear();
+
+  // 4. 관문이 만들 내용: history, 세션 기록, registry, 적용 원장.
+  const extra = [];
+  let history = null;
+  if (body) {
+    let plan;
+    try { plan = planAppend(memory, body.text, ctx.now); }
+    catch (error) {
+      if (error?.issues) throw invalid('history-body');
+      throw broken(typeof error?.code === 'string' ? error.code : 'internal');
+    }
+    history = { record: plan.record, title: plan.title };
+    extra.push({ path: plan.file, before: plan.old ? digest(plan.old) : null, after: digest(plan.bytes), bytes: plan.bytes, mode: plan.mode ?? undefined });
+  }
+  if (request.kind === 'session-start') {
+    const record = { version: 1, workspaceId: request.workspaceId, sessionId: request.session, task: taskKeyOf(request.task),
+      startedAt: stampOf(ctx.now), startOperation: request.operationId };
+    const bytes = Buffer.from(JSON.stringify(record, null, 2) + '\n');
+    extra.push({ path: 'worktrees/session.json', before: session ? session.digest : null, after: digest(bytes), bytes });
+  }
+  if (request.kind === 'session-end') extra.push({ path: 'worktrees/session.json', before: session.digest, after: null });
+  if (registry) {
+    const bytes = Buffer.from(JSON.stringify({ ...registry.value, generation: registry.value.generation + 1 }, null, 2) + '\n');
+    extra.push({ path: 'worktrees/registry.json', before: digest(registry.bytes), after: digest(bytes), bytes });
+  }
+  {
+    const operations = [...(ledger?.value.operations ?? []),
+      { operationId: request.operationId, fingerprint, record: history ? history.record : null }].slice(-ledgerLimit);
+    const bytes = Buffer.from(JSON.stringify({ version: 1, operations }) + '\n');
+    extra.push({ path: 'worktrees/applied.json', before: ledger ? ledger.digest : null, after: digest(bytes), bytes });
+  }
+
+  // 5. journal(preparing)
+  const targets = [
+    ...request.files.map(item => ({ path: item.path, before: item.before, after: item.after })),
+    ...request.folders.map(folder => ({ path: folder, before: 'folder', after: null })),
+    ...extra.map(item => ({ path: item.path, before: item.before, after: item.after })),
+  ];
+  const next = { version: 1, operationId: request.operationId, kind: request.kind, workspaceId: request.workspaceId, step: 'preparing',
+    targets, history };
+  ctx.phase = 'preparing';
+  ctx.targets = targets;
+  writeJournal(control, next);
+  step('journal-preparing');
+
+  // 6. pending
+  request.files.forEach((item, index) => {
+    if (item.after === null) return;
+    const bytes = readPlain(item.source, contentLimit, () => invalid('source'));
+    if (!bytes || digest(bytes) !== item.after) throw invalid('source');
+    writePending(memory, request.operationId, item.path, bytes, paths[index]);
+    step('pending', { index, path: item.path });
+  });
+  for (const item of extra) {
+    if (item.after === null) continue;
+    writePending(memory, request.operationId, item.path, item.bytes, null, item.mode);
+    step('pending', { path: item.path });
+  }
+  checkOwn(own);
+  writeJournal(control, { ...next, step: 'prepared' });
+  step('journal-prepared');
+
+  // 7. 교체
+  return applyJournal(ctx, { ...next, step: 'prepared' });
+}
+
+/** 대상 옆에 `.<이름>.<operationId>.pending`을 배타 생성해 새 내용을 쓰고, 다시 읽어 지문을 확인한다. */
+function writePending(memory, operationId, relative, bytes, file, mode) {
+  const parts = relative.split('/');
+  ensureFolder(memory, parts.slice(0, -1), () => invalid('target'));
+  const target = file ?? targetPath(memory, relative);
+  let keep = mode;
+  if (keep === undefined) {
+    const stat = lstat(target);
+    keep = stat ? stat.mode & 0o777 : undefined;
+  }
+  const pending = pendingPath(target, operationId);
+  writeNew(pending, bytes, keep);
+  if (contentDigest(pending, () => broken('write-failed')) !== digest(bytes)) throw broken('write-failed');
+}
+
+/** 중단 없이 멈출 때 이 실행이 남긴 것을 정리한다. 대상이 바뀌기 전(preparing까지)만 지우고 잠금을 푼다. */
+function abandon(ctx) {
+  const { own } = ctx;
+  if (!own) return true;
+  if (ctx.phase === 'prepared') {
+    leave(own);
+    return true;
+  }
+  if (ctx.phase === 'done' || ctx.phase === 'released') return ctx.phase === 'released';
+  // 넘겨받은 잠금은 journal을 읽기 전에 멈췄더라도 그 요청의 prepared journal이 있으면(또는 확인할 수 없으면) 남긴다.
+  // 그 요청의 preparing journal이면 아직 대상이 바뀌지 않았으므로 preparing 정리와 같이 pending과 journal을 지운다.
+  if (ctx.phase === 'checking' && own.takeover) {
+    let journal;
+    try { journal = readJournal(ctx.control); }
+    catch { journal = { operationId: ctx.request.operationId, step: 'prepared' }; }
+    if (journal && journal.operationId === ctx.request.operationId) {
+      if (journal.step === 'prepared') {
+        leave(own);
+        return true;
+      }
+      if (journal.step === 'preparing') {
+        ctx.phase = 'preparing';
+        ctx.targets = journal.targets;
+      }
+    }
+  }
+  try {
+    if (ctx.phase === 'preparing') {
+      dropPendings(ctx.memory, ctx.request.operationId, ctx.targets ?? []);
+      const journal = readJournal(ctx.control);
+      if (journal && journal.operationId === ctx.request.operationId && journal.step === 'preparing') {
+        unlinkIfPresent(path.join(ctx.control, 'journal.json'));
+      }
+    }
+    ctx.step('releasing');
+    release(own);
+    return true;
+  } catch {
+    leave(own);
+    return false;
+  }
+}
+
+/**
+ * 관리 공간의 `.memory`에 요청 하나를 적용한다(worktrees.md의 Writes).
+ * @param {string[]} args ['write', 프로젝트 절대 경로, 요청 파일 절대 경로]
+ * @param {{onStep?:(name:string, detail?:object)=>void}} [hooks] 테스트가 단계 경계를 관측하거나 중단하려고 넘기는 콜백이다.
+ * @returns {{exit:0|1|2,result:{status:string,reason:string|null,operation:string|null,record:number|null,generation:number|null,files:number[]|null}}}
+ */
+export function write(args, hooks = {}) {
+  const step = (name, detail) => hooks.onStep?.(name, detail);
+  const ctx = { step, phase: 'checking', own: null, root: false, now: new Date() };
+  try {
+    if (args.length !== 3 || args[0] !== 'write' || typeof args[1] !== 'string' || args[1].includes('\0') || !path.isAbsolute(args[1])) {
+      throw broken('usage');
+    }
+    ctx.project = projectPath(args[1]);
+    ctx.control = controlFolder(ctx.project);
+    if (!ctx.control) throw blocked('not-managed');
+    ctx.memory = path.dirname(ctx.control);
+    ctx.request = readRequest(args[2]);
+    if (ctx.request.history !== null) {
+      let text, parsed;
+      try {
+        text = readHistoryBody(ctx.request.history);
+        parsed = parseHistoryBody(text, ctx.now);
+      } catch (error) {
+        throw invalid(error?.issues ? 'history-body' : 'request');
+      }
+      ctx.body = { text, title: parsed.title };
+    }
+    ctx.own = acquire(ctx.memory, ctx.control, ctx.request, randomHex());
+    step('locked', { takeover: ctx.own.takeover });
+    const result = runLocked(ctx);
+    return { exit: 0, result };
+  } catch (caught) {
+    let outcome = caught instanceof Outcome ? caught : caught instanceof Stop ? fromStop(caught) : broken('internal');
+    if (ctx.phase === 'done') {
+      // 적용은 끝났고 잠금 해제만 못 했다. 같은 요청을 다시 실행하면 applied로 끝난다.
+      leave(ctx.own);
+      if (outcome.status !== 'blocked') outcome = broken('write-failed');
+    } else if (!abandon(ctx)) {
+      outcome = broken('write-failed');
+    }
+    const { operation = null, generation = null, files = null } = outcome.extra;
+    return { exit: exitOf(outcome.status), result: { status: outcome.status, reason: outcome.reason, operation, record: null, generation, files } };
+  }
+}
+
+/** 판별과 같은 입력 경로 확인이다. */
+function projectPath(raw) {
+  const project = inputPath(raw);
+  rejectLinks(project);
+  const stat = lstat(project);
+  if (!stat || !stat.isDirectory()) throw broken('not-directory');
+  if (!isCanonical(project)) throw blocked('path-alias');
+  return project;
+}
+
+/**
+ * 공간의 쓰기 상태를 읽는다. 잠금을 만들거나 복구하지 않는다. 세션 ID는 옮기지 않는다.
+ * @param {string[]} args ['status', 프로젝트 절대 경로]
+ */
+export function status(args) {
+  const empty = { mode: 'blocked', workspaceId: null, generation: null, lock: null, journal: null, session: null, reason: null };
+  try {
+    if (args.length !== 2 || args[0] !== 'status' || typeof args[1] !== 'string' || args[1].includes('\0') || !path.isAbsolute(args[1])) {
+      throw broken('usage');
+    }
+    const project = projectPath(args[1]);
+    const control = controlFolder(project);
+    if (!control) return { exit: 0, result: { ...empty, mode: 'single' } };
+    const identity = inspect(['inspect', project]);
+    if (identity.exit !== 0) return { exit: identity.exit, result: { ...empty, reason: identity.result.reason } };
+    const result = { ...empty, mode: identity.result.mode, workspaceId: identity.result.workspaceId };
+    if (identity.result.mode === 'root') {
+      try { result.generation = readRegistry(control).value.generation; }
+      catch { result.generation = null; }
+    }
+    try {
+      const lock = readOwner(path.join(control, 'writer.lock'), lockKeys);
+      result.lock = lock && { operationId: lock.operationId, owner: ownerState(lock) };
+    } catch { result.lock = { operationId: null, owner: 'unknown' }; }
+    try {
+      const journal = readJournal(control);
+      result.journal = journal && { operationId: journal.operationId, step: journal.step };
+    } catch { result.journal = { operationId: null, step: null }; }
+    try {
+      const session = readSession(control);
+      result.session = session && { task: taskKeyOf(session.record.task), startedAt: session.record.startedAt };
+    } catch { result.session = { task: null, startedAt: null }; }
+    return { exit: 0, result };
+  } catch (caught) {
+    const outcome = caught instanceof Outcome ? caught : caught instanceof Stop ? fromStop(caught) : broken('internal');
+    return { exit: exitOf(outcome.status), result: { ...empty, reason: outcome.reason } };
+  }
+}
+
 // 가져오기만 하면 실행하지 않는다. 링크·junction으로 설치된 경로에서 직접 실행해도 실제 경로로 대조한다.
 const invoked = (() => {
   try {
@@ -857,7 +1885,8 @@ const invoked = (() => {
   }
 })();
 if (invoked) {
-  const { exit, result } = inspect(process.argv.slice(2));
+  const args = process.argv.slice(2);
+  const { exit, result } = args[0] === 'write' ? write(args) : args[0] === 'status' ? status(args) : inspect(args);
   process.stdout.write(JSON.stringify(result) + '\n');
   process.exitCode = exit;
 }

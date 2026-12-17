@@ -13,6 +13,8 @@ import { fileURLToPath } from 'node:url';
 // exit 1·2는 history의 .md를 바꾸지 않는다. 만든 임시 파일과 history 폴더는 지우며, 지우지 못한 `.tmp`는 남을 수 있다.
 // 출력에 경로와 본문 원문을 옮기지 않는다. field-duplicate의 값만 본문의 키 이름이다.
 // 잠금은 두지 않는다(State Ownership). 이름을 바꾸기 직전에 다시 읽어 그사이의 다른 쓰기를 거른다.
+// `.memory/worktrees`가 있는 관리 공간에서는 아무것도 쓰지 않고 exit 2 managed-workspace로 멈춘다. 그 공간은 쓰기 관문
+// (worktrees.mjs write)이 잠금 안에서 planAppend로 같은 번호·형식을 정해 덧붙인다.
 
 const bodyLimit = 1024 * 1024;
 const historyLimit = 32 * 1024 * 1024;
@@ -290,14 +292,15 @@ function stillSameDir(before, dir) {
   }
 }
 
-function append(args) {
-  if (args.length !== 2 || !args[0] || !args[1]) throw new InputError('usage');
-  const memory = memoryDir(args[0]);
-  const now = new Date();
-  const { title, record } = parseBody(readBody(args[1]), now);
+// 관리 공간(제어 폴더가 있는 `.memory`)인지 본다. 링크·파일이어도 있으면 관리 공간으로 보고 쓰지 않는다.
+const managed = memory => lstat(path.join(memory.dir, 'worktrees')) !== null;
+
+// 덧붙일 기록을 정한다. 본문 확인, 번호(전체 최대 + 1), 오늘 파일의 지금 bytes와 덧붙인 결과다. 아무것도 쓰지 않는다.
+function compose(memory, body, now) {
+  const { title, record } = parseBody(body, now);
 
   const dir = path.join(memory.dir, 'history');
-  let before = historyDir(dir, memory.real);
+  const before = historyDir(dir, memory.real);
   const next = (before ? maxRecord(dir) : 0) + 1;
   const today = dayOf(now);
   const target = path.join(dir, today + '.md');
@@ -316,6 +319,16 @@ function append(args) {
   const bytes = Buffer.concat([old ? old.bytes : Buffer.alloc(0), Buffer.from(text, 'utf8')]);
   // 덧붙인 결과가 history 파일 한도를 넘으면 이후 실행이 모두 막히므로 쓰기 전에 멈춘다.
   if (bytes.length > historyLimit) throw new InputError('too-large');
+  return { dir, before, next, title, today, target, old, bytes };
+}
+
+function append(args) {
+  if (args.length !== 2 || !args[0] || !args[1]) throw new InputError('usage');
+  const memory = memoryDir(args[0]);
+  if (managed(memory)) throw new InputError('managed-workspace');
+  const now = new Date();
+  const { dir, next, today, target, old, bytes, ...rest } = compose(memory, readBody(args[1]), now);
+  let { before } = rest;
   // 폴더를 만들기 전에 이름을 정해, 여기서 실패해도 남는 것이 없다.
   const temp = path.join(dir, `.${today}.md.${crypto.randomBytes(8).toString('hex')}.tmp`);
 
@@ -359,6 +372,8 @@ function append(args) {
     if (Boolean(current) !== Boolean(old) || (current && !current.bytes.equals(old.bytes))) {
       throw new RecordIssues([{ code: 'changed-during-write' }]);
     }
+    // 그사이 관리 공간이 되었으면 쓰지 않는다(추가 방어).
+    if (managed(memory)) throw new InputError('managed-workspace');
     try {
       fs.renameSync(temp, target);
     } catch {
@@ -384,6 +399,22 @@ function append(args) {
     throw error;
   }
   return { record: next, file: `history/${today}.md` };
+}
+
+/** 쓰기 관문이 읽는 본문이다. 형식은 CLI의 본문 파일과 같다(UTF-8, 1 MiB 이하, CRLF는 LF로). */
+export const readHistoryBody = readBody;
+/** 본문을 확인해 제목과 기록 줄을 돌려준다. 문제는 issues를 가진 오류로 알린다. */
+export const parseHistoryBody = parseBody;
+
+/**
+ * 쓰기 관문이 잠금 안에서 부르는 계획 함수다. CLI와 같은 규칙으로 번호와 덧붙인 내용을 정하고 아무것도 쓰지 않는다.
+ * 오류는 code(입력·파일 오류) 또는 issues(본문 형식)를 가진다.
+ * @returns {{record:number,title:string,day:string,file:string,old:Buffer|null,mode:number|null,bytes:Buffer}}
+ */
+export function planAppend(memoryPath, text, now) {
+  const memory = memoryDir(memoryPath);
+  const { next, title, today, old, bytes } = compose(memory, text, now);
+  return { record: next, title, day: today, file: `history/${today}.md`, old: old ? old.bytes : null, mode: old ? old.mode : null, bytes };
 }
 
 function main() {

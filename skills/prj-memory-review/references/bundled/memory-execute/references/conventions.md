@@ -9,7 +9,7 @@ Project Memory의 인터뷰, 등록, 계획, 실행이 공유하는 계약이다
 | 공통 규칙 | 상세 소유자 | 소비자가 남길 요약 |
 | :--- | :--- | :--- |
 | ID·로컬 경로·상태·활성 위치 | [Paths](#paths), [Task Fields](#task-fields), [State Ownership](#state-ownership) | 실제 대상과 현재/마지막 완료를 구분, 사용자 위치 보존 |
-| 병렬 작업 공간 신원·제어 기록 | [Parallel Worktrees](worktrees.md#identity) | 제어 폴더가 없으면 단일 흐름, 있으면 쓰기 전 판별, 판별이 막히면 쓰지 않음 |
+| 병렬 작업 공간 신원·제어 기록·쓰기 | [Parallel Worktrees](worktrees.md#identity)·[Writes](worktrees.md#writes) | 제어 폴더가 없으면 단일 흐름. 있으면 판별 뒤 모든 `.memory` 쓰기를 쓰기 관문으로 하고, 판별이 막히면 쓰지 않음 |
 | 작업 파일·증거 예산·완료 시 정리 | [Working Files](#working-files), [Working File Cleanup](commit-check.md#working-file-cleanup) | 작업 파일은 `.memory` 밖 OS 임시 폴더, 재개 상태만 `work/`, 인용 증거는 `evidence/`·`captures/`와 그 합계 예산, `.memory` 안 코드 실행·링크·인증 정보 금지, 완료 때 소유 확인된 작업 항목만 정리, 기록·인용 증거·미확인 항목 보존, 링크 미추적 |
 | 등록·분할·확정 선택 | [Registration and Planning](#registration-and-planning), [Change Boundaries](#change-boundaries) | 계획/등록 구현 금지, 미결정만 질문, 충돌 선택은 한 번 지적 |
 | 단계 선택·단독 실행 경계 | [Workflow](#workflow), [Stage Isolation](#stage-isolation) | 요청한 단계만 수행, 자동 완료/전진 금지 |
@@ -49,7 +49,7 @@ Project Memory의 인터뷰, 등록, 계획, 실행이 공유하는 계약이다
 | 명시 수집한 로컬 문서 지식 | `.memory/wiki/` — 상세 형식은 memory-wiki 소유 |
 | 단독 실행한 UI 캡처 | `.memory/captures/` — 위치·형식은 prj-page-capture 계약 소유 |
 | 세션을 넘겨 이어야 하는 Task 재개 상태 | 해당 Task 폴더의 `work/` — [Working Files](#working-files) |
-| 승인된 병렬 작업의 공간 신원·등록 | `.memory/worktrees/` — 등록한 작업 공간에만. 형식은 [Parallel Worktrees](worktrees.md#identity) 소유 |
+| 승인된 병렬 작업의 공간 신원·등록, 쓰기 잠금·journal·적용 원장·실행 세션 | `.memory/worktrees/` — 등록한 작업 공간에만. 형식은 [Parallel Worktrees](worktrees.md#identity)·[Writes](worktrees.md#writes) 소유 |
 
 - `.memory` 루트에는 위 표의 항목만 둔다. 임시 스크립트·원본 출력·사본 같은 작업 파일은 [Working Files](#working-files)를 따른다.
 - 옛 Plan state(`.memory/state/{plan-id}.md`)는 이전 규칙의 기록이다.
@@ -481,7 +481,7 @@ AC가 `fail`로 남은 Task를 그 상태로 마무리하는 길은 하나다. �
 
 - 같은 `.memory`를 변경하는 실행 담당은 한 번에 한 명이다. 제품·Git·보고·Task/current/history 쓰기는 실행 담당이 수행하며, 별도 읽기 전용 리뷰어는 결과만 반환한다. Codex/Claude Code 등 도구를 교체할 때 기존 실행을 끝내거나 멈추고 기록을 확인해 순차 재개한다. 각 `.memory`는 current 하나를 유지하며 같은 폴더의 다중 current·상시 잠금 엔진·승인 없는 worktree 생성으로 구현하지 않는다. 리뷰 권한·결과 기록은 [Review Delegation](review.md#review-delegation)을 따른다.
 - 현재 실행은 자기 worktree의 `.memory`에 쓴다. 같은 Git 저장소의 다른 브랜치나 linked worktree의 기록은 명시 경로로 읽기만 한다. 이 참조를 근거로 다른 worktree에 기록을 쓰거나 포인터를 전환하지 않는다.
-- 예외는 사용자가 승인해 `.memory/worktrees/`로 등록한 병렬 작업뿐이다. 그 작업 공간은 쓰기 전에 [Parallel Worktrees](worktrees.md#identity)의 판별을 따른다. 판별이 막히면 쓰지 않으며 제어 기록을 지워 단일 흐름으로 우회하지 않는다. 각 공간은 자기 current를 두고, 다른 공간의 기록에는 그 문서에 정의된 절차만 쓴다. 제어 폴더가 없는 작업 공간은 위 단일 규칙 그대로다.
+- 예외는 사용자가 승인해 `.memory/worktrees/`로 등록한 병렬 작업뿐이다. 그 작업 공간은 쓰기 전에 [Parallel Worktrees](worktrees.md#identity)의 판별을 따른다. 판별이 막히면 쓰지 않으며 제어 기록을 지워 단일 흐름으로 우회하지 않는다. 각 공간은 자기 current를 두고, 다른 공간의 기록에는 그 문서에 정의된 절차만 쓴다. 그 공간의 `.memory` 쓰기(current·Task·보고·Plan·Phase·결정·프로젝트 설정·Wiki·캡처·정리·history)는 [쓰기 관문](worktrees.md#writes)으로만 하고, Task 실행은 그 문서의 [실행 세션](worktrees.md#실행-세션)을 따른다. 제어 폴더가 없는 작업 공간은 위 단일 규칙 그대로다.
 - 역할: current는 활성 위치, task.md는 Task 상태·재개 지점·Commit Status, history는 일지다. Plan별 state는 두지 않는다(옛 state는 [Paths](#paths) 아래 설명).
 - Task의 Status·Workflow·Completion Check·Progress가 작업 상태의 정본이다. 커밋 의도는 그 Task의 `work/commit-intent.json`이다.
 - current는 활성 Plan·Phase·Task와 Active Stage·Blocker·Next Step·정책의 책갈피다. 상세 청사진을 중복 보관하지 않는다.
@@ -506,7 +506,7 @@ AC가 `fail`로 남은 Task를 그 상태로 마무리하는 길은 하나다. �
   3. current의 활성 Task 링크·상태·단계와 실제 task.md 상태·Resume Stage가 일치하지 않는다.
 - 같은 실행이 시작 시 확인한 상태에서 의도적으로 Task와 current를 순차 전환하는 동안에는, 쓰기 직전에 확인했던 current 원본과 이번 실행이 쓴 정확한 Task 값으로 그 중간 상태를 검증한다. 본인이 쓴 내용과 일치하는 것을 확인하고 나서만 다음 기준값을 보관한다. 중단 뒤에는 [재개 순서](resume.md#resume-order)로 입증된 전환만 세 번째 신호와 구별한다. 다른 변경이나 설명되지 않는 불일치를 새 기준값으로 덮지 않는다.
 - 한 신호라도 나타나면 current·history·Task 상태와 그에 의존하는 Plan·Phase 쓰기를 즉시 멈춘다. 파일·줄·번호 또는 기대값과 관측값으로 근거를 사용자에게 알린다. 응답할 사용자가 없으면 실행 결과를 blocker로 남긴다. 차단 표시를 쓰려던 `.memory`에 추가하지 않는다. 번호를 새로 매기거나 다른 실행의 기록을 지우거나 병합하지 않는다.
-- 다시 쓰려면 다른 실행이 끝났거나 멈췄는지와 실제 기록을 확인한 뒤 [재개·복구](resume.md#resume-order) 절차에 따라 위치·해소 근거를 확인한다. 도우미가 쓰기 경합을 반환해도 같은 중단 규칙을 적용한다. 이 점검은 단일 실행 담당 규칙을 보조하며 잠금을 제공하지 않는다.
+- 다시 쓰려면 다른 실행이 끝났거나 멈췄는지와 실제 기록을 확인한 뒤 [재개·복구](resume.md#resume-order) 절차에 따라 위치·해소 근거를 확인한다. 도우미가 쓰기 경합을 반환해도 같은 중단 규칙을 적용한다. 이 점검은 단일 실행 담당 규칙을 보조하며 잠금을 제공하지 않는다. 제어 폴더가 있는 공간에서는 쓰기 관문의 `busy`·`stale`·`blocked` 결과와 다음 행동을 [Writes](worktrees.md#writes)대로 따른다.
 
 ### Tracked Memory Guard
 
@@ -607,9 +607,10 @@ memory-execute 실행 시작(재개 포함)에 한 번, 그리고 tidy 삭제·c
   - 도우미는 제목 형식·Status 값·필수 필드와 시각 형식을 확인한다. `history/*.md` 전체에서 가장 큰 기록 번호(줄 맨 앞의 `## [기록 N]`) + 1을 붙여 오늘 파일 끝에 덧붙인다. 오늘 파일이 없으면 `# YYYY-MM-DD`로 시작하는 파일을 만든다. `- Checked At:`이 없으면 지금 시각을 첫 필드로 넣는다. 같은 폴더의 임시 파일에 다 쓴 뒤 이름을 바꾸며, 기존 내용은 바이트 그대로 두고 기존 줄바꿈(CRLF·LF)을 따른다.
   - 성공하면 exit 0과 `{"record":N,"file":"history/YYYY-MM-DD.md"}`를 출력한다. exit 1과 exit 2는 history의 `.md`를 바꾸지 않는다. 만든 임시 파일과 이번 실행이 만든 `history` 폴더는 지우며, 지우지 못하면 `.`으로 시작하는 `.tmp` 파일이 남을 수 있다(번호 계산에 들지 않는다). 출력은 JSON 하나이고 경로와 본문 원문을 옮기지 않는다. `field-duplicate`의 값만 본문의 키 이름이다.
   - exit 1(`{"status":"issues","issues":[{code,line?,value?}]}`, `line`은 본문 파일의 줄): `title`(첫 줄이 `title: `가 아니거나 제목이 위 표의 형식이 아님), `body-line`(필드 줄도 들여 쓴 줄도 아닌 줄, 첫 필드 앞의 들여 쓴 줄), `field-duplicate`(같은 키가 두 번, 값: 키), `missing-field`(필수 필드가 없거나 값이 빔, 값: 키), `status`(Status 값이 그 기록에 허용된 값이 아님. Task 차단 기록은 `차단`, 다른 Task 이벤트는 `완료`, 활동은 `완료`·`차단`, 정리 기록은 없음·`완료`·`중단`·`실패`), `checked-at`(시각 형식이 다름), `unsafe-char`(탭 밖의 제어 문자, 줄 끝이 아닌 CR, U+2028·U+2029, 방향 제어 문자), `number-collision`(쓰기 직전에 다른 쓰기가 그 번호 이상의 기록을 더함, 값: 번호), `changed-during-write`(쓰기 직전에 오늘 파일이 바뀌었거나 `history`가 다른 폴더로 바뀜).
-  - exit 2(`{"status":"error","error":{code}}`): `usage`(인자가 둘이 아님), `not-memory-dir`(첫 인자가 이름이 `.memory`인 폴더가 아님), `link-in-path`(`.memory`·`history`·history 안의 `*.md`가 링크·junction이거나, `.memory`·`history`의 실제 경로가 부모의 실제 경로 + 이름과 다름. lstat가 폴더로 돌려주는 Windows 볼륨 GUID junction·마운트 지점도 여기서 걸린다), `not-regular-file`(본문이나 history의 `.md`가 일반 파일이 아니거나 `history`가 폴더가 아님), `too-large`(본문 1 MiB, history 파일 32 MiB 초과, 또는 덧붙인 결과가 32 MiB 초과), `invalid-utf8`(본문이나 history의 `.md`가 UTF-8이 아님. 다른 인코딩으로 쓰인 기록 줄을 세지 못해 번호가 겹치지 않도록 멈춘다), 파일 오류 코드(예: `ENOENT`. history 목록에 있는 `.md`를 찾을 수 없을 때도 쓴다), `write-failed`(오늘 파일이 읽기 전용이거나, 폴더·임시 파일 쓰기나 이름 바꾸기 실패. 만든 임시 파일은 지운다), `internal`(그 밖의 예상하지 못한 오류).
+  - exit 2(`{"status":"error","error":{code}}`): `usage`(인자가 둘이 아님), `not-memory-dir`(첫 인자가 이름이 `.memory`인 폴더가 아님), `link-in-path`(`.memory`·`history`·history 안의 `*.md`가 링크·junction이거나, `.memory`·`history`의 실제 경로가 부모의 실제 경로 + 이름과 다름. lstat가 폴더로 돌려주는 Windows 볼륨 GUID junction·마운트 지점도 여기서 걸린다), `not-regular-file`(본문이나 history의 `.md`가 일반 파일이 아니거나 `history`가 폴더가 아님), `too-large`(본문 1 MiB, history 파일 32 MiB 초과, 또는 덧붙인 결과가 32 MiB 초과), `invalid-utf8`(본문이나 history의 `.md`가 UTF-8이 아님. 다른 인코딩으로 쓰인 기록 줄을 세지 못해 번호가 겹치지 않도록 멈춘다), 파일 오류 코드(예: `ENOENT`. history 목록에 있는 `.md`를 찾을 수 없을 때도 쓴다), `write-failed`(오늘 파일이 읽기 전용이거나, 폴더·임시 파일 쓰기나 이름 바꾸기 실패. 만든 임시 파일은 지운다), `managed-workspace`(`.memory/worktrees`가 있는 관리 공간. 아무것도 쓰지 않는다. [쓰기 관문](worktrees.md#writes)의 history로 덧붙인다), `internal`(그 밖의 예상하지 못한 오류).
   - 같은 `.memory`의 쓰기는 실행 담당 한 명이 한다([State Ownership](#state-ownership)). 도우미는 잠금을 두지 않는다. 이름을 바꾸기 직전에 history를 다시 읽어 그사이 다른 쓰기가 있었으면 멈추지만, 재확인과 이름 바꾸기 사이의 짧은 틈까지 막지는 못한다.
   - exit 1의 형식 위반은 본문을 고쳐 다시 실행한다. `number-collision`·`changed-during-write`는 [동시 쓰기 감지](#같은-memory에-대한-동시-쓰기-감지)에 따라 쓰기를 멈추고 알린다. exit 2는 원인을 보고하고 직접 써서 우회하지 않는다.
+  - 관리 공간에서는 도우미도 직접 덧붙이기도 쓰지 않고 쓰기 관문으로만 덧붙인다. 관문을 실행할 수 없으면 쓰지 않고 이유를 보고한다.
   - 직접 덧붙이는 것은 도우미를 실행할 수 없을 때(node 명령이 없거나 실행이 거절됨)뿐이다. 이때도 같은 형식과 도우미의 조건(링크가 아닌 `history`와 오늘 파일, UTF-8, 기존 bytes를 바꾸지 않고 끝에만 덧붙임, 쓰기 직전에 다시 확인한 전체 최대 번호 + 1)을 지키고, 그 이유를 보고에 적는다.
 - 기존 기록은 고치거나 지우지 않는다. 이 규칙 전의 과거 기록을 새 형식으로 고치거나 빠진 기록을 채우지 않는다. 규칙 적용 뒤 done이 된 Task의 빠진 `task-done` 기록은 [done 뒤 완료 처리 중단](resume.md#done-뒤-완료-처리-중단)으로 남긴다. 옛 제목(`{stage}-…`, `activity-{…}`, `activity-memory-tidy`)의 기록도 그대로 읽는다.
 - 기록은 한국어를 기본으로 하되 프로젝트 관례와 사용자 지시를 따르고, [Reporting](#reporting)의 의미 보존 기준을 따른다. Result에는 결과와 실패/미실행 구분, 남은 조건을 적고 상세 근거는 Evidence에 연결한다(원본 로그는 [Working Files](#working-files)). 활동 완료를 Task done이나 검사 성공으로 바꾸지 않는다.
