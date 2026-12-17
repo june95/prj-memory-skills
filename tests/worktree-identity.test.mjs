@@ -1613,6 +1613,49 @@ test('a root that takes part in a batch must be on its registered branch', () =>
   assert.equal(inspect(fx.root).mode, 'root');
 });
 
+test('a root space that is only reserved skips the branch condition for the root and its spaces; any other state keeps it', () => {
+  // 예약만 한 root 공간이다. 루트는 아직 작업 브랜치로 옮기지 않아 기준 브랜치(main)에 있다.
+  const rootBranch = `prj/task/${fx.batchId}/${fx.rootId}`;
+  const rootSpace = (state, change = () => {}) => changedRegistry(value => {
+    value.batches[0].spaces[0].branch = rootBranch;
+    if (state !== undefined) value.batches[0].spaces[0].state = state;
+    change(value);
+  });
+  withFile(registryFile(), rootSpace('reserved'), () => {
+    assert.deepEqual(inspect(fx.root), { exit: 0, mode: 'root', rootId: fx.rootId, workspaceId: fx.rootId, reason: null });
+    assert.deepEqual(inspect(fx.worker), { exit: 0, mode: 'worker', rootId: fx.rootId, workspaceId: fx.workerId, reason: null });
+    assert.deepEqual(inspect(fx.integration), { exit: 0, mode: 'integration', rootId: fx.rootId, workspaceId: fx.integrationId, reason: null });
+    // 루트가 어느 브랜치에 있든(detached HEAD 포함) reserved인 동안은 같다.
+    fx.git(fx.root, 'checkout', '-q', '--detach');
+    try {
+      for (const space of [fx.root, fx.worker, fx.integration]) assert.equal(inspect(space).exit, 0, space);
+    } finally {
+      fx.git(fx.root, 'checkout', '-q', 'main');
+    }
+  });
+  // state가 없거나, 다른 값이거나, 글자가 조금이라도 다르거나, 문자열이 아니면 조건을 적용한다.
+  for (const state of [undefined, 'preparing', 'prepared', 'Reserved', 'reserved ', ' reserved', ['reserved'], { state: 'reserved' }, null, true]) {
+    withFile(registryFile(), rootSpace(state), () => {
+      for (const space of [fx.root, fx.worker, fx.integration]) expectStop(space, 'registration-mismatch');
+    });
+  }
+  // 등록 브랜치에 있으면 state와 관계없이 조건을 만족한다.
+  withFile(registryFile(), changedRegistry(value => { value.batches[0].spaces[0].state = 'prepared'; }), () => {
+    for (const space of [fx.root, fx.worker, fx.integration]) assert.equal(inspect(space).exit, 0, space);
+  });
+  // 예외는 root 공간의 루트 브랜치 조건뿐이다. 참여 공간의 state가 reserved여도 자기 등록 브랜치와 같아야 한다.
+  withFile(registryFile(), changedRegistry(value => {
+    value.batches[0].spaces[1].state = 'reserved';
+    value.batches[0].spaces[1].branch = 'other-branch';
+  }), () => expectStop(fx.worker, 'registration-mismatch'));
+  // 다른 배정의 공간이 reserved여도 그 배정에 root 공간이 없으면 루트 브랜치 조건은 그대로다.
+  withFile(registryFile(), changedRegistry(value => {
+    value.batches[0].spaces[0].branch = rootBranch;
+    value.batches.push({ batchId: id(), spaces: [{ workspaceId: id(), role: 'worker', path: path.join(path.dirname(fx.worker), 'later'),
+      branch: `prj/task/later/${id()}`, state: 'reserved' }] });
+  }), () => expectStop(fx.root, 'registration-mismatch'));
+});
+
 test('ids must be strings of the fixed form, not arrays, numbers or objects', () => {
   withFile(registryFile(), changedRegistry(value => { value.rootId = [value.rootId]; value.batches = []; }), () => expectStop(fx.root, 'invalid-control'));
   withFile(registryFile(), changedRegistry(value => { value.batches[0].batchId = [value.batches[0].batchId]; }), () => expectStop(fx.root, 'invalid-control'));

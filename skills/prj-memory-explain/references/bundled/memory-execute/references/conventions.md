@@ -482,7 +482,7 @@ AC가 `fail`로 남은 Task를 그 상태로 마무리하는 길은 하나다. �
 
 - 같은 `.memory`를 변경하는 실행 담당은 한 번에 한 명이다. 제품·Git·보고·Task/current/history 쓰기는 실행 담당이 수행하며, 별도 읽기 전용 리뷰어는 결과만 반환한다. Codex/Claude Code 등 도구를 교체할 때 기존 실행을 끝내거나 멈추고 기록을 확인해 순차 재개한다. 각 `.memory`는 current 하나를 유지하며 같은 폴더의 다중 current·상시 잠금 엔진·승인 없는 worktree 생성으로 구현하지 않는다. 리뷰 권한·결과 기록은 [Review Delegation](review.md#review-delegation)을 따른다.
 - 현재 실행은 자기 worktree의 `.memory`에 쓴다. 같은 Git 저장소의 다른 브랜치나 linked worktree의 기록은 명시 경로로 읽기만 한다. 이 참조를 근거로 다른 worktree에 기록을 쓰거나 포인터를 전환하지 않는다.
-- 예외는 사용자가 승인해 `.memory/worktrees/`로 등록한 병렬 작업뿐이다. 그 작업 공간은 쓰기 전에 [Parallel Worktrees](worktrees.md#identity)의 판별을 따른다. 판별이 막히면 쓰지 않으며 제어 기록을 지워 단일 흐름으로 우회하지 않는다. 각 공간은 자기 current를 두고, 다른 공간의 기록에는 그 문서에 정의된 절차만 쓴다. 그 공간의 `.memory` 쓰기(current·Task·보고·Plan·Phase·결정·프로젝트 설정·Wiki·캡처·정리·history)는 [쓰기 관문](worktrees.md#writes)으로만 하고, Task 실행은 그 문서의 [실행 세션](worktrees.md#실행-세션)을 따른다. 제어 폴더가 없는 작업 공간은 위 단일 규칙 그대로다.
+- 예외는 사용자가 승인해 `.memory/worktrees/`로 등록한 병렬 작업뿐이다. 그 작업 공간은 쓰기 전에 [Parallel Worktrees](worktrees.md#identity)의 판별을 따른다. 판별이 막히면 쓰지 않으며 제어 기록을 지워 단일 흐름으로 우회하지 않는다. 각 공간은 자기 current를 두고, 다른 공간의 기록에는 그 문서에 정의된 절차만 쓴다. 그 공간의 `.memory` 쓰기(current·Task·보고·Plan·Phase·결정·프로젝트 설정·Wiki·캡처·정리·history)는 [쓰기 관문](worktrees.md#writes)으로만 하고, Task 실행은 그 문서의 [실행 세션](worktrees.md#실행-세션)을 따른다. 승인한 병렬 배정(예약)은 루트 registry의 batches에 한 번만 두고 [배정](worktrees.md#assignment)으로만 쓴다. 예약은 current·Task 상태를 바꾸지 않는다. 제어 폴더가 없는 작업 공간은 위 단일 규칙 그대로다.
 - 역할: current는 활성 위치, task.md는 Task 상태·재개 지점·Commit Status, history는 일지다. Plan별 state는 두지 않는다(옛 state는 [Paths](#paths) 아래 설명).
 - Task의 Status·Workflow·Completion Check·Progress가 작업 상태의 정본이다. 커밋 의도는 그 Task의 `work/commit-intent.json`이다.
 - current는 활성 Plan·Phase·Task와 Active Stage·Blocker·Next Step·정책의 책갈피다. 상세 청사진을 중복 보관하지 않는다.
