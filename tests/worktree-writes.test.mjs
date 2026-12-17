@@ -557,28 +557,31 @@ test('a lock recording this very process is not treated as ended (busy, never ta
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
-// 읽는 사이 풀리거나 바뀐 다른 요청의 잠금·이양 기록은 정상 경합이다(owner-unknown이 아님).
+// 읽는 사이 풀리거나 바뀐, 이 실행이 잡지 않은 잠금·이양 기록(다른 요청의 것이든, 살아 있든 끝났든 같은 요청의 다른 실행의 것이든)은
+// 정상 경합이다(owner-unknown이 아님).
 
 /** 다른 요청이 살아 있는 이 프로세스로 잡은 잠금 기록이다. */
 const foreignLock = () => ({ version: 1, operationId: id(), workspaceId: fx.rootId, ownerNonce: id(), createdAt: '2026-01-01T00:00:00+09:00',
   expectedGeneration: generation(), pid: process.pid, host: os.hostname() });
 
 /**
- * 관문이 name 기록을 읽으려고 읽기 전용으로 여는 직전마다 action을 실행하고(처음 times번) body를 부른다. fired는 실행 횟수다.
- * 관문은 있음을 확인(lstat)한 뒤 이 열기를 하므로, action은 확인과 읽기 사이의 해제·교체를 흉내 낸다.
+ * 관문이 name 기록을 읽으려고 읽기 전용으로 여는 직전마다 action을 실행하고(처음 skip번은 건너뛴 뒤 times번) body를 부른다.
+ * fired는 실행 횟수, seen은 그 기록을 읽기 전용으로 연 전체 횟수다. 관문은 있음을 확인(lstat)한 뒤 이 열기를 하므로,
+ * action은 확인과 읽기 사이의 해제·교체를 흉내 낸다. action이 던지면 그 열기가 실패한다.
  */
-function beforeRead(name, action, body, times = 1) {
+function beforeRead(name, action, body, times = 1, skip = 0) {
   const original = fs.openSync;
-  const state = { fired: 0 };
+  const state = { seen: 0, fired: 0 };
   fs.openSync = function openSync(file, flags, ...rest) {
-    if (state.fired < times && typeof file === 'string' && path.basename(file) === name &&
-        typeof flags === 'number' && (flags & (fs.constants.O_WRONLY | fs.constants.O_RDWR)) === 0) {
+    if (typeof file === 'string' && path.basename(file) === name &&
+        typeof flags === 'number' && (flags & (fs.constants.O_WRONLY | fs.constants.O_RDWR)) === 0 &&
+        state.seen++ >= skip && state.fired < times) {
       state.fired++;
       action();
     }
     return original.call(this, file, flags, ...rest);
   };
-  try { return { out: body(), fired: state.fired }; }
+  try { return { out: body(), fired: state.fired, seen: state.seen }; }
   finally { fs.openSync = original; }
 }
 
@@ -673,6 +676,158 @@ test('lock read race: losing its own lock just before or just after the targets 
   assert.deepEqual([afterDone.exit, afterDone.result.status, afterDone.result.reason], [1, 'blocked', 'owner-unknown']);
   assert.deepEqual(records().map(([n]) => n), [4, 5, 6]);
   assert.equal(fs.readFileSync(lockFile, 'utf8'), other, 'the other request\'s lock is untouched');
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 판독의 보수 분기: 읽을 수 없는 기록은 경합이 아니라 owner-unknown으로 멈춘다. 이양 기록 경합은 다시 읽거나 처음부터 다시 한다.
+
+const denied = () => Object.assign(new Error('denied by the test'), { code: 'EACCES' });
+const lockRel = path.join('worktrees', 'writer.lock');
+const takeoverRecords = () => fs.readdirSync(memoryFile('worktrees')).filter(name => name.startsWith('takeover-'));
+
+test('lock read guard: a lock that stays in place but cannot be opened stops the request as owner-unknown', () => {
+  const lockFile = memoryFile('worktrees/writer.lock');
+  const lock = json(foreignLock());
+  put(lockFile, lock);
+  const req = request({ kind: 'history', history: bodyFile(decisionBody('unopenable')) });
+  const historyBefore = snapshot(path.join(fx.memory, 'history'));
+  // 열 때마다 거부된다(권한 없음). 다시 확인해도 처음 확인한 그 파일이다.
+  const { out, fired } = beforeRead('writer.lock', () => { throw denied(); }, () => run(req), Infinity);
+  assert.equal(fired, 1, 'the request stops at the first unreadable lock instead of retrying');
+  assert.deepEqual([out.exit, out.result.status, out.result.reason], [1, 'blocked', 'owner-unknown']);
+  assert.equal(fs.readFileSync(lockFile, 'utf8'), lock, 'the lock is left as it was');
+  assert.deepEqual(snapshot(path.join(fx.memory, 'history')), historyBefore);
+  assert.deepEqual(leftovers(), [lockRel]);
+});
+
+test('lock read guard: a failed re-check after a read error stops the request as owner-unknown', () => {
+  const lockFile = memoryFile('worktrees/writer.lock');
+  const lock = json(foreignLock());
+  put(lockFile, lock);
+  const req = request({ kind: 'history', history: bodyFile(decisionBody('recheck-failed')) });
+  const historyBefore = snapshot(path.join(fx.memory, 'history'));
+  // 열기가 실패한 직후의 다시 확인(lstat) 한 번만 실패시킨다. 다음 시도의 첫 확인은 정상이다.
+  const original = fs.lstatSync;
+  let armed = false;
+  let rechecks = 0;
+  fs.lstatSync = function lstatSync(file, ...rest) {
+    if (armed && typeof file === 'string' && path.basename(file) === 'writer.lock') {
+      armed = false;
+      rechecks++;
+      throw denied();
+    }
+    return original.call(this, file, ...rest);
+  };
+  let result;
+  try {
+    result = beforeRead('writer.lock', () => { armed = true; throw denied(); }, () => run(req), Infinity);
+  } finally {
+    fs.lstatSync = original;
+  }
+  assert.deepEqual([result.fired, rechecks], [1, 1], 'one failed read and one failed re-check, then the request stops');
+  assert.deepEqual([result.out.exit, result.out.result.status, result.out.result.reason], [1, 'blocked', 'owner-unknown']);
+  assert.equal(fs.readFileSync(lockFile, 'utf8'), lock, 'the lock is left as it was');
+  assert.deepEqual(snapshot(path.join(fx.memory, 'history')), historyBefore);
+  assert.deepEqual(leftovers(), [lockRel]);
+});
+
+test('lock read guard: a directory in place of the lock stops the request as owner-unknown and is left as it was', () => {
+  const lockFile = memoryFile('worktrees/writer.lock');
+  put(path.join(lockFile, 'inside.txt'), 'keep\n');
+  const historyBefore = snapshot(path.join(fx.memory, 'history'));
+  // 첫 확인(lstat)에서 멈추므로 그 자리를 읽으려고 열지 않는다.
+  const { out, fired } = beforeRead('writer.lock', () => {}, () => run(request({ kind: 'history', history: bodyFile(decisionBody('folder')) })), Infinity);
+  assert.equal(fired, 0, 'the folder is never opened for reading');
+  assert.deepEqual([out.exit, out.result.status, out.result.reason], [1, 'blocked', 'owner-unknown']);
+  assert(fs.lstatSync(lockFile).isDirectory(), 'the folder stays');
+  assert.deepEqual(fs.readdirSync(lockFile), ['inside.txt']);
+  assert.equal(fs.readFileSync(path.join(lockFile, 'inside.txt'), 'utf8'), 'keep\n');
+  assert.deepEqual(snapshot(path.join(fx.memory, 'history')), historyBefore);
+  assert.deepEqual(leftovers(), [], 'no pending, temporary or takeover file is left');
+});
+
+test('lock read guard: an oversized file in place of the lock stops the request as owner-unknown and is left as it was', () => {
+  const lockFile = memoryFile('worktrees/writer.lock');
+  // 기록 상한(1 MiB)보다 1바이트 크다.
+  const large = Buffer.alloc(1024 * 1024 + 1, 0x20);
+  put(lockFile, large);
+  const historyBefore = snapshot(path.join(fx.memory, 'history'));
+  // 첫 확인(lstat)의 크기에서 멈추므로 읽으려고 열지 않는다.
+  const { out, fired } = beforeRead('writer.lock', () => {}, () => run(request({ kind: 'history', history: bodyFile(decisionBody('oversized')) })), Infinity);
+  assert.equal(fired, 0, 'the oversized file is never opened for reading');
+  assert.deepEqual([out.exit, out.result.status, out.result.reason], [1, 'blocked', 'owner-unknown']);
+  assert.equal(hash(fs.readFileSync(lockFile)), hash(large), 'the oversized file is left as it was');
+  assert.deepEqual(snapshot(path.join(fx.memory, 'history')), historyBefore);
+  assert.deepEqual(leftovers(), [lockRel]);
+});
+
+test('lock read guard: a takeover record replaced mid-read by a live recoverer of the same request is read again and answers busy', () => {
+  const session = startSession();
+  const req = taskWrite(session);
+  crashAt(req, { step: 'journal-prepared' });
+  crashAt(req, { step: 'locked' });
+  const [marker] = takeoverRecords();
+  assert(marker, 'the crashed recoverer left its takeover record');
+  const markerFile = memoryFile(`worktrees/${marker}`);
+  // 같은 요청의 다른 복구 실행이 같은 차례를 이어받아 살아 있다(이 프로세스).
+  const replacement = json({ ...JSON.parse(fs.readFileSync(markerFile, 'utf8')), ownerNonce: id(), pid: process.pid, host: os.hostname() });
+  const lockBefore = fs.readFileSync(memoryFile('worktrees/writer.lock'), 'utf8');
+  const journalBefore = read('worktrees/journal.json');
+  const historyBefore = snapshot(path.join(fx.memory, 'history'));
+  const leftBefore = leftovers();
+  let attempt;
+  for (let tries = 0; ; tries++) {
+    // 강제 종료한 PID를 다른 프로세스가 곧바로 다시 쓰면 기록을 읽기 전에 running이다. 그때만 다시 부른다.
+    attempt = beforeRead(marker, () => { fs.unlinkSync(markerFile); fs.writeFileSync(markerFile, replacement); }, () => run(req));
+    if (attempt.fired || attempt.out.result.reason !== 'running' || tries > 40) break;
+    sleep(50);
+  }
+  assert(attempt.fired, `the takeover record was read after the check: ${JSON.stringify(attempt.out.result)}`);
+  // 바뀐 기록은 경합이므로 처음부터 다시 시도해 그 기록을 한 번 더 읽고, 그 소유자가 살아 있어 running이다.
+  assert.equal(attempt.seen, 2, 'the replaced takeover record is read again on the next attempt');
+  assert.deepEqual([attempt.out.exit, attempt.out.result.status, attempt.out.result.reason, attempt.out.result.operation],
+    [1, 'busy', 'running', req.value.operationId]);
+  assert.equal(fs.readFileSync(markerFile, 'utf8'), replacement, 'the live recoverer\'s takeover record is untouched');
+  assert.deepEqual(takeoverRecords(), [marker]);
+  assert.equal(fs.readFileSync(memoryFile('worktrees/writer.lock'), 'utf8'), lockBefore, 'the lock is left as it was');
+  assert.equal(read('worktrees/journal.json'), journalBefore, 'the crashed request\'s journal is left as it was');
+  assert.deepEqual(snapshot(path.join(fx.memory, 'history')), historyBefore);
+  assert.deepEqual(leftovers(), leftBefore, 'pending and temporary files are left as they were');
+});
+
+test('lock read guard: a lock replaced while a takeover re-checks it drops its own takeover record and answers busy', () => {
+  const session = startSession();
+  const req = taskWrite(session);
+  crashAt(req, { step: 'journal-prepared' });
+  const lockFile = memoryFile('worktrees/writer.lock');
+  assert.deepEqual(takeoverRecords(), []);
+  const other = json(foreignLock());
+  const journalBefore = read('worktrees/journal.json');
+  const historyBefore = snapshot(path.join(fx.memory, 'history'));
+  const leftBefore = leftovers();
+  let attempt;
+  let duringRecheck;
+  for (let tries = 0; ; tries++) {
+    // 첫 판독은 끝난 소유자의 잠금이다. 이양 기록을 만든 뒤의 두 번째 판독(재확인) 직전에 다른 요청이 잠금을 잡는다.
+    attempt = beforeRead('writer.lock', () => {
+      duringRecheck = takeoverRecords();
+      fs.unlinkSync(lockFile);
+      fs.writeFileSync(lockFile, other);
+    }, () => run(req), 1, 1);
+    if (attempt.fired || attempt.out.result.reason !== 'running' || tries > 40) break;
+    sleep(50);
+  }
+  assert(attempt.fired, `the lock was re-checked after the takeover record: ${JSON.stringify(attempt.out.result)}`);
+  assert.equal(duringRecheck.length, 1, 'the takeover record of this run existed during the re-check');
+  // 첫 판독, 이양 기록 뒤의 재확인, 처음부터 다시 한 시도의 판독이다.
+  assert.equal(attempt.seen, 3, 'after dropping its takeover record the request tries again and reads the new lock');
+  assert.deepEqual([attempt.out.exit, attempt.out.result.status, attempt.out.result.reason, attempt.out.result.operation],
+    [1, 'busy', 'held', req.value.operationId]);
+  assert.equal(fs.readFileSync(lockFile, 'utf8'), other, 'the other request\'s lock is untouched');
+  assert.deepEqual(takeoverRecords(), [], 'the takeover record of this run is removed');
+  assert.equal(read('worktrees/journal.json'), journalBefore, 'the crashed request\'s journal is left as it was');
+  assert.deepEqual(snapshot(path.join(fx.memory, 'history')), historyBefore);
+  assert.deepEqual(leftovers(), leftBefore, 'pending and temporary files are left as they were');
 });
 
 test('invalid requests are refused before taking the lock', () => {

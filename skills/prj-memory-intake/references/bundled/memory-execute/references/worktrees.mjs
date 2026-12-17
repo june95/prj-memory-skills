@@ -1014,11 +1014,12 @@ function readOwner(file, keys) {
   return bytes ? ownerRecord(bytes, keys) : null;
 }
 
-/** 다른 요청의 잠금·이양 기록이 읽는 사이 다른 파일로 바뀌었거나 읽는 동안 바뀌었다는 표시다. */
+/** 이 실행이 잡지 않은 잠금·이양 기록이 읽는 사이 다른 파일로 바뀌었거나 읽는 동안 바뀌었다는 표시다. */
 const changedOwner = Symbol('changed-owner');
 
 /**
- * acquire·takeover가 다른 요청의 잠금·이양 기록을 읽는다. 확인(lstat)과 읽기 사이의 해제·재획득은 정상 경합이다.
+ * acquire·takeover가 이 실행이 잡지 않은 잠금·이양 기록(다른 요청의 것이든, 살아 있든 끝났든 같은 요청의 다른 실행의 것이든)을 읽는다.
+ * 확인(lstat)과 읽기 사이의 해제·재획득은 정상 경합이다.
  * 읽기에 실패하면 다시 lstat해, 기록이 없으면 null(없는 것으로 보고 다시 배타 생성), 처음 확인한 파일과 다르면 changedOwner다.
  * 처음 확인한 파일 그대로인데 읽지 못했거나, 링크·일반 파일 아님·크기 초과·형식 오류면 readOwner와 같이 owner-unknown이다.
  */
