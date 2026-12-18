@@ -139,10 +139,11 @@ function git(cwd, args, input) {
 const gitTimeout = 30000;
 
 /**
- * 셸 없이 Git을 실행한다. 읽기 명령은 git()으로만 부른다. 쓰는 명령은 배정의 최초 등록이 저장소 ID 설정을 쓸 때(configRepositoryId)와
- * 준비가 워크트리·작업 브랜치를 만들고 루트를 전환할 때(gitWrite)뿐이다.
+ * 셸 없이 Git을 실행하고 spawnSync 결과를 그대로 돌려준다. 시작 실패·시간 제한 초과·출력 한도 초과는 result.error에 있다.
+ * Git을 찾지 못하면 git-error다. 환경 변수·전역 옵션·출력 한도는 모든 Git 실행에 같고, 시간 제한은 호출부가 정한다(읽기 30초,
+ * 준비의 쓰기 명령은 없음).
  */
-function runGit(cwd, args, input, timeout = gitTimeout) {
+function spawnGit(cwd, args, input, timeout) {
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
     const name = key.toUpperCase();
@@ -150,8 +151,17 @@ function runGit(cwd, args, input, timeout = gitTimeout) {
     else if (name === 'GIT_CONFIG_GLOBAL' || name === 'GIT_CONFIG_SYSTEM') env[key] = fixedConfigFile(env[key]);
   }
   Object.assign(env, { GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_TRACE2: '0', GIT_TRACE2_EVENT: '0', GIT_TRACE2_PERF: '0' });
-  const result = spawnSync(findGit(), ['--no-optional-locks', '--no-replace-objects', '-c', 'core.fsmonitor=false', '-C', cwd, ...args],
+  return spawnSync(findGit(), ['--no-optional-locks', '--no-replace-objects', '-c', 'core.fsmonitor=false', '-C', cwd, ...args],
     { cwd, env, input, windowsHide: true, timeout: timeout ?? undefined, maxBuffer: 16 * 1024 * 1024 });
+}
+
+/**
+ * 셸 없이 Git을 실행한다. 읽기 명령은 git()으로 부른다. 중단된 worker 공간의 상태 판독(interruptedClean)만 실행 오류를 나눠 보려고
+ * spawnGit을 직접 부른다. 쓰는 명령은 배정의 최초 등록이 저장소 ID 설정을 쓸 때(configRepositoryId)와 준비가 워크트리·작업 브랜치를 만들고
+ * 루트를 전환할 때(gitWrite)뿐이다.
+ */
+function runGit(cwd, args, input, timeout = gitTimeout) {
+  const result = spawnGit(cwd, args, input, timeout);
   if (result.error) throw fail('git-error');
   // 경로·브랜치를 글자 그대로 비교하므로 출력은 UTF-8로 엄격하게 읽고 BOM도 지우지 않는다.
   let stdout;
@@ -3850,11 +3860,24 @@ function worktreeEntries(project) {
   });
 }
 
+const trackedStatusArgs = ['status', '--porcelain=v1', '-z', '--untracked-files=no'];
+
 /** 추적 파일의 변경·staged 변경·병합 충돌이 없으면 true다. */
 function trackedClean(cwd) {
-  const result = git(cwd, ['status', '--porcelain=v1', '-z', '--untracked-files=no']);
+  const result = git(cwd, trackedStatusArgs);
   if (result.status !== 0) throw fail('git-error');
   return result.stdout === '';
+}
+
+/**
+ * 중단된 worker 공간의 추적 파일 상태다(공간별 판정의 preparing). trackedClean과 같은 판독이다. 변경이 없으면 true다.
+ * Git이 변경을 보고했거나(출력이 한도를 넘은 경우 포함) 0이 아닌 exit나 신호로 끝났으면 false이고, 그 공간은 space-changed다.
+ * Git을 시작하지 못했거나 읽기 시간 제한을 넘기면 실행 전체의 git-error다(판정 단계의 다른 Git 판독 실패와 같다).
+ */
+function interruptedClean(cwd) {
+  const result = spawnGit(cwd, trackedStatusArgs, undefined, gitTimeout);
+  if (result.error && result.error.code !== 'ENOBUFS') throw fail('git-error');
+  return !result.error && result.status === 0 && result.stdout.length === 0;
 }
 
 /** 경로들이 모두 Git ignore 대상인지 본다. controlIgnored와 같은 판독을 한 번의 Git 실행으로 한다. */
@@ -4111,10 +4134,7 @@ function judgeWorker(env, batch, space) {
     const entry = env.entries.find(item => item.path === space.path);
     if (!entry || entry.branch !== space.branch || entry.head !== env.baseOid || stat.isSymbolicLink() || !stat.isDirectory() ||
         !isCanonical(space.path)) return { reason: 'space-changed' };
-    let clean = false;
-    try { clean = trackedClean(space.path); }
-    catch { clean = false; }
-    if (!clean) return { reason: 'space-changed' };
+    if (!interruptedClean(space.path)) return { reason: 'space-changed' };
     go = 'seed';
   }
   if (go !== 'seed') {
@@ -4217,18 +4237,29 @@ function seededAs(env, batch, space) {
 const seedIgnoreName = '.gitignore';
 const seedIgnoreBytes = Buffer.from('*\n');
 
-/** 놓인 `.memory`에 남은 임시 폴더의 ignore 파일(이 준비가 만든 내용 그대로인 것)만 지운다. 지우지 못하면 남겨 둔다(Git이 무시한다). */
+/**
+ * 놓인 `.memory`에 남은 임시 폴더의 ignore 파일을 지운다. 지우는 것은 준비가 둔 내용 그대로인 것(링크 아닌 일반 파일, 내용 `*` 한 줄
+ * 2바이트)뿐이다. 종류·크기가 다르면 내용을 읽지 않고 그대로 둔다. 신원이 이 공간인 `.memory`에서만 부르므로, 같은 배정의 이전 요청이 이름을 바꾼 직후
+ * 멈춰 남긴 파일도 지운다. 없거나 지웠거나 내용·크기·종류가 다른 파일(그대로 둔다)이면 true다. 지우지 못해 남았거나, 남았는지나 내용을
+ * 확인할 수 없으면 false이고 호출부는 그 공간을 create-failed로 둔다. 같은 요청으로 다시 실행하면 다시 지운다.
+ */
 function dropSeedIgnore(target) {
   const file = path.join(target, seedIgnoreName);
   try {
-    const stat = fs.lstatSync(file);
-    if (stat.isFile() && stat.size === seedIgnoreBytes.length && fs.readFileSync(file).equals(seedIgnoreBytes)) fs.unlinkSync(file);
-  } catch { /* 없거나 지우지 못함 */ }
+    const stat = lstat(file);
+    if (!stat || !stat.isFile() || stat.size !== seedIgnoreBytes.length || !fs.readFileSync(file).equals(seedIgnoreBytes)) return true;
+    fs.unlinkSync(file);
+    return true;
+  } catch {
+    try { return lstat(file) === null; }
+    catch { return false; }
+  }
 }
 
 /**
  * 새 `.memory`를 이 요청 이름의 임시 폴더에 다 만든 뒤 이름을 바꿔 한 번에 둔다. 임시 폴더에는 먼저 그 폴더 전체를 무시하는 ignore 파일을
- * 두고, 이름을 바꾼 뒤 지운다. 남은 같은 이름의 임시 폴더는 이 요청이 만든 것이므로 지우고 다시 만든다.
+ * 두고, 이름을 바꾼 뒤 지운다(dropSeedIgnore). 그 파일을 지우지 못하면 false다. 남은 같은 이름의 임시 폴더는 이 요청이 만든 것이므로
+ * 지우고 다시 만든다.
  */
 function writeSeed(ctx, space, files) {
   const temp = path.join(space.path, `.memory.${ctx.request.operationId}.seed`);
@@ -4249,7 +4280,7 @@ function writeSeed(ctx, space, files) {
   if (lstat(target)) throw broken('write-failed');
   fs.renameSync(temp, target);
   ctx.step('seed-placed', { workspaceId: space.workspaceId });
-  dropSeedIgnore(target);
+  return dropSeedIgnore(target);
 }
 
 /** worker 공간을 만든다. 마치면 null, 보류하면 그 사유다. */
@@ -4268,14 +4299,12 @@ function prepareWorker(ctx, env, batch, item) {
   if (tracked.stdout !== '') return 'tracked-memory';
   if (presentOrUnknown(path.join(space.path, '.memory'))) {
     if (!seededAs(env, batch, space)) return 'space-changed';
-    // 이름을 바꾼 직후 멈췄으면 임시 폴더의 ignore 파일이 남아 있다.
-    dropSeedIgnore(path.join(space.path, '.memory'));
-    return null;
+    // 이름을 바꾼 직후 멈췄으면 임시 폴더의 ignore 파일이 남아 있다. 지우지 못하면 마치지 않는다.
+    return dropSeedIgnore(path.join(space.path, '.memory')) ? null : 'create-failed';
   }
   if (!item.seed) return 'create-failed';
   if (!allIgnored(space.path, [...item.seed.keys()].map(relative => `.memory/${relative}`))) return 'control-not-ignored';
-  writeSeed(ctx, space, item.seed);
-  return null;
+  return writeSeed(ctx, space, item.seed) ? null : 'create-failed';
 }
 
 /** 루트를 작업 브랜치로 옮긴다. HEAD가 baseOid이므로 작업 트리의 파일은 바뀌지 않는다. 마치면 null, 보류하면 그 사유다. */
