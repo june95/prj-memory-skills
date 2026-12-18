@@ -1933,3 +1933,376 @@ test('same-request race: a check without approval also waits and writes nothing 
     'control-incomplete');
   assert.deepEqual(state(quiet.project), before);
 });
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 최초 등록 재실행의 경계. 판별(inspect)은 실제 상태를 보고 control-incomplete를 돌려주고, 그 뒤의 재실행(resumeIncomplete)이 보는
+// fs 결과만 바꿔 창을 만든다.
+
+/** lstat 결과를 링크로 보고한다(판별 뒤 `.memory`가 링크로 바뀐 모습). */
+const asLink = stat => Object.assign(Object.create(Object.getPrototypeOf(stat)), stat,
+  { isSymbolicLink: () => true, isDirectory: () => false, isFile: () => false });
+
+// 재실행이 보는 `.memory`다. 링크이거나 실제 경로가 공간 밖이다.
+const memorySwaps = [
+  ['is reported as a link', s => ['lstatSync', (lstat, file, ...rest) => {
+    const stat = lstat(file, ...rest);
+    if (file !== s.memory || !calledFrom('resumeIncomplete')) return stat;
+    s.hit = true;
+    return asLink(stat);
+  }]],
+  ['resolves outside the workspace', s => ['realpathSync.native', (real, file, ...rest) => {
+    if (file !== s.memory || !calledFrom('resumeIncomplete')) return real(file, ...rest);
+    s.hit = true;
+    return path.join(path.dirname(s.project), 'elsewhere', '.memory');
+  }]],
+];
+
+/**
+ * 재실행이 `.memory`를 다르게 본(s.hit) 뒤 그 아래 경로를 조회하면 s.below에 남긴다. lacking이면 그 조회는 ENOENT다(링크 대상에
+ * worktrees가 없는 모습).
+ */
+const belowMemory = (s, lacking) => ['lstatSync', 'statSync', 'readdirSync', 'openSync', 'realpathSync.native'].map(name => [name, (call, file, ...rest) => {
+  if (s.hit && typeof file === 'string' && file.startsWith(s.memory + path.sep) && calledFrom('resumeIncomplete')) {
+    s.below.push(`${name} ${path.relative(s.memory, file)}`);
+    if (lacking) throw failure('ENOENT');
+  }
+  return call(file, ...rest);
+}]);
+
+for (const [label, swap] of memorySwaps) {
+  for (const lacking of [false, true]) {
+    test(`rerun boundary: when .memory ${label}${lacking ? ' to a target without a worktrees folder' : ''}, a rerun stops with control-incomplete and looks nothing up below it`, () => {
+      const s = { ...rollingBack(), below: [] };
+      s.memory = path.join(s.project, '.memory');
+      const before = state(s.project);
+      const { out, linked } = watchingLinks(() => withAll([swap(s), ...belowMemory(s, lacking)], () => assign(['assign', s.project, s.file])));
+      assert.ok(s.hit, label);
+      expectBlocked(out, 'control-incomplete');
+      assert.deepEqual(s.below, []);
+      assert.equal(linked, false);
+      assert.deepEqual(state(s.project), before);
+    });
+  }
+}
+
+// 같은 요청의 살아 있는 실행이 앞으로 가며 남기는 흔적이다. 재실행이 이 요청의 항목만 있는지 확인하는 사이 그 실행이 하는 일이고,
+// 일어난 직후의 상태를 after로 남긴다.
+const appearing = name => s => ['readdirSync', (readdir, dir, ...rest) => {
+  if (!s.hit && dir === s.control && calledFrom('onlyOwnItems')) {
+    s.hit = true;
+    fs.writeFileSync(path.join(s.control, name), '{}\n');
+    s.after = state(s.project);
+  }
+  return readdir(dir, ...rest);
+}];
+const forwardRaces = [
+  ['registry.json appears while the items are checked', appearing('registry.json')],
+  ['applied.json appears while the items are checked', appearing('applied.json')],
+  ['the journal is replaced while it is read', s => ['openSync', (open, file, ...rest) => {
+    if (!s.hit && file === s.journal && calledFrom('onlyOwnItems')) {
+      s.hit = true;
+      const temporary = path.join(s.control, `.journal.json.${id()}.tmp`);
+      fs.writeFileSync(temporary, fs.readFileSync(s.journal));
+      fs.renameSync(temporary, s.journal);
+      s.after = state(s.project);
+    }
+    return open(file, ...rest);
+  }]],
+];
+
+/** 재실행이 결과를 내기까지 아무것도 쓰지 않고 기다렸다. 바뀐 것은 다른 실행이 한 일뿐이다. */
+function waitedFor(s, { out, linked }) {
+  assert.deepEqual([out.exit, out.result.status, out.result.reason], [1, 'busy', 'running'], JSON.stringify(out.result));
+  assert.equal(linked, false);
+  assert.deepEqual(state(s.project), s.after);
+}
+
+for (const [label, race] of forwardRaces) {
+  test(`rerun boundary: a rerun waits and writes nothing when ${label} by a live run of the same request`, () => {
+    const s = rollingBack();
+    const [name, wrap] = race(s);
+    const ran = watchingLinks(() => withFs(name, wrap, () => assign(['assign', s.project, s.file])));
+    assert.ok(s.hit, label);
+    waitedFor(s, ran);
+  });
+}
+
+/**
+ * 끝난 것이 확인된 PID다. 강제 종료한 실행의 PID는 다른 프로세스가 곧바로 다시 쓸 수 있고 그러면 소유자 종료를 확인할 수 없으므로(running),
+ * 짧은 자식 프로세스를 끝까지 기다린 뒤 그 PID의 프로세스가 없음을 확인해 쓴다.
+ */
+function endedPid() {
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const { pid } = spawnSync(process.execPath, ['-e', '']);
+    try { process.kill(pid, 0); }
+    catch (error) { if (error.code === 'ESRCH') return pid; }
+  }
+  return assert.fail('no ended pid');
+}
+
+/**
+ * 잠금의 소유자를 끝난 프로세스로 되돌린다(nonce는 강제 종료한 실행의 것 그대로). takenOver면 그 잠금을 넘겨받은 같은 요청의 살아 있는
+ * 이양 기록을 더한다(acquire·takeover가 만드는 모습).
+ */
+function endedLock(s, { takenOver = false } = {}) {
+  fs.writeFileSync(s.lockFile, JSON.stringify({ ...s.crashed, pid: endedPid() }, null, 2) + '\n');
+  if (!takenOver) return;
+  put(path.join(s.control, `takeover-${s.crashed.ownerNonce}.json`), JSON.stringify({ version: 1, operationId: s.operationId, ownerNonce: id(),
+    previousNonce: s.crashed.ownerNonce, createdAt: s.crashed.createdAt, pid: process.pid, host: s.crashed.host }, null, 2) + '\n');
+}
+
+test('rerun boundary: a rerun waits when the lock owner has ended but a live takeover of the same request goes on', () => {
+  const s = rollingBack();
+  endedLock(s, { takenOver: true });
+  // 잠금 소유자를 끝난 것으로 보고 이양 기록까지 따라갔다.
+  const marker = path.join(s.control, `takeover-${s.crashed.ownerNonce}.json`);
+  let chained = false;
+  const ran = watchingLinks(() => withAll([forwardRaces[0][1](s), ['lstatSync', (lstat, file, ...rest) => {
+    if (file === marker && calledFrom('ownerRunning')) chained = true;
+    return lstat(file, ...rest);
+  }]], () => assign(['assign', s.project, s.file])));
+  assert.ok(s.hit && chained);
+  waitedFor(s, ran);
+});
+
+test('rerun boundary: a rerun still stops with control-incomplete when the same request\'s owner has ended, and keeps every record', () => {
+  const s = rollingBack();
+  endedLock(s);
+  const [name, wrap] = forwardRaces[0][1](s);
+  const { out, linked } = watchingLinks(() => withFs(name, wrap, () => assign(['assign', s.project, s.file])));
+  assert.ok(s.hit);
+  expectBlocked(out, 'control-incomplete');
+  assert.equal(linked, false);
+  assert.deepEqual(state(s.project), s.after);
+  keepsForeign(s.foreign);
+});
+
+test('rerun boundary: a rerun waits when the lock is taken again while its owner is checked once more', () => {
+  const s = rollingBack();
+  endedLock(s);
+  const [name, wrap] = forwardRaces[0][1](s);
+  let replaced = false;
+  const ran = watchingLinks(() => withAll([[name, wrap], ['openSync', (open, file, ...rest) => {
+    if (!replaced && file === s.lockFile && calledFrom('ownerRunning')) {
+      replaced = true;
+      fs.unlinkSync(s.lockFile);
+      fs.writeFileSync(s.lockFile, lockCopy(s.crashed, { pid: process.pid }));
+      s.after = state(s.project);
+    }
+    return open(file, ...rest);
+  }]], () => assign(['assign', s.project, s.file])));
+  assert.ok(s.hit && replaced);
+  waitedFor(s, ran);
+});
+
+// 승인 없는 확인이 busy인 나머지 창이다(제어 폴더 재확인의 catch, 잠금을 읽는 사이 제어 폴더가 사라짐, 잠금 교체).
+const checkRaces = [
+  'the control folder is renamed away while its real path is checked',
+  'the control folder is renamed away before its lock is read',
+  'the lock is taken again while it is read',
+].map(label => rerunRaces.find(entry => entry[0] === label) ?? assert.fail(label));
+
+for (const [label, race] of checkRaces) {
+  test(`rerun boundary: a check without approval waits and writes nothing when ${label}`, () => {
+    const s = rollingBack();
+    const check = requestFile({ ...JSON.parse(fs.readFileSync(s.file, 'utf8')), approval: null });
+    const [name, wrap] = race(s);
+    const ran = watchingLinks(() => withFs(name, wrap, () => assign(['assign', s.project, check])));
+    assert.ok(s.hit, label);
+    waitedFor(s, ran);
+  });
+}
+
+/** 재실행의 제어 폴더 재확인이 실제 경로를 확인하지 못해 멈추게 한다(catch로 간다). */
+const unconfirmedControl = s => ['realpathSync.native', (real, file, ...rest) => {
+  if (file === s.control && calledFrom('resumeIncomplete')) throw failure('EACCES');
+  return real(file, ...rest);
+}];
+
+test('rerun boundary: a rerun stops with control-incomplete when the catch cannot check whether the control folder is gone', () => {
+  const s = rollingBack();
+  const before = state(s.project);
+  const { out, linked } = watchingLinks(() => withAll([unconfirmedControl(s), ['lstatSync', (lstat, file, ...rest) => {
+    if (file === s.control && calledFrom('vanished') && calledFrom('resumeIncomplete')) { s.hit = true; throw failure('EPERM'); }
+    return lstat(file, ...rest);
+  }]], () => assign(['assign', s.project, s.file])));
+  assert.ok(s.hit);
+  expectBlocked(out, 'control-incomplete');
+  assert.equal(linked, false);
+  assert.deepEqual(state(s.project), before);
+});
+
+test('rerun boundary: a rerun stops with control-incomplete and looks nothing up below .memory when the catch cannot check .memory again', () => {
+  const s = { ...rollingBack(), below: [] };
+  s.memory = path.join(s.project, '.memory');
+  const before = state(s.project);
+  const { out, linked } = watchingLinks(() => withAll([unconfirmedControl(s), ['lstatSync', (lstat, file, ...rest) => {
+    if (file === s.memory && calledFrom('resumeIncomplete') && !calledFrom('controlFolder')) { s.hit = true; throw failure('EPERM'); }
+    return lstat(file, ...rest);
+  }], ...belowMemory(s, false)], () => assign(['assign', s.project, s.file])));
+  assert.ok(s.hit);
+  expectBlocked(out, 'control-incomplete');
+  assert.deepEqual(s.below, []);
+  assert.equal(linked, false);
+  assert.deepEqual(state(s.project), before);
+});
+
+// registry.json은 판별 뒤에 일반 파일로 생겼을 때만 흔적이다. identity.json이 있으면(일반 파일이 아닌 항목) 판별 전부터 있던 것일 수 있다.
+test('rerun boundary: a rerun stops with control-incomplete when registry.json was already there beside an identity.json that is not a file', () => {
+  const s = rollingBack();
+  fs.writeFileSync(path.join(s.control, 'registry.json'), '{}\n');
+  fs.mkdirSync(path.join(s.control, 'identity.json'));
+  const before = state(s.project);
+  const { out, linked } = watchingLinks(() => assign(['assign', s.project, s.file]));
+  expectBlocked(out, 'control-incomplete');
+  assert.equal(linked, false);
+  assert.deepEqual(state(s.project), before);
+  keepsForeign(s.foreign);
+});
+
+test('rerun boundary: a rerun waits when registry.json appears before the items are checked', () => {
+  const s = rollingBack();
+  const ran = watchingLinks(() => withFs('lstatSync', (lstat, file, ...rest) => {
+    if (!s.hit && file === s.lockFile && calledFrom('resumeIncomplete') && !calledFrom('onlyOwnItems') && !calledFrom('ownerRunning')) {
+      s.hit = true;
+      fs.writeFileSync(path.join(s.control, 'registry.json'), '{}\n');
+      s.after = state(s.project);
+    }
+    return lstat(file, ...rest);
+  }, () => assign(['assign', s.project, s.file])));
+  assert.ok(s.hit);
+  waitedFor(s, ran);
+});
+
+/** 이양 기록 하나를 둔다. 이름은 dead(넘겨받은 nonce)로 정하고 fields로 기록을 바꾼다(테스트 준비). */
+function putMarker(s, dead, fields = {}) {
+  put(path.join(s.control, `takeover-${dead}.json`), JSON.stringify({ version: 1, operationId: s.operationId, ownerNonce: id(),
+    previousNonce: dead, createdAt: s.crashed.createdAt, pid: process.pid, host: s.crashed.host, ...fields }, null, 2) + '\n');
+}
+
+/** 재실행이 소유자를 다시 확인하며 그 파일을 처음 볼 때 한 번 run을 부른다(그 실행이 하는 일). 일어난 직후의 상태를 after로 남긴다. */
+const onOwnerCheck = (s, name, file, run) => {
+  let done = false;
+  return [name, (call, target, ...rest) => {
+    if (!done && target === file() && calledFrom('ownerRunning')) {
+      done = true;
+      run();
+      s.after = state(s.project);
+    }
+    return call(target, ...rest);
+  }];
+};
+
+// 흔적(항목 확인 중 registry.json이 생김)이 있을 때 소유자를 다시 확인하는 경로다. setup은 자료를 두고 감쌀 fs 함수 목록을 돌려준다.
+// 정상 경합이면 busy(running)이고, 그대로인데 읽을 수 없거나 형식이 다르거나 다른 요청이거나 사슬이 맞지 않으면 보류다.
+const ownerChecks = [
+  ['the lock is gone as its owner is checked again', 'busy', s => [onOwnerCheck(s, 'lstatSync', () => s.lockFile,
+    () => fs.unlinkSync(s.lockFile))]],
+  ['the lock cannot be read again as its owner is checked', 'control-incomplete', s => [['lstatSync', (lstat, file, ...rest) => {
+    if (file === s.lockFile && calledFrom('ownerRunning')) throw failure('EACCES');
+    return lstat(file, ...rest);
+  }]]],
+  ['the lock belongs to another request\'s run that is not a first registration', 'control-incomplete', s => {
+    fs.writeFileSync(s.lockFile, lockCopy(s.crashed, { operationId: id(), expectedGeneration: 0, pid: process.pid }));
+    return [];
+  }],
+  ['the ended owner\'s takeover record belongs to another request', 'control-incomplete', s => {
+    endedLock(s);
+    putMarker(s, s.crashed.ownerNonce, { operationId: id() });
+    return [];
+  }],
+  ['the ended owner\'s takeover record does not follow from that lock', 'control-incomplete', s => {
+    endedLock(s);
+    putMarker(s, s.crashed.ownerNonce, { previousNonce: id() });
+    return [];
+  }],
+  ['the ended owner\'s takeover record cannot be read', 'control-incomplete', s => {
+    endedLock(s);
+    put(path.join(s.control, `takeover-${s.crashed.ownerNonce}.json`), '{}\n');
+    return [];
+  }],
+  ['the ended owner\'s takeover record is replaced while it is read', 'busy', s => {
+    endedLock(s);
+    putMarker(s, s.crashed.ownerNonce);
+    const marker = path.join(s.control, `takeover-${s.crashed.ownerNonce}.json`);
+    return [onOwnerCheck(s, 'openSync', () => marker, () => {
+      const bytes = fs.readFileSync(marker);
+      fs.unlinkSync(marker);
+      fs.writeFileSync(marker, bytes);
+    })];
+  }],
+  ['the lock is released once no takeover record is left for its ended owner', 'busy', s => {
+    endedLock(s);
+    return [onOwnerCheck(s, 'lstatSync', () => path.join(s.control, `takeover-${s.crashed.ownerNonce}.json`),
+      () => fs.unlinkSync(s.lockFile))];
+  }],
+  ['the ended owners go on to a live 64th takeover record', 'busy', s => {
+    endedLock(s);
+    const ended = endedPid();
+    let dead = s.crashed.ownerNonce;
+    for (let depth = 1; depth <= 64; depth++) {
+      const nonce = id();
+      putMarker(s, dead, { ownerNonce: nonce, pid: depth < 64 ? ended : process.pid });
+      dead = nonce;
+    }
+    return [];
+  }],
+];
+
+for (const [label, expected, setup] of ownerChecks) {
+  test(`rerun boundary: a rerun ${expected === 'busy' ? 'waits' : 'stops with control-incomplete'} when ${label}`, () => {
+    const s = rollingBack();
+    const wraps = setup(s);
+    const ran = watchingLinks(() => withAll([forwardRaces[0][1](s), ...wraps], () => assign(['assign', s.project, s.file])));
+    assert.ok(s.hit, label);
+    if (expected === 'busy') return waitedFor(s, ran);
+    expectBlocked(ran.out, 'control-incomplete');
+    assert.equal(ran.linked, false);
+    assert.deepEqual(state(s.project), s.after);
+    keepsForeign(s.foreign);
+  });
+}
+
+// 확인할 수 없는 흔적은 흔적으로 보지 않는다. 이 요청의 항목이 아닌 것(폴더로 된 pending)과 살아 있는 소유자가 있다.
+const unconfirmedMarks = [
+  ['the journal cannot be checked before the items are', s => ['lstatSync', (lstat, file, ...rest) => {
+    if (file === s.journal && calledFrom('forwardMarks') && !calledFrom('movedOn')) { s.hit = true; throw failure('EPERM'); }
+    return lstat(file, ...rest);
+  }]],
+  ['the journal cannot be checked after the items are', s => ['lstatSync', (lstat, file, ...rest) => {
+    if (file === s.journal && calledFrom('forwardMarks') && calledFrom('movedOn')) { s.hit = true; throw failure('EPERM'); }
+    return lstat(file, ...rest);
+  }]],
+  ['registry.json cannot be checked', s => ['lstatSync', (lstat, file, ...rest) => {
+    if (file === path.join(s.control, 'registry.json') && calledFrom('movedOn')) { s.hit = true; throw failure('EPERM'); }
+    return lstat(file, ...rest);
+  }]],
+];
+
+for (const [label, check] of unconfirmedMarks) {
+  test(`rerun boundary: a rerun stops with control-incomplete when ${label} and an item is not this request's`, () => {
+    const s = rollingBack();
+    fs.mkdirSync(path.join(s.control, `.registry.json.${s.operationId}.pending`));
+    const before = state(s.project);
+    const [name, wrap] = check(s);
+    const { out, linked } = watchingLinks(() => withFs(name, wrap, () => assign(['assign', s.project, s.file])));
+    assert.ok(s.hit, label);
+    expectBlocked(out, 'control-incomplete');
+    assert.equal(linked, false);
+    assert.deepEqual(state(s.project), before);
+  });
+}
+
+// 승인 없는 확인도 다른 요청의 최초 등록 잠금이면 기다린다(같은 요청 경합의 창 밖이다).
+for (const [label, pid, reason] of [['has ended', endedPid, 'interrupted'], ['is still held', () => process.pid, 'held']]) {
+  test(`rerun boundary: a check without approval waits and writes nothing when another request's first registration lock ${label}`, () => {
+    const s = rollingBack();
+    fs.writeFileSync(s.lockFile, lockCopy(s.crashed, { operationId: id(), pid: pid() }));
+    const check = requestFile({ ...JSON.parse(fs.readFileSync(s.file, 'utf8')), approval: null });
+    const before = state(s.project);
+    const { out, linked } = watchingLinks(() => assign(['assign', s.project, check]));
+    assert.deepEqual([out.exit, out.result.status, out.result.reason], [1, 'busy', reason], JSON.stringify(out.result));
+    assert.equal(linked, false);
+    assert.deepEqual(state(s.project), before);
+  });
+}

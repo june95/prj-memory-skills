@@ -3627,13 +3627,99 @@ function firstRegistration(ctx) {
 }
 
 /**
+ * `.memory`가 링크가 아닌 폴더이고 실제 경로가 공간 안인지 다시 본다(controlFolder의 앞 두 확인과 같은 기준). 확인할 수 없으면 false다.
+ * 최초 등록 재실행의 제어 폴더 재확인이 멈췄을 때, 이것이 참일 때만 그 아래(제어 폴더가 사라졌는지)를 조회한다.
+ */
+function memoryInside(workspace) {
+  try {
+    const stat = lstat(path.join(workspace, '.memory'));
+    return Boolean(stat) && !stat.isSymbolicLink() && stat.isDirectory() && directMemory(workspace);
+  } catch {
+    return false;
+  }
+}
+
+/** 그 경로 항목의 장치·파일 번호다. 없으면 null, 확인할 수 없으면 undefined다. */
+function entryMark(file) {
+  try {
+    const stat = lstat(file, { bigint: true });
+    return stat ? `${stat.dev}:${stat.ino}` : null;
+  } catch {
+    return undefined;
+  }
+}
+
+/** 최초 등록 재실행이 항목 확인 전후로 대조하는 기록이다. 같은 요청의 실행이 앞으로 가며 만들거나 바꿔 쓴다. */
+const forwardMarks = control => ['applied.json', 'journal.json'].map(name => entryMark(path.join(control, name)));
+
+/**
+ * 같은 요청의 다른 실행이 앞으로 간 흔적이 있는지 본다(최초 등록 재실행의 항목 확인이 거짓일 때). 확인할 수 없는 것은 흔적으로 보지 않는다.
+ * - registry.json이 일반 파일로 생겼으면 true다. identity.json이 없는데 판별이 control-incomplete였으면 그때 registry.json은 없거나 일반
+ *   파일이 아니었다(controlFile). identity.json이 있으면(일반 파일이 아닌 항목) 판별 전부터 registry.json이 있었을 수 있어 흔적이 아니다.
+ * - 항목을 확인하는 사이 applied.json·journal.json이 생기거나 사라지거나 다른 파일로 바뀌었으면 true다.
+ * @param {(string|null|undefined)[]} before 항목 확인 전의 forwardMarks
+ */
+function movedOn(control, before) {
+  try {
+    if (lstat(path.join(control, 'registry.json'))?.isFile() && !lstat(path.join(control, 'identity.json'))) return true;
+  } catch {
+    // 확인할 수 없으면 흔적이 아니다.
+  }
+  const after = forwardMarks(control);
+  return before.some((mark, index) => mark !== undefined && after[index] !== undefined && mark !== after[index]);
+}
+
+/** 다시 읽은 잠금이 처음 읽은 잠금(lock)과 다른지 본다. 사라졌거나 다른 기록으로 바뀌었으면 true, 읽을 수 없거나 형식이 다르면 null이다. */
+function lockMoved(control, lock) {
+  let record;
+  try { record = readContended(path.join(control, 'writer.lock'), lockKeys); }
+  catch { return null; }
+  return !record || record === changedOwner || record.ownerNonce !== lock.ownerNonce ? true : record;
+}
+
+/**
+ * 같은 요청 잠금의 소유자 종료가 확인되지 않는지 본다(acquire·takeover와 같은 기준, 쓰지 않는다).
+ * - 잠금을 다시 읽어 처음 읽은 잠금(lock)과 같으면 그 소유자를 본다. 끝났으면 그 nonce의 이양 기록 소유자를 takeover처럼 64개까지 차례로 본다.
+ * - 다시 읽는 사이 잠금이 사라졌거나 다른 기록으로 바뀌었거나 이양 기록이 다른 파일로 바뀌었으면 정상 경합이므로 true다. 이어 갈 이양
+ *   기록이 없을 때도 잠금을 한 번 더 읽어, 그사이 잠금이 풀렸거나 바뀌었으면(넘겨받은 실행이 끝나며 정리함) true다.
+ * - 그대로인데 읽을 수 없거나 형식이 다르거나, 다른 요청의 잠금이거나 사슬이 맞지 않거나, 이어 갈 이양 기록 없이 소유자 종료가
+ *   확인되거나, 64개 모두 끝났으면 false다.
+ */
+function ownerRunning(control, lock, request) {
+  const record = lockMoved(control, lock);
+  if (record === null) return false;
+  if (record === true) return true;
+  if (record.operationId !== request.operationId) return false;
+  if (ownerState(record) !== 'ended') return true;
+  let dead = record.ownerNonce;
+  for (let depth = 0; depth < 64; depth++) {
+    let marker;
+    try { marker = readContended(path.join(control, `takeover-${dead}.json`), markerKeys); }
+    catch { return false; }
+    if (marker === changedOwner) return true;
+    if (!marker) return lockMoved(control, lock) === true;
+    if (marker.operationId !== request.operationId || marker.previousNonce !== dead) return false;
+    if (ownerState(marker) !== 'ended') return true;
+    dead = marker.ownerNonce;
+  }
+  return false;
+}
+
+/**
  * 판별이 control-incomplete일 때다. 제어 폴더에 이 요청의 최초 등록 항목만 있으면 관문과 같은 규칙(같은 operationId, 소유자 종료 확인,
- * 이양 기록)으로 이어 간다. 다른 요청의 최초 등록 잠금이면 busy, 그 밖에는 보류다. 판별 뒤 제어 폴더를 다시 확인하거나 잠금을 읽거나
- * 항목을 확인하는 사이 제어 폴더나 항목이 사라졌거나 잠금·이양 기록이 다른 파일로 바뀌었으면, 대개 같은 요청의 다른 실행이 되돌리는
- * 중이므로(다른 요청의 되돌림일 수도 있다) 아무것도 쓰지 않고 busy(running)다. 승인 없는 확인도 같다. 확인하거나 읽지 못한 제어 폴더·
- * 잠금이 그대로 있거나 있는지 확인할 수 없으면 보류다. 제어 폴더가 그대로인데 잠금이 없어도 보류다. 다른 실행이 이어 가는 중이면(journal이
- * 바뀌거나 다른 항목이 생김) 시점에 따라 보류나 busy다. 넘겨받기 전에, 되돌림이 제어 폴더 이름을 바꿀 자리에 남은 이 요청의 임시
- * 폴더(같은 요청의 다른 최초 등록 실행이 만든 뒤 멈춤)를 같은 기준으로 지운다. 남겨 두면 되돌림의 이름 바꾸기가 실패를 되풀이한다.
+ * 이양 기록)으로 이어 간다. 다른 요청의 최초 등록 잠금이면 승인 여부와 관계없이 busy(held·interrupted), 그 밖에는 보류다.
+ * - 판별 뒤 제어 폴더를 다시 확인하거나 잠금을 읽거나 항목을 확인하는 사이 제어 폴더나 항목이 사라졌거나 잠금·이양 기록이 다른 파일로
+ *   바뀌었으면, 대개 같은 요청의 다른 실행이 되돌리는 중이므로(다른 요청의 되돌림일 수도 있다) 아무것도 쓰지 않고 busy(running)다.
+ * - 승인 없는 확인은 항목을 확인하지 않는다. 그래서 같은 요청 경합의 busy(running)는 제어 폴더를 다시 확인하거나 잠금을 읽는 사이의 경우뿐이다.
+ *   다른 요청의 최초 등록 잠금이면 위와 같이 busy(held·interrupted)이고, 그 밖에는 보류다.
+ * - 제어 폴더를 다시 확인하다 멈췄을 때 `.memory`가 링크이거나 실제 경로가 공간 밖이면(다시 확인할 수 없는 경우 포함) 그 아래(다른
+ *   프로젝트일 수 있는 경로)를 조회하지 않고 보류다.
+ * - 확인하거나 읽지 못한 제어 폴더·잠금이 그대로 있거나 있는지 확인할 수 없으면 보류다. 제어 폴더가 그대로인데 잠금이 없어도 보류다.
+ * - 항목 확인이 거짓이어도, 같은 요청의 다른 실행이 앞으로 간 흔적(movedOn)이 있고 소유자 종료가 확인되지 않으면(ownerRunning) 그
+ *   실행이 이어 가는 중이므로 busy(running)다. 흔적이 없으면(다른 요청의 기록, 형식이 다르거나 그대로인데 읽을 수 없는 항목) 보류다.
+ *   identity.json이 있으면(일반 파일이 아닌 항목) 판별 전부터 있던 registry.json은 흔적이 아니다.
+ * 넘겨받기 전에, 되돌림이 제어 폴더 이름을 바꿀 자리에 남은 이 요청의 임시 폴더(같은 요청의 다른 최초 등록 실행이 만든 뒤 멈춤)를
+ * 같은 기준으로 지운다. 남겨 두면 되돌림의 이름 바꾸기가 실패를 되풀이한다.
  */
 function resumeIncomplete(ctx) {
   const { project, memory, request } = ctx;
@@ -3641,7 +3727,8 @@ function resumeIncomplete(ctx) {
   try { control = controlFolder(project); }
   catch {
     // 확인하는 사이(실제 경로 확인 등) 제어 폴더가 사라졌으면 아래와 같다. 그대로 있거나 있는지 확인할 수 없으면 보류다.
-    if (vanished(path.join(memory, 'worktrees'))) throw busy('running', request.operationId);
+    // `.memory`가 링크이거나 공간 밖이면 그 아래를 조회하지 않는다.
+    if (memoryInside(project) && vanished(path.join(memory, 'worktrees'))) throw busy('running', request.operationId);
     throw blocked('control-incomplete');
   }
   // 판별 뒤 제어 폴더가 사라졌으면 대개 같은 요청의 다른 실행이 되돌리며 이름을 바꾼 것이다(다른 요청의 되돌림일 수도 있다).
@@ -3655,9 +3742,14 @@ function resumeIncomplete(ctx) {
     throw ownerState(lock) === 'ended' ? busy('interrupted', lock.operationId) : busy('held', request.operationId);
   }
   if (!lock || request.approval === null) throw blocked('control-incomplete');
+  const before = forwardMarks(control);
   const own = onlyOwnItems(control, request);
   if (own === null) throw busy('running', request.operationId);
-  if (!own) throw blocked('control-incomplete');
+  if (!own) {
+    // 같은 요청의 살아 있는 실행이 앞으로 가는 중이면(registry·적용 원장을 쓰거나 journal을 바꿔 씀) 항목 확인이 거짓일 수 있다.
+    if (movedOn(control, before) && ownerRunning(control, lock, request)) throw busy('running', request.operationId);
+    throw blocked('control-incomplete');
+  }
   clearOwnInit(initFolder(memory, request.operationId), request.operationId, ctx.step);
   ctx.first = true;
   ctx.control = control;
