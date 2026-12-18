@@ -4552,17 +4552,20 @@ function workflowRow(task, stage) {
   return { applicability: row[1] ?? null, reason: row[reasonAt] ?? null, status: row[statusAt] ?? null };
 }
 
+/** 커밋 없는 완료를 받는 commit 행 Applicability다. Task 기록 검사의 Applicability 열거(`필수`·`필요 시`·`해당 없음`)에서 `필수`를 뺀 값이다. */
+const skippableApplicability = new Set(['필요 시', '해당 없음']);
+
 /**
  * done인 선행의 완료 근거다. Verdict ready와, committed이면 이 저장소의 커밋을 가리키는 전체 커밋 ID다.
- * skipped(커밋 없는 완료)이면 그 사유 기록이 있어야 한다. Workflow의 commit 행이 필수가 아니고 skipped이며 Reason / Trigger가 비어 있지 않다.
- * 아니면 null이다. 필드는 정확한 `- 이름:` 줄 하나만 읽는다.
+ * skipped(커밋 없는 완료)이면 그 사유 기록이 있어야 한다. Workflow의 commit 행 Applicability가 `필요 시`·`해당 없음`이고(열거 밖 값은 아니다)
+ * skipped이며 Reason / Trigger가 비어 있지 않다. 아니면 null이다. 필드는 정확한 `- 이름:` 줄 하나만 읽는다.
  */
 function completionEvidence(project, task) {
   if (taskField(task, 'Completion Check', 'Verdict') !== 'ready') return null;
   const status = taskField(task, 'Progress', 'Commit Status');
   if (status === 'skipped') {
     const row = workflowRow(task, 'commit');
-    const reasoned = row !== null && row.status === 'skipped' && row.applicability !== '필수' && row.reason !== null &&
+    const reasoned = row !== null && row.status === 'skipped' && skippableApplicability.has(row.applicability) && row.reason !== null &&
       !emptyReasons.has(row.reason);
     return reasoned ? { commit: null } : null;
   }
@@ -4610,12 +4613,14 @@ function judgeReadiness(project, key, point) {
   if (!space && mode !== 'root') return unreadable();
   if (space && !tasksReadable(space)) return unreadable();
   // 루트의 독립 작업: root 공간이 없거나, 예약(reserved) 중이거나 검토(review)인데 그 공간에 없는 Task다.
-  // 다른 공간에 배정된 Task면 not-assigned이고, 아니면 이 판정의 대상이 아니다(ready).
+  // 다른 공간에 배정된 Task면 not-assigned다. 아니면 루트 기록에서 그 Task를 찾고(없는 키·읽을 수 없는 기록은 task-unreadable),
+  // 찾으면 이 판정의 대상이 아니다(ready).
   if (mode === 'root' && (!space || (!space.tasks.some(task => sameTask(task.key, key)) &&
       (space.state === 'reserved' || point === 'review')))) {
     if (others.some(other => !tasksReadable(other))) return unreadable();
-    return others.some(other => other.tasks.some(task => sameTask(task.key, key))) ? onlyReason('not-assigned', [key])
-      : readinessResult(new Map());
+    if (others.some(other => other.tasks.some(task => sameTask(task.key, key)))) return onlyReason('not-assigned', [key]);
+    return locateTask(memory, key, { phases: new Map(), tasks: new Map(), docs: new Map() }).task ? readinessResult(new Map())
+      : onlyReason('task-unreadable', [key]);
   }
   const baseRef = typeof batch.baseRef === 'string' && batch.baseRef.startsWith('refs/heads/') &&
     branchName(batch.baseRef.slice('refs/heads/'.length)) ? batch.baseRef : null;

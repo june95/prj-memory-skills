@@ -42,11 +42,11 @@ const declare = name => ({ key: T[name].key, writes: T[name].writes, reads: [], 
 
 /**
  * Task 템플릿 형식의 task.md다. 실행 상태 필드(Status·Verdict·Commit Status·Commit Hash)는 옵션으로 바꾼다.
- * commit 행은 done이면 커밋 없는 완료일 때 skipped와 그 사유, 아니면 passed다. commitRow·commitReason으로 바꾼다.
+ * commit 행은 done이면 커밋 없는 완료일 때 skipped와 그 사유, 아니면 passed다. commitRow·commitReason·commitApplicability로 바꾼다.
  * after·decisionLink는 계약을 바꾸는 경우에 쓴다.
  */
 function taskDoc(name, { status = 'pending', revision = 1, goal = '결과를 만든다.', verdict = 'pending', commitStatus = 'pending',
-  commitHash = '없음', nextStep = '구현', commitRow, commitReason, after = T[name].after, decisionLink } = {}) {
+  commitHash = '없음', nextStep = '구현', commitRow, commitReason, commitApplicability = '필요 시', after = T[name].after, decisionLink } = {}) {
   const spec = T[name];
   const k = spec.key;
   const rowStatus = commitRow ?? (status !== 'done' ? 'pending' : commitStatus === 'skipped' ? 'skipped' : 'passed');
@@ -65,7 +65,7 @@ function taskDoc(name, { status = 'pending', revision = 1, goal = '결과를 만
     '## Workflow', '',
     '| Stage | Applicability | Reason / Trigger | Status | Evidence |', '| :--- | :--- | :--- | :--- | :--- |',
     `| implementation | 필수 | 구현한다. | ${status === 'done' ? 'passed' : 'pending'} | 없음 |`,
-    `| commit | 필요 시 | ${rowReason} | ${rowStatus} | 없음 |`, '',
+    `| commit | ${commitApplicability} | ${rowReason} | ${rowStatus} | 없음 |`, '',
     '## Validation', '',
     '| Criteria | Command / Method | Cwd | Expected Result |', '| :--- | :--- | :--- | :--- |',
     spec.cv ? '| AC1 | [CV1](../phase.md#common-validation) | 루트 | 통과 |' : '| AC1 | 확인 | 루트 | 통과 |', '',
@@ -598,4 +598,119 @@ test('integration and unprepared spaces do not start development tasks', () => {
   // 공간에서 Task 기록을 찾을 수 없으면 막는다.
   fs.rmSync(taskFile(y, 'Y'));
   expectResult(judge(y, 'Y'), 'blocked', ['task-unreadable'], ['Y']);
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 남은 판정 경계. 루트의 독립 작업도 루트 기록에서 Task를 찾고, 커밋 없는 완료는 허용한 Applicability만 근거로 보며,
+// 찾을 수 없는 같은 공간 선행이 있으면 검토(review) 시점에도 ready가 아니다.
+
+const judgeKey = (space, k, point = 'start') => readiness(['readiness', space, k.planId, k.phaseId, k.taskId, point]);
+// 루트 기록에 없는 키다. 번호 오타, 짧은 형식, Task ID의 대소문자 다름, Phase ID의 대소문자 다름이다.
+const strayKeys = [key('P01-T40'), key('T04'), key('p01-t04'), { planId: planX, phaseId: 'p01-core', taskId: 'P01-T04' }];
+
+/** 없는 키마다 그 키의 task-unreadable(exit 1)이다. */
+function expectStray(space, points) {
+  for (const point of points) {
+    for (const stray of strayKeys) {
+      const out = judgeKey(space, stray, point);
+      assert.deepEqual(out, { exit: 1, result: { status: 'blocked', reasons: ['task-unreadable'], affectedKeys: [stray] } },
+        `${point} ${JSON.stringify(stray)}: ${JSON.stringify(out.result)}`);
+    }
+  }
+}
+
+test('readiness follow-up: a root outside the assignment looks its own task up in the root records and holds keys it cannot find', () => {
+  const { project, abc, y } = setup();
+  const before = snapshot([project, abc, y]);
+  expectStray(project, ['start', 'stage', 'review']);
+  // 같은 자리의 실제 루트 Task와 다른 공간에 배정된 Task의 결과는 그대로다.
+  for (const point of ['start', 'stage', 'review']) {
+    expectResult(judge(project, 'D', point), 'ready', []);
+    expectResult(judge(project, 'Y', point), 'blocked', ['not-assigned'], ['Y']);
+  }
+  // 실행 파일도 같은 결과와 exit 1이다.
+  assert.deepEqual(judgeCli(project, [planX, phaseId, 'T04', 'start']),
+    { exit: 1, result: { status: 'blocked', reasons: ['task-unreadable'], affectedKeys: [key('T04')] } });
+  assert.deepEqual(snapshot([project, abc, y]), before);
+});
+
+test('readiness follow-up: a reserved root and a prepared root under review hold keys their records do not have', () => {
+  const fixture = setup({ root: true, provisionNow: false });
+  const { project, y } = fixture;
+  // 예약 중인 루트: 시점과 관계없이 독립 작업 경로다.
+  let before = snapshot([project]);
+  expectStray(project, ['start', 'stage', 'review']);
+  for (const point of ['start', 'stage', 'review']) {
+    expectResult(judge(project, 'D', point), 'ready', []);
+    expectResult(judge(project, 'Y', point), 'blocked', ['not-assigned'], ['Y']);
+  }
+  assert.deepEqual(snapshot([project]), before);
+  // 준비를 마친 참여 루트: 검토 시점만 배정 밖 Task를 독립 작업으로 본다. 시작·단계 시점은 지금처럼 not-assigned다.
+  const prepared = provision(['provision', project, fixture.provisionRequest]);
+  assert.equal(prepared.result.status, 'prepared', JSON.stringify(prepared.result));
+  before = snapshot([project, y]);
+  expectStray(project, ['review']);
+  expectResult(judge(project, 'D', 'review'), 'ready', []);
+  expectResult(judge(project, 'Y', 'review'), 'blocked', ['not-assigned'], ['Y']);
+  for (const point of ['start', 'stage']) {
+    for (const stray of strayKeys) {
+      assert.deepEqual(judgeKey(project, stray, point), { exit: 1, result: { status: 'blocked', reasons: ['not-assigned'], affectedKeys: [stray] } });
+    }
+  }
+  assert.deepEqual(snapshot([project, y]), before);
+});
+
+test('readiness follow-up: a done predecessor without a commit counts only when its commit row applicability is an allowed value', () => {
+  const { project, abc } = setup();
+  finishLocal(abc, 'A');
+  const skipped = commitApplicability => ({ status: 'done', verdict: 'ready', commitStatus: 'skipped', commitApplicability });
+  const refused = ['**필수**', 'Required', '', '필수'];
+  const allowed = ['필요 시', '해당 없음'];
+  // 같은 공간 선행 B. Applicability는 계약 지문에 들므로 루트 기록도 같은 값으로 둔다(계약 변경이 섞이지 않게).
+  for (const value of [...refused, ...allowed]) {
+    writeTask(project, 'B', { commitApplicability: value });
+    writeTask(abc, 'B', skipped(value));
+    const before = snapshot([project, abc]);
+    if (allowed.includes(value)) expectResult(judge(abc, 'C'), 'ready', []);
+    else expectResult(judge(abc, 'C'), 'blocked', ['evidence-missing'], ['B']);
+    assert.deepEqual(snapshot([project, abc]), before, JSON.stringify(value));
+  }
+  // 배정 밖 선행 Z(루트 기록).
+  for (const value of [...refused, ...allowed]) {
+    writeTask(project, 'Z', skipped(value));
+    const before = snapshot([project, abc]);
+    if (allowed.includes(value)) expectResult(judge(abc, 'C'), 'ready', []);
+    else expectResult(judge(abc, 'C'), 'blocked', ['evidence-missing'], ['Z']);
+    assert.deepEqual(snapshot([project, abc]), before, JSON.stringify(value));
+  }
+});
+
+// 찾을 수 없는 같은 공간 선행은 그 선행을 선언한 Task의 계약 지문을 계산할 수 없게 하므로, 검토 시점에도 그 Task가 contract-unreadable이다.
+test('readiness follow-up: a worker review is not ready while a same-space predecessor cannot be found in its copy', () => {
+  const { project, abc } = setup();
+  finishLocal(abc, 'A');
+  finishLocal(abc, 'B');
+  expectResult(judge(abc, 'C', 'review'), 'ready', []);
+  const hold = (label, affected) => {
+    const before = snapshot([project, abc]);
+    expectResult(judge(abc, 'C', 'review'), 'blocked', ['contract-unreadable'], affected);
+    for (const point of ['start', 'stage']) assert.notEqual(judge(abc, 'C', point).result.status, 'ready', `${label} ${point}`);
+    assert.deepEqual(snapshot([project, abc]), before, label);
+  };
+  const aside = path.join(fx.base, `aside${++fx.counter}`);
+  // 1. 사본에 B 폴더가 없다. C의 선행 선언을 풀 수 없다.
+  const bFolder = path.dirname(taskFile(abc, 'B'));
+  fs.renameSync(bFolder, aside);
+  hold('B missing', ['C']);
+  fs.renameSync(aside, bFolder);
+  // 2. B와 같은 키의 폴더가 하나 더 있다(어느 Task인지 정할 수 없다).
+  fs.cpSync(bFolder, bFolder + '-copy', { recursive: true });
+  hold('B duplicated', ['C']);
+  fs.rmSync(bFolder + '-copy', { recursive: true });
+  // 3. 선행의 선행 A 폴더가 없다. B의 선행 선언을 풀 수 없다.
+  const aFolder = path.dirname(taskFile(abc, 'A'));
+  fs.renameSync(aFolder, aside);
+  hold('A missing', ['B']);
+  fs.renameSync(aside, aFolder);
+  expectResult(judge(abc, 'C', 'review'), 'ready', []);
 });
