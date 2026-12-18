@@ -16,7 +16,8 @@ description: Review an explicit Task, Phase, file list, diff, or commit range an
 1. [작업공간 경계](references/bundled/memory-execute/references/project-profile.md#skill-installation-and-workspace)에 따라 실제 대상 root를 확인하고 알려진 경로를 재사용한다. plugin/cache를 제품 작업공간으로 추정하지 않는다.
 2. Task는 명시 task.md의 Goal/Scope/AC/Constraints/Dependencies·Revision과 관련 정본·diff를 먼저 검토해 finding을 정리한 뒤, 구현 보고의 조정·승인 기록과 검증 결과를 대조한다([Review Delegation](references/bundled/memory-execute/references/review.md#review-delegation)의 2단계 순서). Phase는 해당 표의 실제 Task 링크와 요청 범위를 읽고 Task별 검토 대상/근거/미검토를 구분한다. 비활성·완료 대상도 current로 전환하지 않는다.
 3. 일반 코드 요청은 파일 또는 diff의 base/head, staged/working 범위와 요청된 untracked 파일을 구분한다. 전체 변경 수와 Task 귀속은 [Change Inventory](references/bundled/memory-execute/references/project-profile.md#change-inventory)로 확인한다. staged 검토 범위를 집계에 나타난 모든 untracked 내용 검토로 확대하지 않는다. Git 대상은 실제 commit ID와 변경 경로를 확인하고, Git 없는 파일 요청은 실제 bytes snapshot으로 식별한다. 제공된 patch만 있고 파일/호출부를 읽을 수 없으면 그 제한을 알린다.
-4. 계획이 없는 범위에서는 계획 준수를 **해당 없음**으로 둔다. 코드·명시 요구·프로젝트 정본에 근거해 검토하며 가상의 AC나 승인을 만들어 적용하지 않는다. 필요한 호출부·타입·기존 테스트는 읽을 수 있지만 무관한 전체 저장소로 범위를 확장하지 않는다.
+4. 제어 폴더가 있는 공간의 Task 검토는 [판별](references/bundled/memory-execute/references/worktrees.md#identity)한 workspaceId, Task 키(Plan ID·Phase ID·Task ID 세 값), 검토할 실제 commit 또는 변경 범위를 함께 고정한다. 읽기 전용 [재개 판정](references/bundled/memory-execute/references/worktrees.md#readiness)의 `review` 시점이 `ready`가 아니면 검토하지 않고 그 사유를 범위 문제로 반환한다. 다른 공간에 배정된 같은 번호는 `not-assigned`, 루트에서 바뀐 계약은 `stale`이다. 검토할 커밋은 그 공간 HEAD에 포함되는지 읽기 명령(`git merge-base --is-ancestor <커밋> HEAD`)으로 확인하고, 없으면 범위 문제로 반환한다. 다른 공간의 `.memory`·커밋 의도·index를 대상으로 삼지 않는다.
+5. 계획이 없는 범위에서는 계획 준수를 **해당 없음**으로 둔다. 코드·명시 요구·프로젝트 정본에 근거해 검토하며 가상의 AC나 승인을 만들어 적용하지 않는다. 필요한 호출부·타입·기존 테스트는 읽을 수 있지만 무관한 전체 저장소로 범위를 확장하지 않는다.
 
 ## Inspect and Return
 

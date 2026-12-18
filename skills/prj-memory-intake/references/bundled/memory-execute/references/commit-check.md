@@ -203,7 +203,7 @@ ready 판정과 staged 내용 확인 후, 커밋하기 전에 다음 두 가지�
 1. 그 Task의 `work/commit-intent.json`(아래 필드, `status: prepared`)
 2. task.md Progress의 Commit Status `prepared`
 
-`work/commit-intent.json`은 고정 경로로 찾는다. task.md·보고서에서 링크하지 않는다. 완료 정리 때 지워지기 때문이다. 제어 폴더가 있는 공간에서는 의도 파일과 task.md의 기록·교체를 [쓰기 관문](worktrees.md#writes)의 `task`로 한다.
+`work/commit-intent.json`은 고정 경로로 찾는다. task.md·보고서에서 링크하지 않는다. 완료 정리 때 지워지기 때문이다. 제어 폴더가 있는 공간에서는 의도 파일과 task.md의 기록·교체를 [쓰기 관문](worktrees.md#writes)의 `task`로 한다. 의도를 기록하기 전과 커밋 직전에 [재개 판정](worktrees.md#readiness)의 `stage`가 `ready`여야 한다. 의도·후보·index는 그 공간의 Task와 작업 트리의 것만 쓰며, 형제 공간의 같은 Task 번호나 의도로 바꾸지 않는다.
 
 | Field | Type / Constraint |
 | :--- | :--- |

@@ -14,6 +14,8 @@
 
 아래 Compliance의 Task 계약 대조는 계획이 있는 범위에 적용한다. 계획 없는 일반 코드에는 정확성·회귀·책임/재사용·불필요한 복잡성·기존 검증 충분성을 검토하고 계획 준수는 해당 없음으로 명시한다. Phase 검토는 포함된 Task별 계약/검토 범위를 구분하며 완료 집계·활성화·실행을 하지 않는다. 실행 중인 한 Task의 완료를 요청 밖 Phase 전체 검토에 종속시키지 않는다.
 
+제어 폴더가 있는 공간에서 위임하는 검토 요청에는 그 공간의 workspaceId·Task 키·검토할 commit 또는 diff 범위를 함께 넘긴다. 리뷰어는 그 공간의 기록과 그 범위만 보고, [재개 판정](worktrees.md#readiness)의 `review` 시점이 `ready`가 아니거나 검토할 커밋이 그 공간 HEAD에 없으면 범위 문제로 반환한다. 형제 공간의 같은 Task 번호·커밋 의도·index로 대상을 바꾸지 않는다.
+
 고위험 Task에는 같은 worker 역할의 보안 전담 리뷰어가 하나 더 붙는다([Review Applicability](#review-applicability)). 보안 리뷰어도 무쓰기·재위임 금지·결과만 반환하는 worker 경계를 그대로 따른다.
 
 ## Review Applicability

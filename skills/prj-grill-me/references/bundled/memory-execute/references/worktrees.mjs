@@ -13,7 +13,8 @@ import { planAppend, readHistoryBody, parseHistoryBody } from './append-history.
 //   exit 0: single·root·worker·integration, exit 1: 정책상 보류(blocked), exit 2: 판독·사용 오류(blocked)
 // 판별은 파일·Git·history를 바꾸지 않는다(분할 인덱스에서 Git이 하는 공유 인덱스 수정 시각 갱신만 예외). Git은 PATH의 절대 경로에서
 // 찾아 셸 없이 읽기 명령만 실행한다. 관리 공간의 쓰기(write)와 상태 읽기(status)는 아래 쓰기 관문 절에, 읽기 전용 병렬 배정 제안(propose)과
-// 영향 확인(impact)은 그 뒤 Proposal 절에, 승인한 배정의 예약(assign)은 Assignment 절에, 예약한 공간의 준비(provision)는 마지막 Provision 절에 있다.
+// 영향 확인(impact)은 그 뒤 Proposal 절에, 승인한 배정의 예약(assign)은 Assignment 절에, 예약한 공간의 준비(provision)는 Provision 절에, 재개 판정(readiness)은
+// 마지막 Readiness 절에 있다.
 
 const recordLimit = 1024 * 1024;
 const hex32 = /^[0-9a-f]{32}$/;
@@ -780,7 +781,8 @@ function rootRegistry(rootPath, location, listed) {
 /**
  * 입력 프로젝트의 공간 역할을 판별한다. 아무것도 쓰지 않는다(분할 인덱스에서 Git이 하는 공유 인덱스 수정 시각 갱신만 예외).
  * @param {string[]} args ['inspect', 프로젝트 절대 경로]
- * @returns {{exit:0|1|2,result:{mode:string,rootId:string|null,workspaceId:string|null,reason:string|null}}}
+ * @returns {{exit:0|1|2,result:{mode:string,rootId:string|null,workspaceId:string|null,reason:string|null},detail?:{rootPath:string,batchId:string|null}}}
+ *   detail은 도우미 안에서만 쓰는 확인한 루트 경로와 batchId다. 출력에는 옮기지 않는다.
  */
 export function inspect(args) {
   try {
@@ -837,7 +839,8 @@ export function inspect(args) {
       confirmLocation(project, location, listed, 'workspace-not-listed');
       confirmGit(projectGit, 'workspace-not-listed');
       confirmControl(pin);
-      return { exit: 0, result: { mode: 'root', rootId: registry.rootId, workspaceId: registry.rootId, reason: null } };
+      return { exit: 0, result: { mode: 'root', rootId: registry.rootId, workspaceId: registry.rootId, reason: null },
+        detail: { rootPath: project, batchId: null } };
     }
 
     const identity = readRecord(pin, identityKeys);
@@ -865,7 +868,8 @@ export function inspect(args) {
     confirmGit(rootGit, 'root-mismatch');
     confirmControl(pin);
     confirmControl(rootPin);
-    return { exit: 0, result: { mode: identity.role, rootId: identity.rootId, workspaceId: identity.workspaceId, reason: null } };
+    return { exit: 0, result: { mode: identity.role, rootId: identity.rootId, workspaceId: identity.workspaceId, reason: null },
+      detail: { rootPath: identity.rootPath, batchId: identity.batchId } };
   } catch (error) {
     const stop = error instanceof Stop ? error : fail('internal');
     return { exit: stop.exit, result: { mode: 'blocked', rootId: null, workspaceId: null, reason: stop.reason } };
@@ -2480,22 +2484,25 @@ function sourceDoc(file, cache) {
   return cache.docs.get(file);
 }
 
+/** 표 한 줄의 칸이다. 표 줄이 아니면 null이다. 이스케이프한 `\|`는 칸을 나누지 않는다. */
+function tableCells(line) {
+  const text = line.trim();
+  if (!text.startsWith('|')) return null;
+  const values = [];
+  let cell = '';
+  for (let index = 1; index < text.length; index++) {
+    if (text[index] === '\\' && text[index + 1] === '|') { cell += '\\|'; index++; continue; }
+    if (text[index] === '|') { values.push(cell.trim()); cell = ''; continue; }
+    cell += text[index];
+  }
+  if (cell.trim()) values.push(cell.trim());
+  return values;
+}
+
 /** Workflow 표는 Stage·Applicability 두 열만 남긴다. 판정 줄·상태·근거는 실행 기록이라 넣지 않는다. */
 function workflowLines(doc, heading) {
   const lines = sectionLines(doc, heading);
-  const cells = line => {
-    const text = line.trim();
-    if (!text.startsWith('|')) return null;
-    const values = [];
-    let cell = '';
-    for (let index = 1; index < text.length; index++) {
-      if (text[index] === '\\' && text[index + 1] === '|') { cell += '\\|'; index++; continue; }
-      if (text[index] === '|') { values.push(cell.trim()); cell = ''; continue; }
-      cell += text[index];
-    }
-    if (cell.trim()) values.push(cell.trim());
-    return values;
-  };
+  const cells = tableCells;
   const start = lines.findIndex(line => {
     const header = cells(line);
     return header && header[0] === 'Stage' && header[1] === 'Applicability';
@@ -2532,7 +2539,7 @@ function decisionTargets(memory, task) {
 
 /**
  * 계약 지문이다. 실행 계약 절, 앵커로 링크한 결정 절, 링크한 공통 검증 행, 선행 Task 키를 정해진 순서의 JSON으로 만든 SHA-256이다.
- * 대상을 찾지 못하면 {missing}에 그 근거(짧은 값)를 둔다.
+ * 대상을 찾지 못하면 {missing}에 그 근거(짧은 값)를 둔다. value는 지문을 만든 값이다(재개 판정이 항목별로 비교한다).
  */
 function contractHashOf(memory, task, after, cache) {
   const { doc } = task;
@@ -2587,7 +2594,7 @@ function contractHashOf(memory, task, after, cache) {
       validation.set(match[1], row);
     }
   }
-  return { hash: hashOf({
+  const value = {
     version: 1,
     key: taskKeyOf(task.key),
     revision: task.revision,
@@ -2595,7 +2602,8 @@ function contractHashOf(memory, task, after, cache) {
     after: after.map(taskKeyOf).sort(keyOrder),
     decisions: [...decisions].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([ref, text]) => ({ ref, text })),
     validation: [...validation].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([id, row]) => ({ id, row })),
-  }) };
+  };
+  return { hash: hashOf(value), value };
 }
 
 /** writes에 생성 규칙의 출력을 더한다. 입력과 겹치면 출력을 더하고, 더할 것이 없을 때까지 되풀이한다. */
@@ -4094,28 +4102,38 @@ function rootIntent(memory) {
   }
 }
 
-/** 루트 current의 Active Task가 이 배정 밖의 진행 중(in_progress·blocked) Task인지 본다. 확인할 수 없으면 그렇다고 본다. */
-function rootActiveTask(memory, space) {
+/**
+ * current의 Active Task가 가리키는 진행 중(in_progress·blocked) Task 키들이다. current가 없거나 Active Task 절이 없으면 빈 목록이다.
+ * current를 읽거나 링크를 풀 수 없으면(가리킨 task.md를 읽을 수 없는 경우 포함) null이다.
+ */
+function activeKeys(memory) {
   try {
     const file = path.join(memory, 'current.md');
-    if (!lstat(file)) return false;
+    if (!lstat(file)) return [];
     const text = readSource(file, taskFileLimit);
     const doc = text === null ? null : markdownDoc(text);
-    if (!doc) return true;
+    if (!doc) return null;
     const heading = doc.headings.find(item => item.level === 2 && item.title === 'Active Task');
-    if (!heading) return false;
+    if (!heading) return [];
+    const keys = [];
     for (const target of linkTargets(plainBody(doc, heading), memory)) {
-      if (target.broken) return true;
+      if (target.broken) return null;
       if (path.basename(target.file) !== 'task.md') continue;
       const source = insideFolder(path.join(memory, 'phases'), target.file) ? readSource(target.file, taskFileLimit) : null;
       const task = source === null ? null : parseTask(source);
-      if (!task) return true;
-      if (['in_progress', 'blocked'].includes(task.status) && !space.tasks.some(item => sameTask(item.key, task.key))) return true;
+      if (!task) return null;
+      if (['in_progress', 'blocked'].includes(task.status)) keys.push(task.key);
     }
-    return false;
+    return keys;
   } catch {
-    return true;
+    return null;
   }
+}
+
+/** 루트 current의 Active Task가 이 배정 밖의 진행 중(in_progress·blocked) Task인지 본다. 확인할 수 없으면 그렇다고 본다. */
+function rootActiveTask(memory, space) {
+  const keys = activeKeys(memory);
+  return keys === null || keys.some(key => !space.tasks.some(item => sameTask(item.key, key)));
 }
 
 /** root 공간의 판정이다(공간별 판정). 전환할 수 있으면 {go:'switch'}, 전환을 마쳤으면 {go:'switched'}다. */
@@ -4390,6 +4408,243 @@ export function provision(args, hooks = {}) {
   }
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// 재개 판정(worktrees.md의 Readiness). 읽기만 한다. 파일·Git·history·제어 기록을 바꾸지 않는다.
+// 사용법: node worktrees.mjs readiness <프로젝트 절대 경로> <Plan ID> <Phase ID> <Task ID> <start|stage|review>
+// 출력: JSON 하나 {"status","reasons","affectedKeys"}. 경로와 기록 원문은 옮기지 않는다.
+//   exit 0: ready, exit 1: waiting·stale·정책상 blocked, exit 2: 판독·사용 오류(blocked)
+// 판정 근거는 이 공간의 기록·Git과 판별로 확인한 루트의 기록뿐이다. 다른 등록 공간을 찾거나 읽지 않는다.
+
+const readinessPoints = ['start', 'stage', 'review'];
+// 사유의 순서다. 결과의 reasons는 이 순서를 따른다.
+const readinessOrder = ['not-managed', 'integration-space', 'assignment-unreadable', 'not-prepared', 'not-assigned', 'task-unreadable',
+  'task-done', 'active-task', 'contract-unreadable', 'after-unreadable', 'evidence-missing', 'head-missing', 'base-unavailable',
+  'revision-changed', 'contract-changed', 'after-changed', 'decision-changed', 'validation-changed', 'order', 'after-pending',
+  'not-integrated', 'branch-behind'];
+const staleReasons = new Set(['revision-changed', 'contract-changed', 'after-changed', 'decision-changed', 'validation-changed']);
+const waitingReasons = new Set(['order', 'after-pending', 'not-integrated', 'branch-behind']);
+// 계약 지문의 값 가운데 비교하는 항목과 그 사유다(key는 같은 Task이므로 비교하지 않는다).
+const contractParts = [['revision', 'revision-changed'], ['contract', 'contract-changed'], ['after', 'after-changed'],
+  ['decisions', 'decision-changed'], ['validation', 'validation-changed']];
+
+/** 모은 사유(코드 → 영향 키)로 결과를 만든다. status는 가장 무거운 사유다(blocked > stale > waiting). */
+function readinessResult(found) {
+  const reasons = readinessOrder.filter(code => found.has(code));
+  if (!reasons.length) return { status: 'ready', reasons: [], affectedKeys: [] };
+  const status = reasons.some(code => !staleReasons.has(code) && !waitingReasons.has(code)) ? 'blocked'
+    : reasons.some(code => staleReasons.has(code)) ? 'stale' : 'waiting';
+  const keys = new Map();
+  for (const code of reasons) for (const key of found.get(code)) keys.set(JSON.stringify(taskKeyOf(key)), taskKeyOf(key));
+  return { status, reasons, affectedKeys: [...keys.values()].sort(keyOrder) };
+}
+
+/** 사유 하나로 멈추는 결과다. */
+const onlyReason = (code, keys = []) => readinessResult(new Map([[code, keys]]));
+
+/** Task 기록의 계약 지문 값이다. 선행 선언을 풀 수 없거나 지문의 대상을 찾지 못하면 null이다. */
+function contractValue(memory, task, cache) {
+  const after = predecessorsOf(memory, task, cache);
+  if (after.missing.length) return null;
+  const contract = contractHashOf(memory, task, after.list.map(item => item.key), cache);
+  return contract.hash ? contract.value : null;
+}
+
+/** 빈 사유로 보는 값이다(Task 기록 검사의 workflow-row 규칙과 같다). */
+const emptyReasons = new Set(['', '-', '—', '없음']);
+
+/** Workflow 표에서 한 단계의 행이다({applicability, reason, status}). 표나 그 단계 행이 정확히 하나가 아니면 null이다. */
+function workflowRow(task, stage) {
+  const headings = task.doc.headings.filter(item => item.level === 2 && item.title === 'Workflow');
+  if (headings.length !== 1) return null;
+  const lines = sectionLines(task.doc, headings[0]);
+  const start = lines.findIndex(line => {
+    const header = tableCells(line);
+    return header && header[0] === 'Stage' && header[1] === 'Applicability';
+  });
+  if (start < 0) return null;
+  const header = tableCells(lines[start]);
+  const reasonAt = header.indexOf('Reason / Trigger');
+  const statusAt = header.indexOf('Status');
+  if (reasonAt < 0 || statusAt < 0) return null;
+  const rows = [];
+  for (let index = start + 1; index < lines.length; index++) {
+    const row = tableCells(lines[index]);
+    if (!row) break;
+    if (index === start + 1 && row.every(cell => /^:?-+:?$/.test(cell))) continue;
+    if (row[0] === stage) rows.push(row);
+  }
+  if (rows.length !== 1) return null;
+  const [row] = rows;
+  return { applicability: row[1] ?? null, reason: row[reasonAt] ?? null, status: row[statusAt] ?? null };
+}
+
+/**
+ * done인 선행의 완료 근거다. Verdict ready와, committed이면 이 저장소의 커밋을 가리키는 전체 커밋 ID다.
+ * skipped(커밋 없는 완료)이면 그 사유 기록이 있어야 한다. Workflow의 commit 행이 필수가 아니고 skipped이며 Reason / Trigger가 비어 있지 않다.
+ * 아니면 null이다. 필드는 정확한 `- 이름:` 줄 하나만 읽는다.
+ */
+function completionEvidence(project, task) {
+  if (taskField(task, 'Completion Check', 'Verdict') !== 'ready') return null;
+  const status = taskField(task, 'Progress', 'Commit Status');
+  if (status === 'skipped') {
+    const row = workflowRow(task, 'commit');
+    const reasoned = row !== null && row.status === 'skipped' && row.applicability !== '필수' && row.reason !== null &&
+      !emptyReasons.has(row.reason);
+    return reasoned ? { commit: null } : null;
+  }
+  if (status !== 'committed') return null;
+  const hash = taskField(task, 'Progress', 'Commit Hash');
+  if (hash === null || !oidText.test(hash) || commitOf(project, hash) !== hash) return null;
+  return { commit: hash };
+}
+
+/** 커밋이 리비전에 포함되는지다. Git 판독 실패는 git-error다. */
+function containsCommit(project, commit, revision) {
+  const result = git(project, ['merge-base', '--is-ancestor', commit, revision]);
+  if (result.status === 0) return true;
+  if (result.status === 1) return false;
+  throw fail('git-error');
+}
+
+/** 판정 순서 2~8이다. */
+function judgeReadiness(project, key, point) {
+  if (!controlFolder(project)) return onlyReason('not-managed');
+  const identity = inspect(['inspect', project]);
+  if (identity.exit !== 0) throw identity.exit === 1 ? blocked(identity.result.reason) : broken(identity.result.reason);
+  const { mode, rootId, workspaceId } = identity.result;
+  if (mode === 'single') return onlyReason('not-managed');
+  if (mode === 'integration') return onlyReason('integration-space');
+  const memory = path.join(project, '.memory');
+  const rootMemory = path.join(identity.detail.rootPath, '.memory');
+
+  // 2. 공간의 배정을 찾는다. 루트는 root 공간이다(등록 전체에서 경로가 유일하므로 하나뿐이다).
+  const registry = readRegistry(path.join(rootMemory, 'worktrees')).value;
+  const unreadable = () => onlyReason('assignment-unreadable');
+  if (registry.rootId !== rootId || !Array.isArray(registry.batches)) return unreadable();
+  let batch = null, space = null;
+  const others = [];
+  for (const item of registry.batches) {
+    if (!plainObject(item) || !Array.isArray(item.spaces)) return unreadable();
+    for (const other of item.spaces) {
+      if (!plainObject(other)) return unreadable();
+      const mine = mode === 'worker' ? item.batchId === identity.detail.batchId && other.workspaceId === workspaceId : other.role === 'root';
+      if (mine) { batch = item; space = other; } else others.push(other);
+    }
+  }
+  const tasksReadable = target => Array.isArray(target.tasks) &&
+    target.tasks.every(task => plainObject(task) && isTaskKey(task.key) && Number.isSafeInteger(task.order));
+  if (!space && mode !== 'root') return unreadable();
+  if (space && !tasksReadable(space)) return unreadable();
+  // 루트의 독립 작업: root 공간이 없거나, 예약(reserved) 중이거나 검토(review)인데 그 공간에 없는 Task다.
+  // 다른 공간에 배정된 Task면 not-assigned이고, 아니면 이 판정의 대상이 아니다(ready).
+  if (mode === 'root' && (!space || (!space.tasks.some(task => sameTask(task.key, key)) &&
+      (space.state === 'reserved' || point === 'review')))) {
+    if (others.some(other => !tasksReadable(other))) return unreadable();
+    return others.some(other => other.tasks.some(task => sameTask(task.key, key))) ? onlyReason('not-assigned', [key])
+      : readinessResult(new Map());
+  }
+  const baseRef = typeof batch.baseRef === 'string' && batch.baseRef.startsWith('refs/heads/') &&
+    branchName(batch.baseRef.slice('refs/heads/'.length)) ? batch.baseRef : null;
+  if (baseRef === null) return unreadable();
+
+  // 3. 준비와 배정.
+  if (space.state !== 'prepared') return onlyReason('not-prepared');
+  const assigned = space.tasks.find(task => sameTask(task.key, key));
+  if (!assigned) return onlyReason('not-assigned', [key]);
+  const inSpace = other => space.tasks.some(task => sameTask(task.key, other));
+
+  // 4. 이 공간의 Task 기록.
+  const cache = { phases: new Map(), tasks: new Map(), docs: new Map() };
+  const rootCache = mode === 'root' ? cache : { phases: new Map(), tasks: new Map(), docs: new Map() };
+  const located = locateTask(memory, key, cache);
+  if (!located.task) return onlyReason('task-unreadable', [key]);
+  const task = located.task;
+  if (point !== 'review' && task.status === 'done') return onlyReason('task-done', [key]);
+
+  const found = new Map();
+  const add = (code, keys = []) => found.set(code, [...found.get(code) ?? [], ...keys]);
+  const after = predecessorsOf(memory, task, cache);
+
+  // 5. 계약 대조(worker만). 판정할 Task와, 선행을 거슬러 이어지는 이 공간의 Task 가운데 이 공간에서 done인 것이다(선행의 선행 포함).
+  if (mode === 'worker') {
+    const targets = [task];
+    const seen = new Set([JSON.stringify(taskKeyOf(key))]);
+    const pending = [after];
+    while (pending.length) {
+      for (const item of pending.shift().list) {
+        const id = JSON.stringify(taskKeyOf(item.key));
+        if (!inSpace(item.key) || seen.has(id)) continue;
+        seen.add(id);
+        const other = locateTask(memory, item.key, cache).task;
+        if (!other || other.status !== 'done') continue;
+        targets.push(other);
+        pending.push(predecessorsOf(memory, other, cache));
+      }
+    }
+    for (const target of targets) {
+      const mine = contractValue(memory, target, cache);
+      const theirs = locateTask(rootMemory, target.key, rootCache).task;
+      const root = theirs ? contractValue(rootMemory, theirs, rootCache) : null;
+      if (!mine || !root) { add('contract-unreadable', [target.key]); continue; }
+      for (const [part, code] of contractParts) if (JSON.stringify(mine[part]) !== JSON.stringify(root[part])) add(code, [target.key]);
+    }
+  }
+  if (point === 'review') return readinessResult(found);
+
+  // 6. current의 다른 진행 중 Task.
+  const active = activeKeys(memory);
+  if (active === null) add('active-task');
+  else for (const other of active) if (!sameTask(other, key)) add('active-task', [other]);
+
+  // 7. 배정 순서.
+  for (const other of space.tasks) {
+    if (other.order >= assigned.order) continue;
+    const record = locateTask(memory, other.key, cache).task;
+    if (!record) add('task-unreadable', [other.key]);
+    else if (record.status !== 'done') add('order', [other.key]);
+  }
+
+  // 8. 선행. 이 공간의 Task인 선행은 이 공간 기록, 배정 밖 선행은 루트 기록으로 본다.
+  if (after.missing.length) add('after-unreadable', [key]);
+  let baseTip;
+  for (const item of after.list) {
+    const inside = inSpace(item.key);
+    const record = locateTask(inside ? memory : rootMemory, item.key, inside ? cache : rootCache).task;
+    if (!record) { add('after-unreadable', [item.key]); continue; }
+    if (record.status !== 'done') { add('after-pending', [item.key]); continue; }
+    const evidence = completionEvidence(project, record);
+    if (!evidence) { add('evidence-missing', [item.key]); continue; }
+    if (evidence.commit === null) continue;
+    if (inside) {
+      if (!containsCommit(project, evidence.commit, 'HEAD')) add('head-missing', [item.key]);
+      continue;
+    }
+    baseTip ??= commitOf(project, baseRef);
+    if (!baseTip) { add('base-unavailable'); continue; }
+    if (!containsCommit(project, evidence.commit, baseRef)) add('not-integrated', [item.key]);
+    else if (!containsCommit(project, evidence.commit, 'HEAD')) add('branch-behind', [item.key]);
+  }
+  return readinessResult(found);
+}
+
+/**
+ * 승인한 배정의 공간에서 Task를 지금 진행해도 되는지 판정한다(worktrees.md의 Readiness). 아무것도 쓰지 않는다.
+ * @param {string[]} args ['readiness', 프로젝트 절대 경로, Plan ID, Phase ID, Task ID, 'start'|'stage'|'review']
+ */
+export function readiness(args) {
+  try {
+    if (args.length !== 6 || args[0] !== 'readiness' || typeof args[1] !== 'string' || args[1].includes('\0') || !path.isAbsolute(args[1]) ||
+        !readinessPoints.includes(args[5])) throw broken('usage');
+    const key = { planId: args[2], phaseId: args[3], taskId: args[4] };
+    if (!isTaskKey(key)) throw broken('usage');
+    const result = judgeReadiness(projectPath(args[1]), key, args[5]);
+    return { exit: result.status === 'ready' ? 0 : 1, result };
+  } catch (caught) {
+    const outcome = outcomeOf(caught);
+    return { exit: exitOf(outcome.status), result: { status: 'blocked', reasons: [outcome.reason], affectedKeys: [] } };
+  }
+}
+
 // 가져오기만 하면 실행하지 않는다. 링크·junction으로 설치된 경로에서 직접 실행해도 실제 경로로 대조한다.
 const invoked = (() => {
   try {
@@ -4402,7 +4657,7 @@ const invoked = (() => {
 })();
 if (invoked) {
   const args = process.argv.slice(2);
-  const commands = { write, status, propose, impact, assign, provision };
+  const commands = { write, status, propose, impact, assign, provision, readiness };
   const { exit, result } = (Object.hasOwn(commands, args[0]) ? commands[args[0]] : inspect)(args);
   process.stdout.write(JSON.stringify(result) + '\n');
   process.exitCode = exit;
