@@ -1499,3 +1499,437 @@ test('a rollback or a stopped first registration keeps a lock in the temporary f
   assert.equal(fs.readFileSync(path.join(nextInit, 'writer.lock'), 'utf8'), kept);
   assert.deepEqual(configValues(second), []);
 });
+
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 같은 요청의 동시 복구·되돌림·임시 폴더 정리 경합. 읽기·열기 사이의 경합은 도우미가 쓰는 fs 함수를 이 테스트 동안만 감싸 만든다.
+
+/**
+ * fs[name]을 감싼 채 run을 부르고 원래 함수로 되돌린다. wrap은 원래 함수와 인자를 받는다. 'realpathSync.native'는 도우미가 실제 경로를
+ * 확인할 때 부르는 그 함수를 감싼다(fs.realpathSync를 감싸면 native가 사라진다).
+ */
+function withFs(name, wrap, run) {
+  const [owner, key] = name === 'realpathSync.native' ? [fs.realpathSync, 'native'] : [fs, name];
+  const original = owner[key];
+  owner[key] = function (...args) { return wrap(original.bind(owner), ...args); };
+  try { return run(); }
+  finally { owner[key] = original; }
+}
+
+/** 지금 호출이 도우미의 그 함수 안에서 일어났는지 본다. */
+const calledFrom = name => {
+  const limit = Error.stackTraceLimit;
+  Error.stackTraceLimit = 50;
+  try { return new RegExp(`\\b${name}\\b`).test(new Error().stack); }
+  finally { Error.stackTraceLimit = limit; }
+};
+
+const failure = code => Object.assign(new Error(code), { code });
+
+/** 같은 요청의 끝난 소유자(강제 종료한 프로세스)나 지정한 프로세스의 잠금 사본이다. 테스트 준비로 쓴다. */
+const lockCopy = (lock, fields = {}) => JSON.stringify({ ...lock, ownerNonce: id(), ...fields }, null, 2) + '\n';
+
+/**
+ * 다른 요청의 끝난 최초 등록 임시 폴더(잠금 하나)를 둔다. 같은 요청의 복구·정리가 건드리면 안 되는 기록이다(테스트 준비).
+ * name은 leftovers()에 나오는 이름이다.
+ */
+function foreignInit(project, lock) {
+  const operationId = id();
+  const name = `.worktrees.${operationId}.init`;
+  const file = path.join(project, '.memory', name, 'writer.lock');
+  const bytes = lockCopy(lock, { operationId });
+  put(file, bytes);
+  return { name, file, bytes };
+}
+
+/** 다른 요청의 임시 폴더가 그 잠금 하나만 든 채 bytes 그대로인지 본다. */
+function keepsForeign(foreign) {
+  assert.deepEqual(fs.readdirSync(path.dirname(foreign.file)), ['writer.lock']);
+  assert.equal(fs.readFileSync(foreign.file, 'utf8'), foreign.bytes);
+}
+
+/** 이 요청이 남기면 안 되는 항목이다. 다른 요청의 임시 폴더는 뺀다. */
+const ownLeftovers = (project, foreign) => leftovers(project).filter(name => name !== foreign.name);
+
+/** fs 함수 여럿을 감싼 채 run을 부른다(withFs를 겹친다). */
+const withAll = (wraps, run) => wraps.reduceRight((inner, [name, wrap]) => () => withFs(name, wrap, inner), run)();
+
+/** run이 잠금이나 이양 기록을 만들려 했는지(publish의 linkSync) 함께 돌려준다. 넘겨받기 전에 멈췄는지 가린다. */
+function watchingLinks(run) {
+  let linked = false;
+  const out = withFs('linkSync', (link, ...args) => { linked = true; return link(...args); }, run);
+  return { out, linked };
+}
+
+/**
+ * 잠금 직후 강제 종료해 이 요청의 끝난 잠금만 든 제어 폴더를 남기고, 같은 요청의 다른 실행이 첫 판별 뒤 임시 폴더를 만들어 잠금을 넣은 채
+ * 멈춘 모습을 더한다(테스트 준비). Task를 바꿔 잠금 안 재확인이 보류되게 한다.
+ */
+function controlAndLeftover(pid) {
+  const project = newProject();
+  const request = plan(project, ['A', 'B']);
+  const file = requestFile(body(approve(request, ready(project, request))));
+  const taskFile = path.join(taskFolder(project, 'A'), 'task.md');
+  const original = fs.readFileSync(taskFile, 'utf8');
+  const control = path.join(project, '.memory', 'worktrees');
+  const init = path.join(project, '.memory', `.worktrees.${request.operationId}.init`);
+  crashAt(project, file, { step: 'locked' });
+  const lock = JSON.parse(fs.readFileSync(path.join(control, 'writer.lock'), 'utf8'));
+  put(path.join(init, 'writer.lock'), lockCopy(lock, pid ? { pid } : {}));
+  const foreign = foreignInit(project, lock);
+  fs.writeFileSync(taskFile, taskDoc({ ...T.A, revision: 3 }));
+  return { project, file, taskFile, original, control, init, foreign };
+}
+
+test('same-request race: a recovery waits while a live run of the same request holds a leftover temporary folder and changes nothing', () => {
+  const { project, file } = controlAndLeftover(process.pid);
+  const before = state(project);
+  const steps = [];
+  const live = assign(['assign', project, file], { onStep: name => steps.push(name) });
+  assert.deepEqual([live.exit, live.result.status, live.result.reason], [1, 'busy', 'running'], JSON.stringify(live.result));
+  // 남은 임시 폴더를 나열한 뒤, 넘겨받아 잠그기 전에 기다렸다.
+  assert.ok(steps.includes('init-listed') && !steps.includes('locked'), steps.join());
+  assert.deepEqual(state(project), before);
+});
+
+test('same-request race: a recovery clears an ended leftover temporary folder first, so its rollback does not fail again and again', () => {
+  const { project, file, taskFile, original, control, foreign } = controlAndLeftover(null);
+  // 넘겨받기 전에 그 폴더를 지우고, 되돌림이 이름을 바꿔 원래 상태(single)로 둔다. 다시 실행해도 write-failed가 되풀이되지 않는다.
+  for (let round = 0; round < 2; round++) {
+    const again = retryAfterCrash(project, file);
+    expectBlocked(again, 'proposal-changed');
+    assert.equal(fs.existsSync(control), false);
+    assert.equal(modeOf(project).mode, 'single');
+    assert.deepEqual(ownLeftovers(project, foreign), []);
+    assert.deepEqual(configValues(project), []);
+    keepsForeign(foreign);
+  }
+  fs.writeFileSync(taskFile, original);
+  recordedOnce(retryAfterCrash(project, file), project, foreign);
+});
+
+/**
+ * registry pending을 쓴 직후 실패해 되돌리다가 첫 항목을 지운 직후 강제 종료된 제어 폴더다(journal과 잠금이 남음). 그 잠금을 살아 있는
+ * 소유자(되돌리는 중인 같은 요청의 다른 실행)의 것으로 둔다. hit·after는 경합을 일으킨 단계에서 채운다.
+ */
+function rollingBack() {
+  const project = newProject();
+  const request = plan(project, ['A', 'B']);
+  const file = requestFile(body(approve(request, ready(project, request))));
+  const control = path.join(project, '.memory', 'worktrees');
+  const lockFile = path.join(control, 'writer.lock');
+  crashAt(project, file, { step: 'cleared' }, null, { step: 'pending', path: 'worktrees/registry.json' });
+  assert.deepEqual(fs.readdirSync(control).sort(), ['journal.json', 'writer.lock']);
+  const crashed = JSON.parse(fs.readFileSync(lockFile, 'utf8'));
+  fs.writeFileSync(lockFile, JSON.stringify({ ...crashed, pid: process.pid }, null, 2) + '\n');
+  const foreign = foreignInit(project, crashed);
+  return { project, file, control, lockFile, crashed, foreign, operationId: request.operationId, journal: path.join(control, 'journal.json'),
+    init: path.join(project, '.memory', `.worktrees.${request.operationId}.init`), hit: false, after: null };
+}
+
+// 다시 실행이 제어 폴더·잠금을 다시 확인하거나 이 요청의 항목만 있는지 확인하는 사이 그 실행이 하는 일이다. 일어난 직후의 상태를
+// after로 남긴다.
+const rerunRaces = [
+  ['the control folder is renamed away before it is checked again', s => ['lstatSync', (lstat, file, ...rest) => {
+    if (!s.hit && file === s.control && calledFrom('resumeIncomplete')) {
+      s.hit = true;
+      fs.renameSync(s.control, s.init);
+      s.after = state(s.project);
+    }
+    return lstat(file, ...rest);
+  }]],
+  ['the control folder is renamed away while its real path is checked', s => ['realpathSync.native', (real, file, ...rest) => {
+    if (!s.hit && file === s.control && calledFrom('resumeIncomplete')) {
+      s.hit = true;
+      fs.renameSync(s.control, s.init);
+      s.after = state(s.project);
+    }
+    return real(file, ...rest);
+  }]],
+  ['the control folder is renamed away before its lock is read', s => ['lstatSync', (lstat, file, ...rest) => {
+    if (!s.hit && file === s.lockFile && calledFrom('resumeIncomplete') && !calledFrom('onlyOwnItems')) {
+      s.hit = true;
+      fs.renameSync(s.control, s.init);
+      s.after = state(s.project);
+    }
+    return lstat(file, ...rest);
+  }]],
+  ['the lock is taken again while it is read', s => ['openSync', (open, file, ...rest) => {
+    if (!s.hit && file === s.lockFile && calledFrom('resumeIncomplete') && !calledFrom('onlyOwnItems')) {
+      s.hit = true;
+      fs.unlinkSync(s.lockFile);
+      fs.writeFileSync(s.lockFile, lockCopy(s.crashed, { pid: process.pid }));
+      s.after = state(s.project);
+    }
+    return open(file, ...rest);
+  }]],
+  ['the journal is removed right after the items are listed', s => ['readdirSync', (readdir, dir, ...rest) => {
+    const names = readdir(dir, ...rest);
+    if (!s.hit && dir === s.control && calledFrom('onlyOwnItems')) {
+      s.hit = true;
+      fs.unlinkSync(s.journal);
+      s.after = state(s.project);
+    }
+    return names;
+  }]],
+  ['the journal is removed between its check and its opening', s => ['openSync', (open, file, ...rest) => {
+    if (!s.hit && file === s.journal && calledFrom('onlyOwnItems')) {
+      s.hit = true;
+      fs.unlinkSync(s.journal);
+      s.after = state(s.project);
+    }
+    return open(file, ...rest);
+  }]],
+  ['the lock is taken again between its check and its opening', s => ['openSync', (open, file, ...rest) => {
+    if (!s.hit && file === s.lockFile && calledFrom('onlyOwnItems')) {
+      s.hit = true;
+      fs.unlinkSync(s.lockFile);
+      fs.writeFileSync(s.lockFile, lockCopy(s.crashed, { pid: process.pid }));
+      s.after = state(s.project);
+    }
+    return open(file, ...rest);
+  }]],
+  ['the control folder is renamed away before its items are listed', s => ['readdirSync', (readdir, dir, ...rest) => {
+    if (!s.hit && dir === s.control && calledFrom('onlyOwnItems')) {
+      s.hit = true;
+      fs.renameSync(s.control, s.init);
+      s.after = state(s.project);
+    }
+    return readdir(dir, ...rest);
+  }]],
+];
+
+for (const [label, race] of rerunRaces) {
+  test(`same-request race: a rerun waits and writes nothing when ${label} by a live run of the same request rolling back`, () => {
+    const s = rollingBack();
+    const [name, wrap] = race(s);
+    const { out, linked } = watchingLinks(() => withFs(name, wrap, () => assign(['assign', s.project, s.file])));
+    assert.ok(s.hit, label);
+    assert.deepEqual([out.exit, out.result.status, out.result.reason], [1, 'busy', 'running'], JSON.stringify(out.result));
+    // 넘겨받으려 하기 전에 기다렸고(잠금을 만들려 하지 않음) 아무것도 쓰지 않았다. 바뀐 것은 다른 실행이 한 일뿐이다.
+    assert.equal(linked, false);
+    assert.deepEqual(state(s.project), s.after);
+  });
+}
+
+// 이 요청의 잠금(소유자 살아 있음)과 함께 이 요청의 것이 아니거나 확인할 수 없는 항목이 그대로 있으면, 사라진 것으로 보지 않고 보류한다.
+// 제어 폴더나 잠금이 그대로 있는데 확인하거나 읽지 못해도 같다. setup은 그 항목을 두고, 실행하는 동안 감쌀 fs 함수 목록을 돌려준다.
+// 감싼 함수는 의도한 호출에 닿았을 때 s.hit을 세운다.
+const strangerItems = [
+  ['another request\'s takeover record is in the control folder', s => {
+    put(path.join(s.control, `takeover-${id()}.json`), JSON.stringify({ version: 1, operationId: id(), ownerNonce: id(),
+      previousNonce: id(), createdAt: s.crashed.createdAt, pid: s.crashed.pid, host: s.crashed.host }, null, 2) + '\n');
+    return [];
+  }],
+  ['a pending registry of this request is a folder', s => {
+    fs.mkdirSync(path.join(s.control, `.registry.json.${s.operationId}.pending`));
+    return [];
+  }],
+  ['the journal is still there but cannot be opened', s => [['openSync', (open, file, ...rest) => {
+    if (file === s.journal && calledFrom('onlyOwnItems')) { s.hit = true; throw failure('EACCES'); }
+    return open(file, ...rest);
+  }]]],
+  ['the control folder is reported missing while it is still there', s => [['readdirSync', (readdir, dir, ...rest) => {
+    if (dir === s.control && calledFrom('onlyOwnItems')) { s.hit = true; throw failure('ENOENT'); }
+    return readdir(dir, ...rest);
+  }]]],
+  ['a journal that cannot be opened cannot be checked again either', s => [['openSync', (open, file, ...rest) => {
+    if (file === s.journal && calledFrom('onlyOwnItems')) throw failure('EACCES');
+    return open(file, ...rest);
+  }], ['lstatSync', (lstat, file, ...rest) => {
+    if (file === s.journal && calledFrom('vanished')) { s.hit = true; throw failure('EPERM'); }
+    return lstat(file, ...rest);
+  }]]],
+  ['the control folder is still there but its real path cannot be confirmed', s => [['realpathSync.native', (real, file, ...rest) => {
+    if (file === s.control && calledFrom('resumeIncomplete')) { s.hit = true; throw failure('EACCES'); }
+    return real(file, ...rest);
+  }]]],
+  ['the lock is still there but cannot be opened', s => [['openSync', (open, file, ...rest) => {
+    if (file === s.lockFile && calledFrom('resumeIncomplete') && !calledFrom('onlyOwnItems')) { s.hit = true; throw failure('EACCES'); }
+    return open(file, ...rest);
+  }]]],
+];
+
+for (const [label, setup] of strangerItems) {
+  test(`same-request race: a rerun stops with control-incomplete and changes nothing when ${label}`, () => {
+    const s = rollingBack();
+    const wraps = setup(s);
+    const before = state(s.project);
+    const { out, linked } = watchingLinks(() => withAll(wraps, () => assign(['assign', s.project, s.file])));
+    assert.equal(s.hit, wraps.length > 0, label);
+    expectBlocked(out, 'control-incomplete');
+    assert.equal(linked, false);
+    assert.deepEqual(state(s.project), before);
+  });
+}
+
+/** 임시 폴더에 잠금을 넣은 직후 강제 종료해 이 요청의 끝난 잠금만 든 임시 폴더를 남긴다. */
+function leftoverInit() {
+  const project = newProject();
+  const request = plan(project, ['A', 'B']);
+  const file = requestFile(body(approve(request, ready(project, request))));
+  crashAt(project, file, { step: 'init-created' });
+  const init = path.join(project, '.memory', `.worktrees.${request.operationId}.init`);
+  const lockFile = path.join(init, 'writer.lock');
+  const foreign = foreignInit(project, JSON.parse(fs.readFileSync(lockFile, 'utf8')));
+  return { project, file, init, lockFile, foreign };
+}
+
+/** 한 번 기록했고, 이 요청의 항목은 남지 않았으며, 다른 요청의 임시 폴더는 그대로다. */
+function recordedOnce(out, project, foreign) {
+  assert.deepEqual([out.exit, out.result.status, out.result.reason, out.result.generation], [0, 'reserved', null, 0], JSON.stringify(out.result));
+  assert.equal(registryOf(project).batches.length, 1);
+  assert.deepEqual(ownLeftovers(project, foreign), []);
+  keepsForeign(foreign);
+}
+
+test('same-request race: a leftover temporary folder removed before it is listed lets the request go on; one still there but unlistable is owner-unknown', () => {
+  let leftover = leftoverInit(), hit = false;
+  const out = withFs('readdirSync', (readdir, dir, ...rest) => {
+    if (!hit && dir === leftover.init && calledFrom('clearOwnInit')) {
+      hit = true;
+      fs.rmSync(leftover.init, { recursive: true });
+    }
+    return readdir(dir, ...rest);
+  }, () => assign(['assign', leftover.project, leftover.file]));
+  assert.ok(hit);
+  recordedOnce(out, leftover.project, leftover.foreign);
+  // 폴더가 그대로 있는데 목록을 읽지 못하면 owner-unknown이고 아무것도 지우지 않는다.
+  leftover = leftoverInit();
+  const before = state(leftover.project);
+  const kept = withFs('readdirSync', (readdir, dir, ...rest) => {
+    if (dir === leftover.init && calledFrom('clearOwnInit')) throw failure('EACCES');
+    return readdir(dir, ...rest);
+  }, () => assign(['assign', leftover.project, leftover.file]));
+  expectBlocked(kept, 'owner-unknown');
+  assert.deepEqual(state(leftover.project), before);
+});
+
+test('same-request race: a record that vanishes or changes between listing and reading waits, a folder that vanishes lets the request go on, and a record still there but unreadable is owner-unknown', () => {
+  // 목록에 있던 기록이 확인과 열기 사이에 사라지면 기다린다. 남은 빈 폴더는 다음 실행이 지운다.
+  let leftover = leftoverInit(), hit = false, after = null, made = false;
+  // 기다릴 때는 정리에서 멈춰 임시 폴더를 다시 만들려 하지 않는다(만들려 했다면 그 mkdir의 EEXIST로도 같은 busy가 난다).
+  const read = remove => withAll([['openSync', (open, file, ...rest) => {
+    if (!hit && file === leftover.lockFile && calledFrom('clearOwnInit')) {
+      hit = true;
+      remove();
+      after = state(leftover.project);
+    }
+    return open(file, ...rest);
+  }], ['mkdirSync', (mkdir, dir, ...rest) => {
+    if (dir === leftover.init) made = true;
+    return mkdir(dir, ...rest);
+  }]], () => assign(['assign', leftover.project, leftover.file]));
+  let out = read(() => fs.unlinkSync(leftover.lockFile));
+  assert.ok(hit);
+  assert.deepEqual([out.exit, out.result.status, out.result.reason], [1, 'busy', 'running'], JSON.stringify(out.result));
+  assert.equal(made, false);
+  assert.deepEqual(fs.readdirSync(leftover.init), []);
+  assert.deepEqual(state(leftover.project), after);
+  recordedOnce(retryAfterCrash(leftover.project, leftover.file), leftover.project, leftover.foreign);
+  // 폴더째 사라졌으면 그대로 진행한다.
+  leftover = leftoverInit();
+  hit = false;
+  out = read(() => fs.rmSync(leftover.init, { recursive: true }));
+  assert.ok(hit);
+  recordedOnce(out, leftover.project, leftover.foreign);
+  // 확인과 열기 사이에 같은 요청의 다른 실행이 새 기록으로 바꾸면 기다리고, 바뀐 기록은 그대로 둔다.
+  leftover = leftoverInit();
+  hit = false;
+  made = false;
+  const replaced = lockCopy(JSON.parse(fs.readFileSync(leftover.lockFile, 'utf8')), { pid: process.pid });
+  out = read(() => {
+    fs.unlinkSync(leftover.lockFile);
+    fs.writeFileSync(leftover.lockFile, replaced);
+  });
+  assert.ok(hit);
+  assert.deepEqual([out.exit, out.result.status, out.result.reason], [1, 'busy', 'running'], JSON.stringify(out.result));
+  assert.equal(made, false);
+  assert.deepEqual([fs.readdirSync(leftover.init), fs.readFileSync(leftover.lockFile, 'utf8')], [['writer.lock'], replaced]);
+  assert.deepEqual(state(leftover.project), after);
+  // 기록이 그대로 있는데 열지 못하면 owner-unknown이고 그 기록은 그대로다.
+  leftover = leftoverInit();
+  const before = state(leftover.project);
+  out = withFs('openSync', (open, file, ...rest) => {
+    if (file === leftover.lockFile && calledFrom('clearOwnInit')) throw failure('EACCES');
+    return open(file, ...rest);
+  }, () => assign(['assign', leftover.project, leftover.file]));
+  expectBlocked(out, 'owner-unknown');
+  assert.deepEqual(state(leftover.project), before);
+});
+
+test('same-request race: a leftover temporary folder removed after its records were checked lets the request go on', () => {
+  const leftover = leftoverInit();
+  let hit = false, out;
+  // 강제 종료한 PID를 곧바로 다시 쓰면 소유자 종료를 확인하지 못해 확인 단계 전에 기다린다. 그때만 다시 부른다.
+  for (let attempt = 0; attempt < 40 && !hit; attempt++) {
+    out = assign(['assign', leftover.project, leftover.file], { onStep(name) {
+      if (name === 'init-checked' && !hit) { hit = true; fs.rmSync(leftover.init, { recursive: true }); }
+    } });
+    if (!hit) sleep(50);
+  }
+  assert.ok(hit);
+  recordedOnce(out, leftover.project, leftover.foreign);
+});
+
+test('same-request race: a leftover temporary folder that cannot be listed and whose presence cannot be checked is owner-unknown and kept', () => {
+  const leftover = leftoverInit();
+  const before = state(leftover.project);
+  let checked = false;
+  const out = withAll([
+    ['readdirSync', (readdir, dir, ...rest) => {
+      if (dir === leftover.init && calledFrom('clearOwnInit')) throw failure('EACCES');
+      return readdir(dir, ...rest);
+    }],
+    ['lstatSync', (lstat, file, ...rest) => {
+      if (file === leftover.init && calledFrom('vanished')) { checked = true; throw failure('EPERM'); }
+      return lstat(file, ...rest);
+    }],
+  ], () => assign(['assign', leftover.project, leftover.file]));
+  assert.ok(checked);
+  expectBlocked(out, 'owner-unknown');
+  assert.deepEqual(state(leftover.project), before);
+});
+
+test('same-request race: a record removed after the check while its temporary folder stays waits and does not make that folder again', () => {
+  const leftover = leftoverInit();
+  let hit = false, after = null, made = false, out;
+  // 강제 종료한 PID를 곧바로 다시 쓰면 소유자 종료를 확인하지 못해 확인 단계 전에 기다린다. 그때만 다시 부른다.
+  for (let attempt = 0; attempt < 40 && !hit; attempt++) {
+    out = withFs('mkdirSync', (mkdir, dir, ...rest) => {
+      if (dir === leftover.init) made = true;
+      return mkdir(dir, ...rest);
+    }, () => assign(['assign', leftover.project, leftover.file], { onStep(name) {
+      if (name === 'init-checked' && !hit) {
+        hit = true;
+        fs.unlinkSync(leftover.lockFile);
+        after = state(leftover.project);
+      }
+    } }));
+    if (!hit) sleep(50);
+  }
+  assert.ok(hit);
+  assert.deepEqual([out.exit, out.result.status, out.result.reason], [1, 'busy', 'running'], JSON.stringify(out.result));
+  // 지우기 직전 재확인에서 기록이 없는데 폴더는 그대로라 기다렸다. 폴더를 다시 만들려 하지 않았고 아무것도 쓰지 않았다.
+  assert.equal(made, false);
+  assert.deepEqual(fs.readdirSync(leftover.init), []);
+  assert.deepEqual(state(leftover.project), after);
+  keepsForeign(leftover.foreign);
+});
+
+test('same-request race: a check without approval also waits and writes nothing when the control folder is renamed away before it is checked again', () => {
+  const s = rollingBack();
+  const check = requestFile({ ...JSON.parse(fs.readFileSync(s.file, 'utf8')), approval: null });
+  const [name, wrap] = rerunRaces[0][1](s);
+  const { out, linked } = watchingLinks(() => withFs(name, wrap, () => assign(['assign', s.project, check])));
+  assert.ok(s.hit);
+  assert.deepEqual([out.exit, out.result.status, out.result.reason], [1, 'busy', 'running'], JSON.stringify(out.result));
+  assert.equal(linked, false);
+  assert.deepEqual(state(s.project), s.after);
+  // 경합이 없으면 승인 없는 확인은 이어 가지 않고 보류다.
+  const quiet = rollingBack();
+  const before = state(quiet.project);
+  expectBlocked(assign(['assign', quiet.project, requestFile({ ...JSON.parse(fs.readFileSync(quiet.file, 'utf8')), approval: null })]),
+    'control-incomplete');
+  assert.deepEqual(state(quiet.project), before);
+});

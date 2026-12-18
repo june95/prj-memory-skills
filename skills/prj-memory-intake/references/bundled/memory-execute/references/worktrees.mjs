@@ -1053,8 +1053,8 @@ function readOwner(file, keys) {
 const changedOwner = Symbol('changed-owner');
 
 /**
- * acquire·takeover가 이 실행이 잡지 않은 잠금·이양 기록(다른 요청의 것이든, 살아 있든 끝났든 같은 요청의 다른 실행의 것이든)을 읽는다.
- * 확인(lstat)과 읽기 사이의 해제·재획득은 정상 경합이다.
+ * 이 실행이 잡지 않은 잠금·이양 기록(다른 요청의 것이든, 살아 있든 끝났든 같은 요청의 다른 실행의 것이든)을 읽는다. acquire·takeover와
+ * 최초 등록의 복구(resumeIncomplete)·항목 확인(onlyOwnItems)·임시 폴더 정리(clearOwnInit)가 쓴다. 확인(lstat)과 읽기 사이의 해제·재획득은 정상 경합이다.
  * 읽기에 실패하면 다시 lstat해, 기록이 없으면 null(없는 것으로 보고 다시 배타 생성), 처음 확인한 파일과 다르면 changedOwner다.
  * 처음 확인한 파일 그대로인데 읽지 못했거나, 링크·일반 파일 아님·크기 초과·형식 오류면 readOwner와 같이 owner-unknown이다.
  */
@@ -3428,46 +3428,58 @@ function assignLocked(ctx) {
 /**
  * 최초 등록 중인 제어 폴더에 이 요청의 항목만 있는지 본다. 이 요청의 잠금(workspaceId rootId, expectedGeneration null)이 있어야 하고,
  * 그 밖에는 이 요청의 journal·이양 기록·pending과 journal 교체용 임시 파일만 허용한다. 확인할 수 없으면 false다.
+ * 나열한 뒤 확인하는 사이 폴더나 항목이 사라졌거나 잠금·이양 기록이 다른 파일로 바뀌었으면 null이다. 같은 요청의 다른 실행이 되돌리며
+ * 항목을 지우는 중일 수 있으므로, 부르는 쪽이 보류 사유로 보지 않을 수 있게 false와 나눈다(false처럼 거짓 값이다). 나열하거나 읽지
+ * 못한 폴더·항목이 그대로 있거나 있는지 확인할 수 없으면 false다.
+ * @returns {boolean|null}
  */
 function onlyOwnItems(control, request) {
-  const { operationId } = request;
   let names;
   try { names = fs.readdirSync(control); }
-  catch { return false; }
+  catch { return vanished(control) ? null : false; }
   let locked = false;
-  try {
-    for (const name of names) {
-      const file = path.join(control, name);
-      if (name === 'writer.lock') {
-        const record = readOwner(file, lockKeys);
-        if (!record || record.operationId !== operationId || record.workspaceId !== request.rootId || record.expectedGeneration !== null) return false;
-        locked = true;
-      } else if (name === 'journal.json') {
-        const journal = readJournal(control);
-        if (!journal || journal.operationId !== operationId || journal.kind !== 'assign') return false;
-      } else if (/^takeover-[0-9a-f]{32}\.json$/.test(name)) {
-        const marker = readOwner(file, markerKeys);
-        if (!marker || marker.operationId !== operationId) return false;
-      } else if (name === `.registry.json.${operationId}.pending` || name === `.applied.json.${operationId}.pending` ||
-          /^\.journal\.json\.[0-9a-f]{32}\.tmp$/.test(name)) {
-        const stat = lstat(file);
-        if (!stat || stat.isSymbolicLink() || !stat.isFile()) return false;
-      } else {
-        return false;
-      }
-    }
-  } catch {
-    return false;
+  for (const name of names) {
+    const file = path.join(control, name);
+    let own;
+    try { own = ownItem(control, file, name, request); }
+    catch { own = false; }
+    // 읽지 못한 항목이 그사이 사라졌으면 다른 실행이 지운 것이다.
+    if (own === false && vanished(file)) own = null;
+    if (own !== true) return own;
+    if (name === 'writer.lock') locked = true;
   }
   return locked;
+}
+
+/** onlyOwnItems의 항목 하나다. 이 요청의 것이면 true, 아니면 false, 읽는 사이 다른 파일로 바뀌었으면 null이다. */
+function ownItem(control, file, name, request) {
+  const { operationId } = request;
+  const keys = name === 'writer.lock' ? lockKeys : /^takeover-[0-9a-f]{32}\.json$/.test(name) ? markerKeys : null;
+  if (keys) {
+    const record = readContended(file, keys);
+    if (record === changedOwner) return null;
+    if (!record || record.operationId !== operationId) return false;
+    return keys === markerKeys || record.workspaceId === request.rootId && record.expectedGeneration === null;
+  }
+  if (name === 'journal.json') {
+    const journal = readJournal(control);
+    return Boolean(journal) && journal.operationId === operationId && journal.kind === 'assign';
+  }
+  if (name === `.registry.json.${operationId}.pending` || name === `.applied.json.${operationId}.pending` ||
+      /^\.journal\.json\.[0-9a-f]{32}\.tmp$/.test(name)) {
+    const stat = lstat(file);
+    return Boolean(stat) && !stat.isSymbolicLink() && stat.isFile();
+  }
+  return false;
 }
 
 /**
  * 최초 등록 임시 폴더에서 이 실행의 기록만 지우고, 빈 폴더를 지운다. 잠금은 이 실행이 잡은 nonce(넘겨받았으면 넘겨받은 잠금의 nonce)가
  * 적힌 것만 지운다. 이양 기록은 되돌림이 이름을 바꾼 제어 폴더에서 이 실행이 거치거나 만든 것이다. 거친 것은 이양할 때 같은 요청이고
- * 소유자가 끝났음을 확인했고 이름 바꾸기 뒤 임시 폴더에 새로 쓰는 경로가 없으므로, release처럼 그대로 지운다. 자기 이양 기록을 마지막에
- * 지워, 그 전까지 같은 요청의 다른 실행이 살아 있는 소유자를 보고 기다리게 한다. 지우지 못한 기록이 있으면 폴더도 남고, 같은 요청의
- * 다시 실행이 소유자 종료를 확인하고 지운다.
+ * 소유자가 끝났음을 확인했다. 이양 기록은 제어 폴더 경로에만 만들어지므로(takeover) 이름 바꾸기 뒤 임시 폴더에 같은 이름의 새 기록이
+ * 생기지 않아, release처럼 그대로 지운다. 잠금은 nonce로 거르므로 같은 요청의 다른 최초 등록 실행이 이 폴더에 넣은 잠금(POSIX에서 그
+ * 실행이 만든 빈 임시 폴더를 이름 바꾸기가 대체한 경우)은 남는다. 자기 이양 기록을 마지막에 지워, 그 전까지 같은 요청의 다른 실행이
+ * 살아 있는 소유자를 보고 기다리게 한다. 지우지 못한 기록이 있으면 폴더도 남고, 같은 요청의 다시 실행이 소유자 종료를 확인하고 지운다.
  * @param {string} init 임시 폴더
  * @param {{lockNonce:string, markers:string[]}} own 이 실행의 잠금 nonce와 이양 기록(제어 폴더 안 경로, 거친 것 뒤에 자기 것)
  */
@@ -3485,12 +3497,19 @@ function dropInit(init, own) {
 /** 이 요청의 최초 등록 임시 폴더(`.memory/.worktrees.<operationId>.init`)다. 되돌림도 제어 폴더를 이 이름으로 바꾼다. */
 const initFolder = (memory, operationId) => path.join(memory, `.worktrees.${operationId}.init`);
 
+/** 그 경로가 지금 없는지 본다. 있는지 확인할 수 없으면(lstat 오류) 있는 것으로 본다. */
+function vanished(file) {
+  try { return !lstat(file); }
+  catch { return false; }
+}
+
 /**
  * 멈춘 같은 요청의 임시 폴더를 지운다(이름 바꾸기 전에 멈췄거나, 되돌림이 이름을 바꾼 뒤 멈춘 경우). 이 요청의 잠금·이양 기록만 들었고
  * 그 소유자가 모두 끝났을 때만이다. 지우기 직전에 각 기록의 nonce가 확인한 값 그대로인지 다시 본다. 살아 있는 소유자가 있거나 그사이
- * 기록이 바뀌거나 사라지거나 생겼으면 busy(running), 다른 요청의 기록이나 읽을 수 없는 항목이 있으면 owner-unknown이다. 그사이 같은
- * 요청의 다른 실행이 폴더까지 지웠으면 그대로 진행한다.
- * 빈 폴더는 잠금을 넣기 전의 실행 것일 수 있지만, 그 실행은 잠금을 넣지 못하고 write-failed로 멈출 뿐이라 지운다.
+ * 기록이 바뀌거나 사라지거나 생겼으면 busy(running)다. 목록·판독·재확인 어디에서든 그사이 같은 요청의 다른 실행이 폴더까지 지웠으면
+ * 그대로 진행한다. 다른 요청의 기록, 허용하지 않는 이름, 그대로 있는데 읽거나 나열할 수 없는 항목이 있으면 owner-unknown이다.
+ * 빈 폴더는 잠금을 넣기 전의 실행 것일 수 있지만 지운다. 그 실행은 잠금을 넣지 못해 write-failed로 멈추거나, 이 실행이 그 자리에 폴더를
+ * 다시 만든 뒤면 둘 중 먼저 잠금을 넣은 쪽만 이어 가고 다른 쪽은 busy(running)다.
  * @param {(name:string)=>void} [step] 테스트가 목록·확인·지우기 사이를 관측하는 콜백이다.
  */
 function clearOwnInit(init, operationId, step) {
@@ -3499,24 +3518,32 @@ function clearOwnInit(init, operationId, step) {
   if (stat.isSymbolicLink() || !stat.isDirectory()) throw blocked('owner-unknown');
   let names;
   try { names = fs.readdirSync(init); }
-  catch { throw blocked('owner-unknown'); }
+  catch {
+    if (vanished(init)) return;
+    throw blocked('owner-unknown');
+  }
   step?.('init-listed');
-  const records = names.map(name => {
+  const records = [];
+  for (const name of names) {
     const keys = name === 'writer.lock' ? lockKeys : /^takeover-[0-9a-f]{32}\.json$/.test(name) ? markerKeys : null;
     if (!keys) throw blocked('owner-unknown');
     const file = path.join(init, name);
-    const record = readOwner(file, keys);
-    // 확인 사이에 사라졌으면 같은 요청의 다른 실행이 정리하는 중이다.
-    if (!record) throw busy('running', operationId);
+    const record = readContended(file, keys);
+    // 확인 사이에 사라졌거나 바뀌었으면 같은 요청의 다른 실행이 정리하는 중이다.
+    if (!record || record === changedOwner) {
+      if (vanished(init)) return;
+      throw busy('running', operationId);
+    }
     if (record.operationId !== operationId) throw blocked('owner-unknown');
-    return { file, keys, nonce: record.ownerNonce, state: ownerState(record) };
-  });
+    records.push({ file, keys, nonce: record.ownerNonce, state: ownerState(record) });
+  }
   if (records.some(item => item.state !== 'ended')) throw busy('running', operationId);
   step?.('init-checked');
   for (const { file, keys, nonce } of records) {
     let again = null;
     try { again = readOwner(file, keys); }
     catch { again = null; }
+    if (!again && vanished(init)) return;
     if (again?.ownerNonce !== nonce) throw busy('running', operationId);
     unlinkIfPresent(file);
   }
@@ -3591,21 +3618,37 @@ function firstRegistration(ctx) {
 
 /**
  * 판별이 control-incomplete일 때다. 제어 폴더에 이 요청의 최초 등록 항목만 있으면 관문과 같은 규칙(같은 operationId, 소유자 종료 확인,
- * 이양 기록)으로 이어 간다. 다른 요청의 최초 등록 잠금이면 busy, 그 밖에는 보류다.
+ * 이양 기록)으로 이어 간다. 다른 요청의 최초 등록 잠금이면 busy, 그 밖에는 보류다. 판별 뒤 제어 폴더를 다시 확인하거나 잠금을 읽거나
+ * 항목을 확인하는 사이 제어 폴더나 항목이 사라졌거나 잠금·이양 기록이 다른 파일로 바뀌었으면, 대개 같은 요청의 다른 실행이 되돌리는
+ * 중이므로(다른 요청의 되돌림일 수도 있다) 아무것도 쓰지 않고 busy(running)다. 승인 없는 확인도 같다. 확인하거나 읽지 못한 제어 폴더·
+ * 잠금이 그대로 있거나 있는지 확인할 수 없으면 보류다. 제어 폴더가 그대로인데 잠금이 없어도 보류다. 다른 실행이 이어 가는 중이면(journal이
+ * 바뀌거나 다른 항목이 생김) 시점에 따라 보류나 busy다. 넘겨받기 전에, 되돌림이 제어 폴더 이름을 바꿀 자리에 남은 이 요청의 임시
+ * 폴더(같은 요청의 다른 최초 등록 실행이 만든 뒤 멈춤)를 같은 기준으로 지운다. 남겨 두면 되돌림의 이름 바꾸기가 실패를 되풀이한다.
  */
 function resumeIncomplete(ctx) {
   const { project, memory, request } = ctx;
   let control = null;
   try { control = controlFolder(project); }
-  catch { control = null; }
-  if (!control) throw blocked('control-incomplete');
+  catch {
+    // 확인하는 사이(실제 경로 확인 등) 제어 폴더가 사라졌으면 아래와 같다. 그대로 있거나 있는지 확인할 수 없으면 보류다.
+    if (vanished(path.join(memory, 'worktrees'))) throw busy('running', request.operationId);
+    throw blocked('control-incomplete');
+  }
+  // 판별 뒤 제어 폴더가 사라졌으면 대개 같은 요청의 다른 실행이 되돌리며 이름을 바꾼 것이다(다른 요청의 되돌림일 수도 있다).
+  if (!control) throw busy('running', request.operationId);
   let lock = null;
-  try { lock = readOwner(path.join(control, 'writer.lock'), lockKeys); }
+  try { lock = readContended(path.join(control, 'writer.lock'), lockKeys); }
   catch { lock = null; }
+  // 읽는 사이 잠금이 다른 파일로 바뀌었거나 제어 폴더째 사라졌으면 마찬가지다.
+  if (lock === changedOwner || !lock && vanished(control)) throw busy('running', request.operationId);
   if (lock && lock.expectedGeneration === null && lock.operationId !== request.operationId) {
     throw ownerState(lock) === 'ended' ? busy('interrupted', lock.operationId) : busy('held', request.operationId);
   }
-  if (!lock || request.approval === null || !onlyOwnItems(control, request)) throw blocked('control-incomplete');
+  if (!lock || request.approval === null) throw blocked('control-incomplete');
+  const own = onlyOwnItems(control, request);
+  if (own === null) throw busy('running', request.operationId);
+  if (!own) throw blocked('control-incomplete');
+  clearOwnInit(initFolder(memory, request.operationId), request.operationId, ctx.step);
   ctx.first = true;
   ctx.control = control;
   ctx.own = acquire(memory, control, { operationId: request.operationId, workspaceId: request.rootId, generation: null }, randomHex());
@@ -3643,7 +3686,9 @@ function firstLocked(ctx) {
  * pending·임시 파일을 지우고 journal을 지운 뒤, 잠금과 이양 기록만 남은 제어 폴더를 이 요청의 임시 폴더 이름으로 바꿔 한 번에
  * 제어 폴더를 없앤다. 그다음 자기 잠금, 거친 이양 기록, 임시 폴더를 지운다. 어느 지점에서 멈춰도 남는 것은 이 요청의 기록이 든 제어 폴더
  * (같은 요청이 이어 감)나 임시 폴더(같은 요청이 소유자 종료를 확인하고 지움)뿐이다. 다른 항목이 있거나 대상을 바꾸기 시작한 journal이
- * 있으면 지우지 않고 잠금을 남긴다.
+ * 있으면 지우지 않고 잠금을 남긴다. 이름 바꿀 자리에 이 요청의 임시 폴더가 남아 있으면 이름 바꾸기가 실패할 수 있다(Windows는 빈
+ * 폴더도, POSIX는 잠금이 든 폴더). 그러면 잠금을 남기고 false(write-failed)다. 같은 요청의 다시 실행은 넘겨받기 전에 그 폴더를
+ * 지운다(resumeIncomplete).
  */
 function abandonFirst(ctx) {
   const { own, control, memory, request } = ctx;
