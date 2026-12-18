@@ -535,12 +535,17 @@ test('duplicate sections, a missing title and broken contract links hold with th
     { folder: folderOf(K(1), 'twice'), key: K(1), text: taskDoc({ key: K(1) }) + '\n## Dependencies\n\n- 없음\n' },
     { folder: folderOf(K(2), 'untitled'), key: K(2), text: taskDoc({ key: K(2) }).replace('# Task:', '# 작업:') },
     { folder: folderOf(K(3), 'broken-link'), key: K(3), sources: ['[결정](../../../../decisions/%E0%A4%A.md#d01-첫-결정)'] },
+    // 결함이 둘이면 링크 순서대로 첫 결함이 근거다.
+    { folder: folderOf(K(4), 'missing-first'), key: K(4), sources: [decisionLink('d09-없는-결정'), '[결정](../../../../decisions/%E0%A4%A.md#d01-첫-결정)'] },
+    { folder: folderOf(K(5), 'broken-first'), key: K(5), sources: ['[결정](../../../../decisions/%E0%A4%A.md#d01-첫-결정)', decisionLink('d09-없는-결정')] },
   ]);
-  const out = runPropose(fx.plain, [1, 2, 3].map(n => candidate(K(n), { writes: [`src/${n}.js`] })));
+  const out = runPropose(fx.plain, [1, 2, 3, 4, 5].map(n => candidate(K(n), { writes: [`src/${n}.js`] })));
   assert.deepEqual(evidenceOf(out), {
     [`${planX}/P01-T01`]: { 'after-missing': ev({ values: ['section:duplicate'] }) },
     [`${planX}/P01-T02`]: { 'contract-unreadable': ev({ values: ['title:# Task:'] }) },
     [`${planX}/P01-T03`]: { 'contract-unreadable': ev({ values: ['link:../../../../decisions/%E0%A4%A.md#d01-첫-결정'] }) },
+    [`${planX}/P01-T04`]: { 'contract-unreadable': ev({ values: ['decision:demo.md#d09-없는-결정'] }) },
+    [`${planX}/P01-T05`]: { 'contract-unreadable': ev({ values: ['link:../../../../decisions/%E0%A4%A.md#d01-첫-결정'] }) },
   });
 });
 

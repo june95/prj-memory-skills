@@ -106,6 +106,7 @@ review 중단 재개는 실제 반환·미완료 여부와 대상 snapshot을 �
 - 상세 상태는 old Task에 유지한다. current를 전환했다고 해당 작업을 done 또는 blocker 해결로 바꾸지 않는다.
 - 이 저장은 기존 Task·보고의 갱신이며 매 전환의 전체 사본 생성 의무가 아니다. 별도 archive 경로는 추가하지 않고 기존 사본은 그대로 둔다. 같은 Plan의 새 Task로 전진할 때도 이전 성공 근거 보존과 미해결 intent 차단을 먼저 확인한다.
 - 등록·전환 실패 중간에 current를 먼저 새 링크로 변경하지 않는다. 같은 Plan에서 여러 Task가 있어도 Task ID와 현재 단계가 모호하지 않아야 한다.
+- 병렬 작업의 [준비](worktrees.md#provision)는 새 작업 공간의 current를 그 공간의 첫 Task로 만들고 루트의 current는 바꾸지 않는다. 루트가 맡은 Task로 옮길 때는 이 절을 따른다.
 
 ### done Task 보류 줄
 

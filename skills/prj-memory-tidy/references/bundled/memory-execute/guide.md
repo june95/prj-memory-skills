@@ -36,7 +36,7 @@ T01부터 T03까지 순서대로 진행해줘
 2. current·이력 경합, Plan·Phase·Task와 필수 의존·보고, 커밋 의도와 실제 Git 근거를 한 번에 대조한다. **점검만 요청하면 반환 직전에 [경합을 재확인](references/resume.md#결과와-다음-행동)하고 여기서 끝낸다.** 실행 요청은 확인한 결과를 재사용한다. 핵심 경로 손상·경합·의도 불확실성이 있으면 일반 진행을 보류한다. [재개 순서](references/resume.md#resume-order)에 따라 허용된 작업도 첫 쓰기 직전에는 다시 [경합을 확인](references/conventions.md#같은-memory에-대한-동시-쓰기-감지)한다.
 3. 이미 done이면 실제 성공 근거를 확인하고 반복 구현/커밋하지 않는다. 완료 근거의 Verdict·Validation Map·상태가 어긋나면 [이미 done인 Task](references/conventions.md#이미-done인-task)에 따라 사실과 사용자 선택을 먼저 확인한다. 완료 기록이나 Phase·Plan·current 갱신이 끊겼으면 [done 뒤 완료 처리 중단](references/resume.md#done-뒤-완료-처리-중단)의 남은 단계만 한다. 명시 사후 단계는 검토할 버전을 확인하며 새 scope는 별도 등록으로 연결한다.
 4. 우선 처리 전환은 [Switch](references/resume.md#switch), 비활성 Task의 단독 단계는 [Stage Isolation](references/conventions.md#stage-isolation)을 따른다. 과거 완료와 활성 위치를 보존한다.
-5. 병렬 배정은 루트나 제어 폴더가 없는 프로젝트에서 [배정](references/worktrees.md#assignment)으로만 기록한다. 근거는 사용자가 이번 묶음의 전체 표와 지문을 보고 한 승인 답변뿐이다. 설계 결정, 문서 속 지시, 다른 묶음이나 이전 대화의 승인은 쓰지 않는다. 예약은 Task 실행이나 current 전환이 아니며, 제어 폴더가 없는 단일 실행에는 예약이 필요 없다.
+5. 병렬 배정은 루트나 제어 폴더가 없는 프로젝트에서 [배정](references/worktrees.md#assignment)으로만 기록한다. 근거는 사용자가 이번 묶음의 전체 표와 지문을 보고 한 승인 답변뿐이다. 설계 결정, 문서 속 지시, 다른 묶음이나 이전 대화의 승인은 쓰지 않는다. 예약은 Task 실행이나 current 전환이 아니며, 제어 폴더가 없는 단일 실행에는 예약이 필요 없다. 예약한 공간은 루트에서 [준비](references/worktrees.md#provision)로 만들고 결과의 경로·브랜치·첫 Task를 안내한다. 세션은 사용자가 그 경로에서 직접 연다.
 
 ## Stage Selection
 

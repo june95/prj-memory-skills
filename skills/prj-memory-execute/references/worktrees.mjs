@@ -13,7 +13,7 @@ import { planAppend, readHistoryBody, parseHistoryBody } from './append-history.
 //   exit 0: single·root·worker·integration, exit 1: 정책상 보류(blocked), exit 2: 판독·사용 오류(blocked)
 // 판별은 파일·Git·history를 바꾸지 않는다(분할 인덱스에서 Git이 하는 공유 인덱스 수정 시각 갱신만 예외). Git은 PATH의 절대 경로에서
 // 찾아 셸 없이 읽기 명령만 실행한다. 관리 공간의 쓰기(write)와 상태 읽기(status)는 아래 쓰기 관문 절에, 읽기 전용 병렬 배정 제안(propose)과
-// 영향 확인(impact)은 그 뒤 Proposal 절에, 승인한 배정의 예약(assign)은 마지막 Assignment 절에 있다.
+// 영향 확인(impact)은 그 뒤 Proposal 절에, 승인한 배정의 예약(assign)은 Assignment 절에, 예약한 공간의 준비(provision)는 마지막 Provision 절에 있다.
 
 const recordLimit = 1024 * 1024;
 const hex32 = /^[0-9a-f]{32}$/;
@@ -134,10 +134,14 @@ function git(cwd, args, input) {
   return runGit(cwd, args, input);
 }
 
+/** Git 실행의 기본 시간 제한이다. 준비의 쓰기 명령(gitWrite)은 checkout·훅·필터가 길어질 수 있어 제한 없이(null) 끝날 때까지 기다린다. */
+const gitTimeout = 30000;
+
 /**
- * 셸 없이 Git을 실행한다. 읽기 명령은 git()으로만 부른다. 쓰는 명령은 배정의 최초 등록이 저장소 ID 설정을 쓸 때(configRepositoryId)뿐이다.
+ * 셸 없이 Git을 실행한다. 읽기 명령은 git()으로만 부른다. 쓰는 명령은 배정의 최초 등록이 저장소 ID 설정을 쓸 때(configRepositoryId)와
+ * 준비가 워크트리·작업 브랜치를 만들고 루트를 전환할 때(gitWrite)뿐이다.
  */
-function runGit(cwd, args, input) {
+function runGit(cwd, args, input, timeout = gitTimeout) {
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
     const name = key.toUpperCase();
@@ -146,7 +150,7 @@ function runGit(cwd, args, input) {
   }
   Object.assign(env, { GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_TRACE2: '0', GIT_TRACE2_EVENT: '0', GIT_TRACE2_PERF: '0' });
   const result = spawnSync(findGit(), ['--no-optional-locks', '--no-replace-objects', '-c', 'core.fsmonitor=false', '-C', cwd, ...args],
-    { cwd, env, input, windowsHide: true, timeout: 30000, maxBuffer: 16 * 1024 * 1024 });
+    { cwd, env, input, windowsHide: true, timeout: timeout ?? undefined, maxBuffer: 16 * 1024 * 1024 });
   if (result.error) throw fail('git-error');
   // 경로·브랜치를 글자 그대로 비교하므로 출력은 UTF-8로 엄격하게 읽고 BOM도 지우지 않는다.
   let stdout;
@@ -888,8 +892,8 @@ const markerKeys = ['version', 'operationId', 'ownerNonce', 'previousNonce', 'cr
 const journalKeys = ['version', 'operationId', 'kind', 'workspaceId', 'step', 'targets', 'history'];
 const sessionKeys = ['version', 'workspaceId', 'sessionId', 'task', 'startedAt', 'startOperation'];
 const writeKinds = ['task', 'result', 'plan', 'wiki', 'capture', 'history', 'cleanup', 'session-start', 'session-end'];
-// journal의 종류다. 배정(assign)은 쓰기 요청의 종류가 아니며 배정 절차만 쓴다.
-const journalKinds = [...writeKinds, 'assign'];
+// journal의 종류다. 배정(assign)과 준비(provision)는 쓰기 요청의 종류가 아니며 각 절차만 쓴다.
+const journalKinds = [...writeKinds, 'assign', 'provision'];
 // 적용 원장에 남기는 최근 요청 수다. 그보다 오래된 요청 파일의 재실행은 세대·지문 대조만 적용된다(보장 밖).
 const ledgerLimit = 1024;
 const journalSteps = ['preparing', 'prepared', 'done'];
@@ -911,7 +915,7 @@ const stale = (reason, extra) => new Outcome('stale', reason, extra);
 const blocked = reason => new Outcome('blocked', reason);
 const invalid = reason => new Outcome('invalid', reason);
 const broken = reason => new Outcome('error', reason);
-const exitOf = status => ['applied', 'ready', 'reserved'].includes(status) ? 0 : status === 'error' ? 2 : 1;
+const exitOf = status => ['applied', 'ready', 'reserved', 'prepared'].includes(status) ? 0 : status === 'error' ? 2 : 1;
 /** 판별 helper의 Stop을 관문 결과로 옮긴다. 정책상 보류는 blocked, 판독·사용 오류는 error다. */
 const fromStop = stop => stop.exit === 1 ? blocked(stop.reason) : broken(stop.reason);
 
@@ -2509,6 +2513,24 @@ function workflowLines(doc, heading) {
 }
 
 /**
+ * 계약 지문과 준비가 쓰는 결정 링크다. Metadata의 Source 줄과 Decision Summary 절에서 `decisions/` 아래 `.md`의 제목 앵커를 가리키는 링크만
+ * 고른다. 풀 수 없는 링크 표기가 있으면 {missing}이다.
+ */
+function decisionTargets(memory, task) {
+  const decisionsFolder = path.join(memory, 'decisions');
+  const heading = task.doc.headings.find(item => item.level === 2 && item.title === 'Decision Summary');
+  const lines = [...task.sourceLines, ...(heading ? sectionLines(task.doc, heading).slice(1) : [])];
+  const targets = [];
+  for (const target of linkTargets(lines, task.dir)) {
+    // 그 앞의 결정 링크도 함께 돌려준다. 계약 지문은 그 링크들을 먼저 확인해 링크 순서대로 첫 결함을 근거로 삼는다.
+    if (target.broken) return { targets, missing: `link:${shown(target.raw)}` };
+    if (target.anchor === null || !target.anchor || !target.file.endsWith('.md') || !insideFolder(decisionsFolder, target.file)) continue;
+    targets.push(target);
+  }
+  return { targets, missing: null };
+}
+
+/**
  * 계약 지문이다. 실행 계약 절, 앵커로 링크한 결정 절, 링크한 공통 검증 행, 선행 Task 키를 정해진 순서의 JSON으로 만든 SHA-256이다.
  * 대상을 찾지 못하면 {missing}에 그 근거(짧은 값)를 둔다.
  */
@@ -2536,9 +2558,8 @@ function contractHashOf(memory, task, after, cache) {
 
   const decisionsFolder = path.join(memory, 'decisions');
   const decisions = new Map();
-  for (const target of linkTargets([...task.sourceLines, ...section('Decision Summary')], task.dir)) {
-    if (target.broken) return { missing: `link:${shown(target.raw)}` };
-    if (target.anchor === null || !target.anchor || !target.file.endsWith('.md') || !insideFolder(decisionsFolder, target.file)) continue;
+  const linked = decisionTargets(memory, task);
+  for (const target of linked.targets) {
     const ref = path.relative(decisionsFolder, target.file).split(path.sep).join('/') + '#' + target.anchor;
     if (decisions.has(ref)) continue;
     const source = sourceDoc(target.file, cache);
@@ -2546,6 +2567,7 @@ function contractHashOf(memory, task, after, cache) {
     if (!heading) return { missing: `decision:${shown(ref)}` };
     decisions.set(ref, sectionLines(source, heading).join('\n'));
   }
+  if (linked.missing) return { missing: linked.missing };
 
   const phases = path.join(memory, 'phases');
   const validation = new Map();
@@ -3707,6 +3729,667 @@ export function assign(args, hooks = {}) {
   }
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// 예약한 공간의 준비(worktrees.md의 Provision). 루트에서만 쓴다.
+// 사용법: node worktrees.mjs provision <프로젝트 절대 경로> <요청 파일 절대 경로>
+// 출력: JSON 하나 {"status","reason","batchId","generation","operation","spaces","changes"}. 기록 원문은 옮기지 않는다.
+//   exit 0: prepared, exit 1: busy·blocked·invalid, exit 2: error
+// 준비하는 동안 루트의 쓰기 잠금을 잡고, registry의 공간 state만 관문과 같은 journal(kind provision)로 바꾼다. 적용 원장은 쓰지 않는다.
+// 쓰는 곳은 승인한 경로의 새 워크트리와 새 브랜치, 그 안의 새 `.memory`와 그것을 만드는 임시 폴더, 루트 registry, 루트가 참여하면 루트의
+// 작업 브랜치 생성과 전환뿐이다. Git 명령에는 사용자가 직접 실행할 때와 같이 저장소 설정(훅·필터 포함)이 적용된다. 기록·Git 관리 정보·
+// 설정의 의도적 위조, 관문 밖 직접 쓰기, 준비 중 사용자가 그 경로·브랜치에서 직접 하는 작업, 옮기는 기록의 내용 정확성은 보장 밖이다.
+
+const provisionKeys = ['version', 'operationId', 'batchId', 'fingerprint'];
+const provisionTarget = 'worktrees/registry.json';
+const spaceStates = ['reserved', 'preparing', 'prepared'];
+const commitPolicies = ['auto', 'none', 'check_only'];
+// 새 `.memory`에 옮기는 루트 기록의 맨 위 폴더다.
+const seedTops = ['phases', 'plans', 'decisions'];
+
+/** 준비 요청 파일을 읽는다. 형식 규칙은 쓰기 요청과 같다. */
+function readProvisionRequest(file) {
+  if (typeof file !== 'string' || file.includes('\0') || !path.isAbsolute(file)) throw broken('usage');
+  let bytes;
+  try { bytes = readPlain(file, recordLimit, () => broken('unreadable-request')); }
+  catch { throw broken('unreadable-request'); }
+  if (!bytes) throw broken('unreadable-request');
+  const numbers = [];
+  const request = parseStrict(bytes, provisionKeys, numbers);
+  if (!request || numbers.some(text => !integerToken.test(text)) || !isId(request.operationId) || !isId(request.batchId) ||
+      !isDigest(request.fingerprint)) throw invalid('request');
+  return request;
+}
+
+/**
+ * 준비의 Git 쓰기 명령이다. 시간 제한 없이 끝날 때까지 기다린다(전체 checkout과 사용자 설정의 훅·필터가 이 안에서 돈다).
+ * 성공하면 true다. 실패(실행 오류 포함)는 그 공간의 create-failed다.
+ */
+function gitWrite(cwd, args) {
+  try { return runGit(cwd, args, undefined, null).status === 0; }
+  catch { return false; }
+}
+
+/** 리비전의 커밋 ID다. 없거나 커밋이 아니면 null이다. */
+function commitOf(project, revision) {
+  const result = git(project, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${revision}^{commit}`]);
+  if (result.status !== 0) return null;
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})\n$/.test(result.stdout)) throw fail('git-error');
+  return result.stdout.slice(0, -1);
+}
+
+/**
+ * Git 작업 목록의 경로·HEAD·브랜치다. 판독 규칙은 listedWorktrees와 같다. raw는 구분자만 바꾼 경로, path는 축약이 필요 없는 절대 경로일 때만
+ * 그 값(아니면 null)이다. 브랜치는 `refs/heads/` 아래가 아니면(detached 포함) null이다.
+ */
+function worktreeEntries(project) {
+  const result = git(project, ['worktree', 'list', '--porcelain', '-z']);
+  if (result.status !== 0) throw fail('git-error');
+  const text = result.stdout;
+  if (!text.endsWith('\0\0')) throw fail('git-error');
+  const records = text.slice(0, -2).split('\0\0');
+  if (records.some(record => !record.startsWith('worktree '))) throw fail('git-error');
+  return records.map(record => {
+    const fields = record.split('\0');
+    const raw = nativeSeparators(fields[0].slice('worktree '.length));
+    const head = fields.find(field => field.startsWith('HEAD '))?.slice('HEAD '.length) ?? null;
+    const ref = fields.find(field => field.startsWith('branch '))?.slice('branch '.length) ?? null;
+    return { raw, path: nativeAbsolute(raw) ? raw : null, head, branch: ref?.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : null };
+  });
+}
+
+/** 추적 파일의 변경·staged 변경·병합 충돌이 없으면 true다. */
+function trackedClean(cwd) {
+  const result = git(cwd, ['status', '--porcelain=v1', '-z', '--untracked-files=no']);
+  if (result.status !== 0) throw fail('git-error');
+  return result.stdout === '';
+}
+
+/** 경로들이 모두 Git ignore 대상인지 본다. controlIgnored와 같은 판독을 한 번의 Git 실행으로 한다. */
+function allIgnored(cwd, files) {
+  const result = git(cwd, ['check-ignore', '-v', '-n', '-z', '--no-index', '--stdin'], files.map(file => file + '\0').join(''));
+  if (result.status !== 0 && result.status !== 1) throw fail('git-error');
+  const fields = result.stdout.split('\0');
+  if (fields.length !== files.length * 4 + 1 || fields.at(-1) !== '') throw fail('git-error');
+  return files.every((file, index) => {
+    const [source, , pattern, name] = fields.slice(index * 4, index * 4 + 4);
+    if (name !== file) throw fail('git-error');
+    return Boolean(source) && Boolean(pattern) && !pattern.startsWith('!');
+  });
+}
+
+/** 조회할 수 없으면 있는 것으로 본다. */
+const presentOrUnknown = file => {
+  try { return lstat(file) !== null; }
+  catch { return true; }
+};
+
+/** registry 사본에서 한 배정의 공간 state를 바꾸고 generation을 1 올린다. states는 공간 순서 → state다. */
+const withStates = (value, batchId, states) => ({ ...value, generation: value.generation + 1,
+  batches: value.batches.map(batch => batch.batchId !== batchId ? batch
+    : { ...batch, spaces: batch.spaces.map((space, index) => states.has(index) ? { ...space, state: states.get(index) } : space) }) });
+
+/**
+ * 준비할 배정을 찾고 승인을 확인한다(준비 처리 순서 4). 지문은 배정이 계산한 그대로, 공간의 state와 approval을 뺀 배정이다.
+ * 지문이 맞은 뒤 준비가 쓰는 값의 형식을 확인한다. 맞지 않으면 assignment-unreadable이다.
+ */
+function provisionBatch(value, request, rootId) {
+  const unreadable = () => blocked('assignment-unreadable');
+  if (value.rootId !== rootId || !Array.isArray(value.batches)) throw unreadable();
+  const batch = value.batches.find(item => plainObject(item) && item.batchId === request.batchId);
+  if (!batch) throw blocked('batch-not-found');
+  if (!plainObject(batch.approval) || batch.approval.fingerprint !== request.fingerprint) throw blocked('approval-mismatch');
+  if (!Array.isArray(batch.spaces) || batch.spaces.some(space => !plainObject(space))) throw unreadable();
+  const shape = { batchId: batch.batchId, baseRef: batch.baseRef, baseOid: batch.baseOid, proposalHash: batch.proposalHash,
+    spaces: batch.spaces.map(space => Object.fromEntries(Object.entries(space).filter(([name]) => name !== 'state'))) };
+  if (hashOf({ version: 1, rootId, batch: shape }) !== batch.approval.fingerprint) throw blocked('assignment-changed');
+  const base = typeof batch.baseRef === 'string' && batch.baseRef.startsWith('refs/heads/') ? batch.baseRef.slice('refs/heads/'.length) : null;
+  if (!base || !branchName(base) || typeof batch.baseOid !== 'string' || !oidText.test(batch.baseOid)) throw unreadable();
+  for (const space of batch.spaces) {
+    const integration = space.role === 'integration';
+    if (!Array.isArray(space.tasks) || (integration ? space.tasks.length !== 0 : space.tasks.length === 0)) throw unreadable();
+    for (const task of space.tasks) {
+      if (!plainObject(task) || !isTaskKey(task.key) || !Number.isSafeInteger(task.revision) || !Number.isSafeInteger(task.order) ||
+          !isDigest(task.contractHash) || !Array.isArray(task.after) || !task.after.every(isTaskKey)) throw unreadable();
+    }
+  }
+  return { batch, base };
+}
+
+/** 준비 처리 순서 5다. baseOid가 커밋이고 기준 브랜치가 그 커밋이거나 그 자손을 가리켜야 한다. */
+function checkBase(project, batch) {
+  const tip = commitOf(project, batch.baseRef);
+  if (!tip || commitOf(project, batch.baseOid) !== batch.baseOid) throw blocked('base-changed');
+  const contains = git(project, ['merge-base', '--is-ancestor', batch.baseOid, tip]);
+  if (contains.status === 1) throw blocked('base-changed');
+  if (contains.status !== 0) throw fail('git-error');
+}
+
+/** order 순서의 공간 Task다. */
+const orderedTasks = space => [...space.tasks].sort((a, b) => a.order - b.order);
+
+/** task.md 절의 `- 이름:` 줄 값들이다(펜스·주석 밖). 절이 없으면 빈 목록이다. */
+function taskFieldValues(task, section, name) {
+  const heading = task.doc.headings.find(item => item.level === 2 && item.title === section);
+  if (!heading) return [];
+  return plainBody(task.doc, heading).filter(line => line.startsWith(`- ${name}:`)).map(line => line.slice(name.length + 3).trim());
+}
+
+/** task.md 절의 `- 이름:` 줄 값이다. 정확히 한 줄이 아니면 null이다. */
+function taskField(task, section, name) {
+  const found = taskFieldValues(task, section, name);
+  return found.length === 1 ? found[0] : null;
+}
+
+/** Progress의 Resume Stage다. 그 Task의 Workflow 표에 있는 단계 이름일 때만 값이고, 아니면 null이다. */
+function resumeStage(task) {
+  const value = taskField(task, 'Progress', 'Resume Stage');
+  const heading = task.doc.headings.find(item => item.level === 2 && item.title === 'Workflow');
+  const rows = heading ? workflowLines(task.doc, heading) : null;
+  const stages = rows ? rows.slice(1).map(row => row.split('|')[1].trim()) : [];
+  return value !== null && stages.includes(value) ? value : null;
+}
+
+/** Metadata의 Commit Policy다. 줄이 없으면 기본 auto이고, 둘 이상이거나 정해진 값으로 시작하지 않으면 null이다(값 뒤의 설명은 둔다). */
+function commitPolicy(task) {
+  const values = taskFieldValues(task, 'Metadata', 'Commit Policy');
+  if (!values.length) return 'auto';
+  if (values.length > 1) return null;
+  const [value] = values;
+  const match = /^([a-z_]+)(?![A-Za-z0-9_])/i.exec(value);
+  const policy = match?.[1].toLowerCase();
+  return commitPolicies.includes(policy) ? policy : null;
+}
+
+/** 공간의 첫 Task가 기다리는 묶음 밖 선행이다. 루트에서 찾지 못하거나 done이 아니면 기다린다. */
+function waitingOf(env, space, first) {
+  return first.after.filter(key => {
+    if (space.tasks.some(task => sameTask(task.key, key))) return false;
+    const found = locateTask(env.memory, key, env.cache);
+    return !found.task || found.task.status !== 'done';
+  });
+}
+
+/** Markdown 링크 대상의 경로 구성 요소다. 링크를 끊는 글자만 퍼센트 인코딩한다. */
+const linkPart = part => part.replace(/[%\s()<>[\]#?]/gu, char => [...Buffer.from(char, 'utf8')]
+  .map(byte => '%' + byte.toString(16).toUpperCase().padStart(2, '0')).join(''));
+
+/** 새 공간의 current.md다(templates.md의 Current 형식). */
+function seedCurrent(env, plan, first, task, stage, policy, order, waiting) {
+  const link = file => './' + path.relative(env.memory, file).split(path.sep).map(linkPart).join('/');
+  const label = text => text.replace(/[\\[\]]/g, '\\$&');
+  const id = key => key.taskId;
+  const next = waiting.length ? `선행 Task가 루트에서 done이 되기를 기다린다: ${waiting.map(id).join(', ')}. 그 뒤 ${id(first.key)}를 시작한다.`
+    : stage ? `${id(first.key)}를 ${stage} 단계부터 실행한다.`
+      : `${id(first.key)}의 task.md Workflow에서 첫 적용 단계를 확인해 실행한다.`;
+  return [
+    '# Current Context', '',
+    '## Active Plan', '', `[${label(first.key.planId)}](${link(plan)})`, '',
+    '## Active Phase', '', `[${label(first.key.phaseId)}](${link(path.join(path.dirname(task.dir), 'phase.md'))})`, '',
+    '## Active Task', '', waiting.length ? '없음' : `[${label(first.key.taskId)}](${link(path.join(task.dir, 'task.md'))})`, '',
+    '## Active Stage', '', `- ${!waiting.length && stage ? stage : '없음'}`, '',
+    '## Status', '', '- Task Status: pending', '- Blocker: 없음', `- Commit Policy: ${policy}`, '',
+    '## Last Completed Task', '', '없음', '',
+    '## Next Step', '', `${next} 이 공간이 맡은 Task 순서: ${order.map(id).join(' → ')}.`, '',
+  ].join('\n');
+}
+
+/**
+ * 새 worker 공간의 `.memory`에 둘 파일이다(worktrees.md의 새 공간의 기록). 루트 기록만 읽는다. 옮길 파일을 읽을 수 없거나 Task 폴더·
+ * Plan 파일을 하나로 찾지 못하면 seed-unreadable이다. 결과의 files는 `.memory` 기준 상대 경로 → 내용이다.
+ */
+function buildSeed(env, batch, space) {
+  const { memory, cache } = env;
+  const bad = () => blocked('seed-unreadable');
+  const copied = new Map();
+  const add = file => {
+    const relative = path.relative(memory, file).split(path.sep).join('/');
+    if (!insideFolder(memory, file) || !seedTops.includes(relative.split('/')[0])) throw bad();
+    if (copied.has(relative)) return;
+    let bytes;
+    try {
+      rejectLinks(path.dirname(file));
+      bytes = readPlain(file, sourceLimit, bad);
+    } catch { throw bad(); }
+    if (!bytes || sourceText(bytes) === null || !isCanonical(file)) throw bad();
+    copied.set(relative, bytes);
+  };
+  const folderMarkdown = dir => {
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); }
+    catch { throw bad(); }
+    for (const entry of entries) if (entry.name.endsWith('.md') && !entry.isDirectory()) add(path.join(dir, entry.name));
+  };
+  const planFile = planId => {
+    if (cache.plans.has(planId)) return cache.plans.get(planId);
+    const folder = path.join(memory, 'plans');
+    let entries;
+    try {
+      rejectLinks(folder);
+      entries = fs.readdirSync(folder, { withFileTypes: true });
+    } catch { throw bad(); }
+    const found = [];
+    for (const entry of entries) {
+      if (!entry.name.endsWith('.md') || entry.isDirectory()) continue;
+      const file = path.join(folder, entry.name);
+      let bytes;
+      try { bytes = readPlain(file, sourceLimit, bad); }
+      catch { throw bad(); }
+      if (bytes && planIdOf(bytes) === planId) found.push(file);
+    }
+    if (found.length !== 1) throw bad();
+    cache.plans.set(planId, found[0]);
+    return found[0];
+  };
+  const tasks = orderedTasks(space);
+  const located = tasks.map(item => {
+    const found = locateTask(memory, item.key, cache);
+    if (!found.task) throw bad();
+    return found.task;
+  });
+  located.forEach((task, index) => {
+    folderMarkdown(task.dir);
+    add(path.join(path.dirname(task.dir), 'phase.md'));
+    add(planFile(task.key.planId));
+    const linked = decisionTargets(memory, task);
+    if (linked.missing) throw bad();
+    for (const target of linked.targets) add(target.file);
+    for (const key of tasks[index].after) {
+      if (tasks.some(other => sameTask(other.key, key))) continue;
+      const found = locateTask(memory, key, cache);
+      if (!found.task) throw bad();
+      folderMarkdown(found.task.dir);
+    }
+  });
+  const first = tasks[0];
+  const policy = commitPolicy(located[0]);
+  if (policy === null) throw bad();
+  const stage = resumeStage(located[0]);
+  const ordered = [...copied].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+  const record = value => Buffer.from(JSON.stringify(value, null, 2) + '\n');
+  const files = new Map(ordered);
+  files.set('worktrees/identity.json', record({ version: 1, rootId: env.rootId, rootPath: env.project, batchId: batch.batchId,
+    workspaceId: space.workspaceId, role: 'worker' }));
+  files.set('worktrees/seed.json', record({ version: 1, batchId: batch.batchId, workspaceId: space.workspaceId, baseOid: batch.baseOid,
+    tasks: tasks.map(task => ({ key: taskKeyOf(task.key), revision: task.revision, contractHash: task.contractHash })),
+    files: ordered.map(([relative, bytes]) => ({ path: relative, sha256: digest(bytes) })) }));
+  files.set('current.md', Buffer.from(seedCurrent(env, planFile(first.key.planId), first, located[0], stage, policy, tasks.map(task => task.key),
+    waitingOf(env, space, first))));
+  return files;
+}
+
+/** worker 공간의 경로·브랜치를 배정 처리 순서 5의 규칙과 Git 작업 목록으로 다시 확인한다. attach면 승인 브랜치가 있는 것은 허용한다. */
+function workerConflicts(env, space, attach) {
+  const changes = changeSet();
+  const others = env.registered.filter(item => !samePath(item.path, space.path));
+  for (const item of spaceConflicts(env.project, env.commonDir, env.base, [space], others)) {
+    const values = attach && item.code === 'branch-exists' ? item.values.filter(value => value !== shown(space.branch)) : item.values;
+    if (item.code === 'branch-exists' && !values.length) continue;
+    changes.add(item.code, { keys: item.keys, paths: item.paths, values });
+  }
+  if (env.entries.some(entry => samePath(entry.raw, space.path))) changes.add('path-occupied', { paths: [space.path] });
+  if (!attach) for (const name of unbornBranches(env)) if (branchOverlap(space.branch, name)) changes.add('branch-exists', { values: [shown(name)] });
+  return changes.list();
+}
+
+/**
+ * 다른 작업 트리가 아직 커밋 없이(브랜치 ref 없이) 쓰는 브랜치 이름이다. 그 이름의 브랜치를 새로 만들면 그 작업 트리의 HEAD가
+ * 바뀌므로 로컬 브랜치와 같이 겹침을 본다.
+ */
+const unbornBranches = env => env.entries.map(entry => entry.branch).filter(name => name !== null && !env.local.includes(name));
+
+/** worker 공간의 판정이다(공간별 판정). {go, seed}는 만들 공간, {reason, changes}는 보류, {}는 이미 준비된 공간이다. */
+function judgeWorker(env, batch, space) {
+  if (space.state === 'prepared') return {};
+  if (space.state !== 'reserved' && space.state !== 'preparing') return { reason: 'state-unknown' };
+  let stat;
+  try { stat = lstat(space.path); }
+  catch { return { reason: 'space-changed' }; }
+  const branch = env.local.includes(space.branch);
+  let go;
+  if (space.state === 'reserved' || !stat && !branch) go = 'create';
+  else if (!stat) {
+    // 브랜치를 만든 뒤 멈췄다. 그 브랜치가 baseOid 그대로이고 어느 작업 트리도 쓰지 않아야 한다.
+    if (env.entries.some(entry => entry.branch === space.branch) || commitOf(env.project, `refs/heads/${space.branch}`) !== env.baseOid) {
+      return { reason: 'space-changed' };
+    }
+    go = 'attach';
+  } else {
+    // 워크트리를 만든 뒤 멈췄다. 목록에 글자 그대로 있고 승인 브랜치의 baseOid에 추적 파일 변경 없이 있어야 한다.
+    const entry = env.entries.find(item => item.path === space.path);
+    if (!entry || entry.branch !== space.branch || entry.head !== env.baseOid || stat.isSymbolicLink() || !stat.isDirectory() ||
+        !isCanonical(space.path)) return { reason: 'space-changed' };
+    let clean = false;
+    try { clean = trackedClean(space.path); }
+    catch { clean = false; }
+    if (!clean) return { reason: 'space-changed' };
+    go = 'seed';
+  }
+  if (go !== 'seed') {
+    const changes = workerConflicts(env, space, go === 'attach');
+    if (changes.length) return { reason: 'space-conflict', changes };
+  }
+  // 기록이 이미 놓인 공간은 옮길 파일을 다시 만들지 않는다(놓인 신원만 확인한다).
+  if (go === 'seed' && presentOrUnknown(path.join(space.path, '.memory'))) return { go, seed: null };
+  try { return { go, seed: buildSeed(env, batch, space) }; }
+  catch (caught) {
+    if (caught instanceof Outcome && caught.reason === 'seed-unreadable') return { reason: 'seed-unreadable' };
+    throw caught;
+  }
+}
+
+/** 루트의 진행 중 기록이 커밋 의도를 남겼는지 본다. 조회할 수 없거나 링크가 있으면 남은 것으로 본다. */
+function rootIntent(memory) {
+  const phases = path.join(memory, 'phases');
+  const children = dir => fs.readdirSync(dir, { withFileTypes: true }).filter(entry => {
+    if (entry.isSymbolicLink()) throw new Error('link');
+    return entry.isDirectory();
+  }).map(entry => path.join(dir, entry.name));
+  try {
+    const stat = lstat(phases);
+    if (!stat) return false;
+    if (stat.isSymbolicLink() || !stat.isDirectory()) return true;
+    return children(phases).some(plan => children(plan).some(phase => children(phase).some(hasIntent)));
+  } catch {
+    return true;
+  }
+}
+
+/** 루트 current의 Active Task가 이 배정 밖의 진행 중(in_progress·blocked) Task인지 본다. 확인할 수 없으면 그렇다고 본다. */
+function rootActiveTask(memory, space) {
+  try {
+    const file = path.join(memory, 'current.md');
+    if (!lstat(file)) return false;
+    const text = readSource(file, taskFileLimit);
+    const doc = text === null ? null : markdownDoc(text);
+    if (!doc) return true;
+    const heading = doc.headings.find(item => item.level === 2 && item.title === 'Active Task');
+    if (!heading) return false;
+    for (const target of linkTargets(plainBody(doc, heading), memory)) {
+      if (target.broken) return true;
+      if (path.basename(target.file) !== 'task.md') continue;
+      const source = insideFolder(path.join(memory, 'phases'), target.file) ? readSource(target.file, taskFileLimit) : null;
+      const task = source === null ? null : parseTask(source);
+      if (!task) return true;
+      if (['in_progress', 'blocked'].includes(task.status) && !space.tasks.some(item => sameTask(item.key, task.key))) return true;
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+/** root 공간의 판정이다(공간별 판정). 전환할 수 있으면 {go:'switch'}, 전환을 마쳤으면 {go:'switched'}다. */
+function judgeRoot(env, space) {
+  if (space.state === 'prepared') return {};
+  if (space.state !== 'reserved') return { reason: 'state-unknown' };
+  if (commitOf(env.project, 'HEAD') !== env.baseOid) return { reason: 'root-moved' };
+  if (!trackedClean(env.project)) return { reason: 'root-dirty' };
+  if (rootIntent(env.memory)) return { reason: 'intent-unresolved' };
+  let session;
+  try { session = readSession(env.control); }
+  catch { session = true; }
+  if (session) return { reason: 'session-active' };
+  if (rootActiveTask(env.memory, space)) return { reason: 'active-task' };
+  if (env.local.includes(space.branch)) {
+    if (currentBranch(env.project) === space.branch) return { go: 'switched' };
+    return { reason: 'space-conflict', changes: [{ code: 'branch-exists', keys: [], paths: [], values: [shown(space.branch)] }] };
+  }
+  const changes = changeSet();
+  for (const name of [...env.local, ...unbornBranches(env)]) if (branchOverlap(space.branch, name)) changes.add('branch-exists', { values: [shown(name)] });
+  const list = changes.list();
+  return list.length ? { reason: 'space-conflict', changes: list } : { go: 'switch' };
+}
+
+/** 놓인 `.memory`의 신원이 이 공간의 것인지 본다. */
+function seededAs(env, batch, space) {
+  let bytes;
+  try { bytes = readPlain(path.join(space.path, '.memory', 'worktrees', 'identity.json'), recordLimit, () => broken('unreadable-control')); }
+  catch { return false; }
+  const value = bytes && parseStrict(bytes, identityKeys);
+  return Boolean(value) && value.rootId === env.rootId && value.rootPath === env.project && value.batchId === batch.batchId &&
+    value.workspaceId === space.workspaceId && value.role === 'worker';
+}
+
+/** 임시 폴더를 Git이 통째로 무시하게 두는 파일이다(흔한 `/.memory/` 규칙은 임시 폴더 이름에 맞지 않는다). */
+const seedIgnoreName = '.gitignore';
+const seedIgnoreBytes = Buffer.from('*\n');
+
+/** 놓인 `.memory`에 남은 임시 폴더의 ignore 파일(이 준비가 만든 내용 그대로인 것)만 지운다. 지우지 못하면 남겨 둔다(Git이 무시한다). */
+function dropSeedIgnore(target) {
+  const file = path.join(target, seedIgnoreName);
+  try {
+    const stat = fs.lstatSync(file);
+    if (stat.isFile() && stat.size === seedIgnoreBytes.length && fs.readFileSync(file).equals(seedIgnoreBytes)) fs.unlinkSync(file);
+  } catch { /* 없거나 지우지 못함 */ }
+}
+
+/**
+ * 새 `.memory`를 이 요청 이름의 임시 폴더에 다 만든 뒤 이름을 바꿔 한 번에 둔다. 임시 폴더에는 먼저 그 폴더 전체를 무시하는 ignore 파일을
+ * 두고, 이름을 바꾼 뒤 지운다. 남은 같은 이름의 임시 폴더는 이 요청이 만든 것이므로 지우고 다시 만든다.
+ */
+function writeSeed(ctx, space, files) {
+  const temp = path.join(space.path, `.memory.${ctx.request.operationId}.seed`);
+  const target = path.join(space.path, '.memory');
+  const stat = lstat(temp);
+  if (stat) {
+    if (stat.isSymbolicLink() || !stat.isDirectory()) throw broken('write-failed');
+    fs.rmSync(temp, { recursive: true });
+  }
+  fs.mkdirSync(temp);
+  writeNew(path.join(temp, seedIgnoreName), seedIgnoreBytes);
+  for (const [relative, bytes] of files) {
+    const file = path.join(temp, ...relative.split('/'));
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    writeNew(file, bytes);
+  }
+  ctx.step('seed-written', { workspaceId: space.workspaceId });
+  if (lstat(target)) throw broken('write-failed');
+  fs.renameSync(temp, target);
+  ctx.step('seed-placed', { workspaceId: space.workspaceId });
+  dropSeedIgnore(target);
+}
+
+/** worker 공간을 만든다. 마치면 null, 보류하면 그 사유다. */
+function prepareWorker(ctx, env, batch, item) {
+  const { space } = item;
+  if (item.go === 'create' || item.go === 'attach') {
+    const args = item.go === 'create' ? ['worktree', 'add', '--quiet', '-b', space.branch, space.path, env.baseOid]
+      : ['worktree', 'add', '--quiet', space.path, space.branch];
+    if (!gitWrite(env.project, args)) return 'create-failed';
+    ctx.step('worktree-added', { workspaceId: space.workspaceId });
+  }
+  const entry = worktreeEntries(env.project).find(other => other.path === space.path);
+  if (!entry || entry.branch !== space.branch || entry.head !== env.baseOid || !isCanonical(space.path)) return 'create-failed';
+  const tracked = git(space.path, ['ls-files', '-z', '--', ':(icase).memory']);
+  if (tracked.status !== 0) return 'create-failed';
+  if (tracked.stdout !== '') return 'tracked-memory';
+  if (presentOrUnknown(path.join(space.path, '.memory'))) {
+    if (!seededAs(env, batch, space)) return 'space-changed';
+    // 이름을 바꾼 직후 멈췄으면 임시 폴더의 ignore 파일이 남아 있다.
+    dropSeedIgnore(path.join(space.path, '.memory'));
+    return null;
+  }
+  if (!item.seed) return 'create-failed';
+  if (!allIgnored(space.path, [...item.seed.keys()].map(relative => `.memory/${relative}`))) return 'control-not-ignored';
+  writeSeed(ctx, space, item.seed);
+  return null;
+}
+
+/** 루트를 작업 브랜치로 옮긴다. HEAD가 baseOid이므로 작업 트리의 파일은 바뀌지 않는다. 마치면 null, 보류하면 그 사유다. */
+function prepareRoot(ctx, env, item) {
+  const { space } = item;
+  if (item.go === 'switch') {
+    if (!gitWrite(env.project, ['switch', '--quiet', '-c', space.branch, env.baseOid])) return 'create-failed';
+    ctx.step('root-switched');
+  }
+  return currentBranch(env.project) === space.branch && commitOf(env.project, 'HEAD') === env.baseOid ? null : 'create-failed';
+}
+
+/** journal을 적용하고 done으로 바꾼다. 잠금은 준비를 마칠 때까지 잡고 있다. */
+function finishProvision(ctx, journal) {
+  checkOwn(ctx.own);
+  journal.targets.forEach((target, index) => {
+    applyTarget(ctx.memory, journal.operationId, target);
+    ctx.step('applied', { index, path: target.path });
+  });
+  writeJournal(ctx.control, { ...journal, step: 'done' });
+  ctx.phase = 'checking';
+  ctx.step('journal-done');
+}
+
+/** registry를 관문의 처리 순서 5~7로 다시 쓴다(journal kind provision, 적용 원장 없음). 쓴 뒤의 registry를 돌려준다. */
+function writeProvision(ctx, registry, value) {
+  const { memory, control, request, step } = ctx;
+  const bytes = Buffer.from(JSON.stringify(value, null, 2) + '\n');
+  const parsed = parseStrict(bytes, registryKeys);
+  if (!parsed) throw broken('internal');
+  checkRegistry(parsed);
+  // 처리 순서 7이 더 큰 기준으로 이미 확인했으므로 여기서 걸리지 않는다. 방어로 둔다.
+  if (bytes.length > recordLimit) throw blocked('record-too-large');
+  const targets = [{ path: provisionTarget, before: digest(registry.bytes), after: digest(bytes) }];
+  const journal = { version: 1, operationId: request.operationId, kind: 'provision', workspaceId: ctx.rootId, step: 'preparing', targets,
+    history: null };
+  ctx.phase = 'preparing';
+  ctx.targets = targets;
+  writeJournal(control, journal);
+  step('journal-preparing');
+  writePending(memory, request.operationId, provisionTarget, bytes, null, undefined);
+  step('pending', { path: provisionTarget });
+  checkOwn(ctx.own);
+  writeJournal(control, { ...journal, step: 'prepared' });
+  ctx.phase = 'prepared';
+  step('journal-prepared');
+  finishProvision(ctx, { ...journal, step: 'prepared' });
+  return readRegistry(control);
+}
+
+/** 이 요청의 끝나지 않은 journal을 관문의 중단과 복구 규칙으로 마치거나 버린다(준비 처리 순서 3). */
+function recoverProvision(ctx) {
+  const { memory, control, request } = ctx;
+  const journal = readJournal(control);
+  if (!journal) return;
+  if (journal.operationId !== request.operationId) {
+    if (journal.step !== 'done') throw blocked('journal-conflict');
+    return;
+  }
+  if (journal.kind !== 'provision' || journal.workspaceId !== ctx.rootId || journal.history !== null || journal.targets.length !== 1 ||
+      journal.targets[0].path !== provisionTarget) throw blocked('request-mismatch');
+  if (journal.step === 'prepared') {
+    ctx.phase = 'prepared';
+    finishProvision(ctx, journal);
+  } else if (journal.step === 'preparing') {
+    // 아직 registry가 바뀌지 않았다. 이 요청의 pending과 journal을 지운다.
+    ctx.phase = 'preparing';
+    ctx.targets = journal.targets;
+    dropPendings(memory, request.operationId, journal.targets);
+    unlinkIfPresent(path.join(control, 'journal.json'));
+    ctx.phase = 'checking';
+  }
+}
+
+/** 결과의 공간 행이다. task·stage는 prepared 공간의 첫 Task 키와 루트 task.md의 Resume Stage(기다리는 선행이 있으면 null)다. */
+function spaceRow(env, space, item) {
+  const row = { workspaceId: space.workspaceId, role: space.role, path: space.path, branch: space.branch,
+    state: spaceStates.includes(space.state) ? space.state : null, reason: item.reason ?? null, task: null, stage: null };
+  if (space.state !== 'prepared' || space.role === 'integration') return row;
+  const first = orderedTasks(space)[0];
+  row.task = taskKeyOf(first.key);
+  try {
+    const found = locateTask(env.memory, first.key, env.cache);
+    if (found.task && !waitingOf(env, space, first).length) row.stage = resumeStage(found.task);
+  } catch {
+    // 단계는 null로 둔다.
+  }
+  return row;
+}
+
+/** 잠금을 잡은 뒤의 준비다(준비 처리 순서 3~10). */
+function provisionLocked(ctx) {
+  const { project, memory, control, request } = ctx;
+  const identity = inspect(['inspect', project]);
+  if (identity.exit !== 0) throw identity.exit === 1 ? blocked(identity.result.reason) : broken(identity.result.reason);
+  if (identity.result.mode !== 'root' || identity.result.rootId !== ctx.rootId) throw blocked('not-root');
+  recoverProvision(ctx);
+  let registry = readRegistry(control);
+  const { batch, base } = provisionBatch(registry.value, request, ctx.rootId);
+  const location = gitLocation(project);
+  if (!location || location.top !== project) throw blocked('not-git-worktree');
+  checkBase(project, batch);
+  const env = { project, memory, control, rootId: ctx.rootId, commonDir: location.commonDir, base, baseOid: batch.baseOid,
+    registered: registeredSpaces(registry.value), local: localBranches(project), entries: worktreeEntries(project),
+    cache: { phases: new Map(), tasks: new Map(), docs: new Map(), plans: new Map() } };
+  const items = batch.spaces.map((space, index) => ({ space, index,
+    ...(space.role === 'root' ? judgeRoot(env, space) : space.role === 'worker' ? judgeWorker(env, batch, space) : {}) }));
+  // 7. 바꿀 state를 모두 반영하고 generation을 가장 큰 안전 정수로 잡은 registry가 판독 한도 안이어야 한다.
+  const planned = new Map(items.filter(item => item.go).map(item => [item.index, item.space.role === 'root' ? 'prepared' : 'preparing']));
+  const largest = withStates(registry.value, batch.batchId, planned);
+  if (Buffer.byteLength(JSON.stringify({ ...largest, generation: Number.MAX_SAFE_INTEGER }, null, 2) + '\n') > recordLimit) {
+    throw blocked('record-too-large');
+  }
+  // 8. 만들 worker 공간을 preparing으로 쓴 뒤 공간마다 만든다.
+  const marking = new Map(items.filter(item => item.go && item.space.role === 'worker' && item.space.state === 'reserved')
+    .map(item => [item.index, 'preparing']));
+  if (marking.size) registry = writeProvision(ctx, registry, withStates(registry.value, batch.batchId, marking));
+  for (const item of items) {
+    if (!item.go) continue;
+    try {
+      item.reason = item.space.role === 'root' ? prepareRoot(ctx, env, item) : prepareWorker(ctx, env, batch, item);
+    } catch {
+      item.reason = 'create-failed';
+    }
+  }
+  // 9. 마친 공간을 prepared로 쓴다.
+  const finished = new Map(items.filter(item => item.go && !item.reason).map(item => [item.index, 'prepared']));
+  if (finished.size) registry = writeProvision(ctx, registry, withStates(registry.value, batch.batchId, finished));
+  ctx.step('releasing');
+  release(ctx.own);
+  ctx.phase = 'released';
+  ctx.step('released');
+  const current = registry.value.batches.find(item => item.batchId === batch.batchId);
+  const spaces = current.spaces.map((space, index) => spaceRow(env, space, items[index]));
+  const changes = changeSet();
+  for (const item of items) for (const change of item.changes ?? []) changes.add(change.code, change);
+  const done = spaces.every(space => space.role === 'integration' || space.state === 'prepared');
+  return { status: done ? 'prepared' : 'blocked', reason: done ? null : 'space-blocked', batchId: batch.batchId,
+    generation: registry.value.generation, operation: null, spaces, changes: changes.list() };
+}
+
+/**
+ * 사용자가 승인한 배정의 worker·root 공간을 준비한다(worktrees.md의 Provision). 실행 세션을 시작하지 않는다.
+ * @param {string[]} args ['provision', 프로젝트 절대 경로, 요청 파일 절대 경로]
+ * @param {{onStep?:(name:string, detail?:object)=>void}} [hooks] 테스트가 단계 경계를 관측하거나 중단하려고 넘기는 콜백이다.
+ */
+export function provision(args, hooks = {}) {
+  const step = (name, detail) => hooks.onStep?.(name, detail);
+  const ctx = { step, phase: 'checking', own: null, root: true, now: new Date() };
+  let batchId = null;
+  try {
+    if (analysisUsage(args, 'provision')) throw broken('usage');
+    ctx.project = projectPath(args[1]);
+    ctx.memory = path.join(ctx.project, '.memory');
+    const request = readProvisionRequest(args[2]);
+    batchId = request.batchId;
+    ctx.request = request;
+    const identity = inspect(['inspect', ctx.project]);
+    if (identity.exit !== 0) throw identity.exit === 1 ? blocked(identity.result.reason) : broken(identity.result.reason);
+    if (identity.result.mode === 'single') throw blocked('not-managed');
+    if (identity.result.mode !== 'root') throw blocked('not-root');
+    ctx.control = path.join(ctx.memory, 'worktrees');
+    ctx.rootId = identity.result.rootId;
+    const generation = readRegistry(ctx.control).value.generation;
+    ctx.own = acquire(ctx.memory, ctx.control, { operationId: request.operationId, workspaceId: ctx.rootId, generation }, randomHex());
+    step('locked', { takeover: ctx.own.takeover });
+    const result = provisionLocked(ctx);
+    return { exit: exitOf(result.status), result };
+  } catch (caught) {
+    let outcome = outcomeOf(caught);
+    if (!abandon(ctx)) outcome = broken('write-failed');
+    const { operation = null } = outcome.extra;
+    return { exit: exitOf(outcome.status), result: { status: outcome.status, reason: outcome.reason, batchId, generation: null, operation,
+      spaces: [], changes: [] } };
+  }
+}
+
 // 가져오기만 하면 실행하지 않는다. 링크·junction으로 설치된 경로에서 직접 실행해도 실제 경로로 대조한다.
 const invoked = (() => {
   try {
@@ -3719,7 +4402,7 @@ const invoked = (() => {
 })();
 if (invoked) {
   const args = process.argv.slice(2);
-  const commands = { write, status, propose, impact, assign };
+  const commands = { write, status, propose, impact, assign, provision };
   const { exit, result } = (Object.hasOwn(commands, args[0]) ? commands[args[0]] : inspect)(args);
   process.stdout.write(JSON.stringify(result) + '\n');
   process.exitCode = exit;

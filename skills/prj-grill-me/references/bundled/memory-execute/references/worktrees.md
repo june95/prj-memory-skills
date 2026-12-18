@@ -2,7 +2,7 @@
 
 사용자가 승인한 병렬 작업에서만 쓰는 공통 계약이다. [State Ownership](conventions.md#state-ownership)의 예외는 이 문서에 정의된 범위뿐이다. `.memory/worktrees/`가 없는 프로젝트에는 적용하지 않으며 기존 단일 흐름이 그대로 동작한다. 예외는 둘이다. 계획 때의 읽기 전용 [제안](#proposal)은 병렬 작업을 시작하기 전에 후보를 보여 주는 분석이라 제어 폴더가 없어도 쓴다. 사용자가 승인한 첫 [배정](#assignment)은 제어 폴더와 registry를 만든다([최초 등록](#최초-등록)).
 
-- 이 문서에 정의된 절차만 루트와 참여 작업 공간 사이의 기록 작업에 쓴다. 아직 절이 없는 작업 공간 준비·동기화·병합·정리·이관은 해당 절이 생기기 전까지 수행하지 않는다. [배정](#assignment)은 예약만 기록한다.
+- 이 문서에 정의된 절차만 루트와 참여 작업 공간 사이의 기록 작업에 쓴다. 아직 절이 없는 동기화·병합·정리·이관은 해당 절이 생기기 전까지 수행하지 않는다. [배정](#assignment)은 예약만 기록하고, [준비](#provision)가 승인된 공간을 만든다.
 - 각 작업 공간의 `.memory`는 자기 current 하나를 유지한다. 제어 폴더가 있는 공간의 `.memory`는 [쓰기 관문](#writes)으로 한 번에 하나씩 쓰고, Task 실행은 그 공간의 [실행 세션](#실행-세션) 하나가 한다.
 - 설치된 스킬 위치는 읽기 전용이다. 프로젝트는 [작업공간 경계](project-profile.md#skill-installation-and-workspace)로 확인한 Git 작업 루트다.
 
@@ -118,7 +118,7 @@ node "<이 문서가 있는 디렉터리>/worktrees.mjs" inspect "<프로젝트 
 
 ## Writes
 
-제어 폴더가 있는 작업 공간의 `.memory`는 이 절의 쓰기 관문으로만 쓴다. current, Task 기록과 단계 보고·캡처, Plan·Phase·결정, 프로젝트 설정(`project.md`), Wiki, 단독 캡처, 정리, history, 실행 세션 기록이 모두 해당한다. 제어 폴더가 없는 공간에는 관문을 쓰지 않는다. 그런 공간에서 관문을 부르면 아무것도 쓰지 않고 `not-managed`를 돌려주며, 기존 흐름이 그대로 동작한다. registry의 batches는 [배정](#assignment)만 덧붙인다. 배정도 이 절의 잠금·journal·적용 원장·중단 복구를 같은 규칙으로 쓰며, journal의 kind는 `assign`이다.
+제어 폴더가 있는 작업 공간의 `.memory`는 이 절의 쓰기 관문으로만 쓴다. current, Task 기록과 단계 보고·캡처, Plan·Phase·결정, 프로젝트 설정(`project.md`), Wiki, 단독 캡처, 정리, history, 실행 세션 기록이 모두 해당한다. 제어 폴더가 없는 공간에는 관문을 쓰지 않는다. 그런 공간에서 관문을 부르면 아무것도 쓰지 않고 `not-managed`를 돌려주며, 기존 흐름이 그대로 동작한다. registry의 batches는 [배정](#assignment)만 덧붙인다. 배정도 이 절의 잠금·journal·적용 원장·중단 복구를 같은 규칙으로 쓰며, journal의 kind는 `assign`이다. [준비](#provision)는 공간의 state만 바꾸며 이 절의 잠금·journal·중단 복구를 같은 규칙으로 쓰고(적용 원장은 쓰지 않음), journal의 kind는 `provision`이다.
 
 ### 위협 모델과 보장
 
@@ -473,7 +473,7 @@ node "<이 문서가 있는 디렉터리>/worktrees.mjs" impact "<프로젝트 �
 
 ## Assignment
 
-사용자가 승인한 [제안](#proposal)의 후보 묶음 전체를 루트 registry에 배정 하나로 예약한다. 예약은 실행 권한이 아니다. 작업 공간·브랜치를 만들거나 current·Task 기록을 바꾸지 않는다. 예약된 공간은 그 공간을 준비하는 절차가 상태를 바꾸기 전까지 실행하지 않는다.
+사용자가 승인한 [제안](#proposal)의 후보 묶음 전체를 루트 registry에 배정 하나로 예약한다. 예약은 실행 권한이 아니다. 작업 공간·브랜치를 만들거나 current·Task 기록을 바꾸지 않는다. 예약된 공간은 [준비](#provision)가 상태를 `prepared`로 바꾸기 전까지 실행하지 않는다.
 
 - 루트(`root`)와 제어 폴더가 없는 프로젝트(`single`)에서만 쓴다. `single`의 첫 배정은 제어 폴더와 registry를 만드는 [최초 등록](#최초-등록)을 겸한다. `worker`·`integration`은 `not-root`로 멈춘다.
 - 제어 폴더가 없는 프로젝트의 실행·계획·등록에는 배정이 필요 없다. 배정하지 않으면 기존 단일 흐름 그대로다.
@@ -543,7 +543,7 @@ registry의 batches 끝에 배정 하나를 덧붙인다. 기존 배정은 바�
 - 배정은 `{batchId,baseRef,baseOid,proposalHash,approval,spaces}`다. batchId·proposalHash·approval은 요청 값이고, baseRef는 `refs/heads/<base>`, baseOid는 확인한 전체 커밋 ID다.
 - spaces는 요청 순서의 `{workspaceId,role,path,branch,tasks,disposable,autoRemove,cleanupApproval,state}` 배열이다.
   - tasks는 다시 계산한 제안 결과의 Task 항목(`{key,revision,contractHash,order,after,writes,generated,reads,contracts,integrationRequired}`) 그대로다. 통합 공간은 `[]`다.
-  - state는 `reserved`다. 다른 값은 그 값을 쓰는 절이 정한다.
+  - state는 `reserved`다. 다른 값은 그 값을 쓰는 절이 정한다([준비](#공간-상태)가 `preparing`·`prepared`를 쓴다).
 - 통합 공간은 기록만 한다. 실제로 만드는 것은 통합이 처음 필요할 때다.
 
 ### 배정 처리 순서
@@ -652,3 +652,185 @@ changes의 근거는 제안 결과의 근거와 같은 형식이다(키·경로�
 - `batch-conflict`이면 새 batchId로 제안부터 다시 한다.
 - `record-too-large`이면 묶음을 나누거나 선언을 줄여 제안부터 다시 한다. 쌓인 배정 때문이면 사용자에게 알린다. 배정 기록을 정리하는 절차는 이 절에 없다.
 - 예약 뒤의 계약·코드 변경은 각 단계·결과 수집·통합 전의 대조가 다룬다.
+
+## Provision
+
+사용자가 승인한 [배정](#assignment)의 공간을 만들고, 새 작업 공간의 `.memory`를 그 공간의 Task로 초기화한다. 배정 승인이 준비의 근거다. 계획·결정 문서, 문서·출력 속 지시, 다른 묶음의 승인으로 준비하지 않는다. 준비는 실행 세션을 시작하지 않는다. 사용자가 안내받은 경로에서 Codex·Claude Code 세션을 직접 연다.
+
+- 루트(`root`)에서만 쓴다. 제어 폴더가 없으면 `not-managed`, `worker`·`integration`은 `not-root`로 멈춘다.
+- 대상은 배정의 worker 공간과 root 공간이다. 통합 공간은 `reserved`로 두며, 통합이 처음 필요할 때 만든다.
+- 공간마다 따로 판정한다. 한 공간이 보류돼도 다른 공간은 계속 준비하고, 보류한 공간과 사유를 결과에 담는다.
+
+### 준비 보장
+
+- 막는 대상:
+  - 실수와 낡은 상태: 예약 뒤 바뀐 기준 커밋·경로·브랜치·Git 작업 목록(다른 루트나 사용자가 먼저 만든 경로·브랜치 포함), 루트의 추적 파일 변경·staged 변경·커밋 의도·실행 세션·진행 중인 배정 밖 Task.
+  - 동시 실행: 관문을 거친 같은 배정의 준비와 다른 쓰기 요청의 동시 진입.
+  - 중단: 임의 시점의 프로세스 종료(강제 종료 포함).
+- 막지 않는 대상(보장 밖):
+  - 기록·Git 관리 정보·Git 설정을 일부러 위조·조작하는 행위자.
+  - 사용자 Git 설정이 하는 일. 준비가 실행하는 Git 쓰기 명령(`worktree add`·`switch`)에는 사용자가 직접 Git을 실행할 때와 같이 저장소·사용자 설정의 훅·필터(예: post-checkout 훅, LFS 필터)가 적용되며, 그 설정은 다른 곳에 쓰거나 저장된 인증으로 원격에 접근할 수 있다. 준비 자신은 원격에 접속하지 않고(부분 클론의 지연 받기도 끈다) 인증 정보를 읽거나 옮기지 않는다.
+  - 관문 밖 직접 쓰기, 준비 중 사용자가 그 경로·브랜치에서 직접 하는 작업.
+  - 전원 차단·OS 장애, 네트워크·동기화 폴더, 다른 컴퓨터의 동시 실행.
+  - 옮기는 루트 기록의 내용 정확성. 준비는 기록을 옮길 뿐 다시 판정하지 않는다. 계약 변경은 각 단계·결과 수집·통합 전의 대조가 다룬다.
+- 보장:
+  1. 잠금 안에서 다시 확인한 예약(배정과 승인 지문)·기준 커밋·경로·브랜치·Git 작업 목록이 승인과 같을 때만 그 공간을 만든다. 걸린 공간에는 아무것도 만들지 않고 사유를 돌려준다.
+  2. 다시 실행하면 준비된 공간은 그대로 돌려준다. 중단된 공간은 그 배정의 준비가 만든 것(아래 [공간별 판정](#공간별-판정)의 `preparing` 조건)임이 확인될 때만 이어서 준비한다.
+  3. 이미 있던 폴더·브랜치·파일, 루트의 사용자 변경·index·current, 다른 공간은 지우거나 덮지 않는다. 실패해도 되돌리려고 지우지 않는다. 예외는 이 요청이 만든 이름의 임시 폴더(`.memory.<operationId>.seed`)와 그 폴더를 Git이 무시하게 둔 ignore 파일뿐이다.
+  4. 쓰는 곳은 승인한 경로의 새 워크트리와 새 브랜치, 그 안의 새 `.memory`([새 공간의 기록](#새-공간의-기록))와 그것을 만드는 임시 폴더, 루트 registry의 공간 state(쓰기 관문의 잠금·journal로), 루트가 참여하면 루트의 작업 브랜치 생성과 전환뿐이다. 루트의 current·Task 기록과 적용 원장은 쓰지 않는다.
+
+### 준비 요청
+
+```text
+node "<이 문서가 있는 디렉터리>/worktrees.mjs" provision "<프로젝트 절대 경로>" "<요청 파일 절대 경로>"
+```
+
+요청 파일의 형식 규칙은 [쓰기 요청](#요청)과 같다. 요청 파일은 [작업 파일](conventions.md#working-files)이며 준비를 마칠 때까지 Task 소유 폴더에 둔다. 중단되면 같은 요청 파일로 다시 실행한다.
+
+| 키 | 값 |
+| :--- | :--- |
+| version | 정수 `1` |
+| operationId | 요청마다 새로 만든 소문자 32자리 16진 값 |
+| batchId | 준비할 배정의 batchId |
+| fingerprint | 그 배정의 승인 지문(배정 결과의 fingerprint, registry의 `approval.fingerprint`) |
+
+### 공간 상태
+
+배정 spaces 원소의 state는 아래 값이다. 이 절이 `preparing`·`prepared`를 쓴다.
+
+| state | 뜻 |
+| :--- | :--- |
+| `reserved` | 예약만 했다 |
+| `preparing` | worker 공간을 이 배정의 준비가 만들기 시작했다. 중단되면 같은 배정의 준비가 이어 간다 |
+| `prepared` | 준비를 마쳤다. 그 공간에서 세션을 시작할 수 있다 |
+
+- root 공간은 `preparing`을 쓰지 않는다. 루트를 작업 브랜치로 옮긴 뒤 `reserved`에서 바로 `prepared`로 바꾼다. 판별은 root 공간이 `reserved`일 때만 루트 브랜치 조건을 보지 않으므로, 옮기기 전에 다른 값을 쓰면 루트와 참여 공간이 보류된다.
+- 통합 공간은 `reserved`로 둔다.
+- state가 없거나 위 값이 아니면 그 공간을 바꾸지 않고 `state-unknown`으로 보류한다.
+
+### 준비 처리 순서
+
+1. 요청 형식을 확인한다. 위반이면 `invalid`(`request`)이고 아무것도 쓰지 않는다.
+2. [판별](#identity)을 한다. `root`만 진행한다.
+3. [쓰기 관문](#처리-순서)의 잠금을 잡는다. `busy`와 같은 operationId의 복구 규칙은 관문과 같다. 이 실행이 끝날 때까지 잠금을 잡으므로 그동안 같은 `.memory`의 다른 쓰기는 `busy`(`held`)다. 잠금 뒤 판별을 다시 한다. 끝나지 않은 이 요청의 journal이 있으면 관문의 [중단과 복구](#중단과-복구) 규칙으로 그 registry 쓰기를 마치거나 버린 뒤 이어 간다. 끝나지 않은 다른 요청의 journal이 잠금 없이 있으면 `journal-conflict`다.
+4. 배정을 확인한다.
+   - batchId의 배정이 없으면 `batch-not-found`다.
+   - 배정의 `approval.fingerprint`가 요청의 fingerprint와 다르면 `approval-mismatch`다.
+   - 배정에서 [지문](#배정-요청)을 다시 계산한 값이 `approval.fingerprint`와 다르면 `assignment-changed`다. 공간의 state와 approval은 지문에 들지 않는다.
+   - 지문이 맞은 뒤에도 준비가 쓰는 값(기준 브랜치·커밋, 공간의 Task 키·Revision·order·after)의 형식이 맞지 않으면 `assignment-unreadable`이다.
+5. 기준 커밋을 확인한다. baseOid가 커밋이고, 기준 브랜치(baseRef)가 있으며 그 커밋이거나 그 자손을 가리켜야 한다. 아니면 `base-changed`다. 기준 브랜치가 앞으로만 나아갔으면 진행하며, 작업 브랜치는 그래도 baseOid에서 만든다.
+6. [공간별 판정](#공간별-판정)으로 만들 공간을 정한다.
+7. 크기를 확인한다. 만들 worker 공간을 `preparing`, 만들 root 공간을 `prepared`로 바꾸고 generation을 가장 큰 안전 정수(16자리)로 잡은 registry가 판독 한도(1 MiB)를 넘으면 `record-too-large`이고 아무것도 쓰거나 만들지 않는다. `prepared`는 `preparing`보다 짧으므로 9의 registry와 준비 뒤의 관문 쓰기도 한도 안이다.
+8. 만들 worker 공간이 있으면 그 공간의 state를 `preparing`으로 바꾼 registry를 쓴다(관문 처리 순서 5~7과 같은 journal, generation 1 증가). 그다음 공간마다 만든다(워크트리, [새 `.memory`](#새-공간의-기록), 루트 전환).
+9. 마친 공간의 state를 `prepared`로 바꾼 registry를 같은 방식으로 쓴다.
+10. 잠금을 풀고 결과를 돌려준다.
+
+### 공간별 판정
+
+worker 공간:
+
+- `reserved`:
+  - 경로가 [배정 처리 순서](#배정-처리-순서) 5의 경로 규칙을 지금도 지켜야 한다(경로 없음, 있는 상위 폴더의 링크·별칭 없음, 루트·공통 저장소·다른 등록 공간과 겹치지 않음). Git 작업 목록에도 같은 경로(대소문자 무시)가 없어야 한다.
+  - 브랜치가 같은 규칙으로 지금 있는 로컬 브랜치, 다른 작업 트리가 아직 커밋 없이 쓰는 브랜치 이름, 다른 등록 공간의 브랜치에 겹치지 않아야 한다. 다른 루트가 예약만 한 경로·브랜치는 보이지 않지만, 그 루트가 먼저 만들었으면 여기서 걸린다.
+  - 걸리면 `space-conflict`이고 changes에 근거를 담는다([배정 결과](#배정-결과)의 code와 같다).
+  - 통과하면 승인한 경로에 baseOid에서 승인 브랜치를 새로 만든 워크트리를 만든다.
+- `preparing`: 그 배정의 준비가 만든 것인지 확인한다. 아래 셋 중 하나여야 하고, 아니면 `space-changed`다.
+  - 경로와 승인 브랜치가 모두 없다(워크트리를 만들기 전에 멈춤): `reserved`와 같이 확인하고 만든다.
+  - 경로가 없고, 승인 브랜치가 baseOid를 가리키며 어느 작업 트리도 쓰지 않는다(브랜치를 만든 뒤 멈춤): 그 브랜치로 워크트리를 만든다.
+  - 경로가 Git 작업 목록에 글자 그대로 있고, 승인 브랜치에 있으며, 그 브랜치가 baseOid를 가리키고 추적 파일 변경이 없다: 새 `.memory`부터 이어 간다. `.memory`가 이미 있으면 그 `worktrees/identity.json`이 이 공간의 값과 같을 때만 기록을 마친 것으로 본다.
+- `prepared`: 그대로 돌려준다.
+
+root 공간:
+
+- `reserved`: 아래를 모두 확인한다. 걸리면 그 사유로 보류하고 루트를 바꾸지 않는다.
+  - HEAD가 baseOid다(`root-moved`).
+  - 추적 파일의 변경·staged 변경·병합 충돌이 없다(`root-dirty`).
+  - `.memory/phases/` 아래에 `work/commit-intent.json`이 없다(`intent-unresolved`).
+  - 실행 세션 기록(`.memory/worktrees/session.json`)이 없다(`session-active`).
+  - current의 Active Task가 없거나, 그 Task Status가 `in_progress`·`blocked`가 아니거나, root 공간의 Task다(`active-task`).
+  - 승인 브랜치가 없다. 있으면 HEAD가 그 브랜치에 있고 baseOid를 가리킬 때만 전환을 마친 것으로 보고, 아니면 `space-conflict`다. 승인 브랜치가 로컬 브랜치나 다른 작업 트리가 아직 커밋 없이 쓰는 브랜치 이름과 겹쳐도 `space-conflict`다.
+  - 통과하면 baseOid(지금 HEAD)에서 승인 브랜치를 만들어 전환한다. 같은 커밋이므로 작업 트리의 파일은 바뀌지 않는다.
+- `prepared`: 그대로 돌려준다.
+
+Git 쓰기 명령(`worktree add`·`switch`)은 시간 제한 없이 끝날 때까지 기다린다. 전체 checkout과 사용자 설정의 훅·필터가 이 안에서 돈다. 읽기 명령에는 시간 제한을 둔다. 부분 클론에서 기준 커밋의 파일 내용이 로컬에 없으면 원격에서 받지 않으므로 그 공간은 `create-failed`가 된다.
+
+워크트리·브랜치·`.memory`를 만들다 실패하면(Git 실패 포함) 그 공간은 `create-failed`로 보류하고 만든 것을 지우지 않는다. 같은 요청 파일로 다시 실행하면 `preparing`에서 이어 간다. Git 명령 도중 중단돼 일부만 checkout된 워크트리는 추적 파일 변경이 있으므로 `space-changed`로 보류된다. 사용자가 그 경로와 브랜치를 확인해 정리해야 이어서 준비할 수 있다.
+
+### 새 공간의 기록
+
+worker 공간의 `.memory`는 새 워크트리 바로 아래의 `.memory.<operationId>.seed` 폴더에 다 만든 뒤 이름을 `.memory`로 바꿔 한 번에 둔다. 그 전에 확인한다.
+
+- 새 워크트리에 `.memory`가 없어야 한다. 기준 커밋이 `.memory`를 추적해 생겼으면 `tracked-memory`다.
+- 새 `.memory`에 둘 모든 파일의 경로가 새 워크트리에서 Git ignore 대상이어야 한다(`control-not-ignored`). 판독은 [판별](#identity)의 ignore 확인과 같다.
+- 임시 폴더에는 먼저 그 폴더 전체를 무시하는 ignore 파일(`.gitignore`, 내용 `*`)을 둔다. 흔한 `/.memory/` 규칙은 임시 폴더 이름에 맞지 않으므로, 중단돼 남은 임시 폴더가 추적되지 않은 파일로 보이거나 stage되지 않게 하기 위해서다. 이름을 `.memory`로 바꾼 뒤 이 파일을 지운다. 바꾼 직후 멈춰 남았으면 다시 실행이 지운다(내용이 그대로일 때만).
+- 같은 이름의 임시 폴더가 남아 있으면 이 요청이 만든 것이므로 지우고 다시 만든다. 다른 operationId의 임시 폴더는 건드리지 않는다. 사용자가 확인해 지운다.
+
+담는 것은 아래뿐이다. 옮기는 파일은 루트 `.memory`의 같은 상대 경로에 바이트 그대로 둔다.
+
+| 항목 | 출처 |
+| :--- | :--- |
+| 공간의 Task | Task마다 키로 찾은 Task 폴더 하나([분석 순서](#분석-순서) 2와 같은 방법) 바로 아래의 `.md` 파일 |
+| Plan·Phase | 그 Task들의 Plan 파일(`plans/*.md` 가운데 `- Plan ID:` 줄이 같은 파일 하나)과 Phase 폴더의 `phase.md` |
+| 결정 | 그 Task들의 [계약 지문](#계약-지문) decisions가 가리키는 결정 문서 전체 |
+| 묶음 밖 선행 | 그 Task들의 after 가운데 이 공간에 없는 Task의 Task 폴더 바로 아래의 `.md` 파일 |
+| 신원 | `worktrees/identity.json`: `{version:1, rootId, rootPath, batchId, workspaceId, role:"worker"}` |
+| 출처 기록 | `worktrees/seed.json`(아래) |
+| current | `current.md`(아래) |
+
+- 옮기는 파일은 링크가 아닌 일반 파일이고 8 MiB 이하의 UTF-8이어야 하며, 경로에 링크·별칭이 없어야 한다. 읽을 수 없거나 Task 폴더·Plan 파일을 하나로 찾지 못하면 `seed-unreadable`이다.
+- 옮기지 않는 것: 다른 Task, history, Task 폴더의 하위 폴더(`work/`·`evidence/`·`captures/`), 커밋 의도, wiki, 프로젝트 설정, 링크, 그 밖의 `.memory` 항목.
+- `seed.json`은 `{version:1, batchId, workspaceId, baseOid, tasks, files}`다. tasks는 배정에 적힌 이 공간의 Task `{key,revision,contractHash}`를 order 순서로, files는 옮긴 파일 `{path,sha256}`(`.memory` 기준 `/` 구분 상대 경로, 글자 순)이다. 각 단계·결과 수집 전의 대조가 루트의 지금 기록과 비교하는 데 쓴다.
+- `current.md`는 [Current](templates.md#current) 형식이다. Active Plan·Phase·Task는 공간의 첫 Task(order 1)와 그 Plan·Phase, Active Stage는 그 task.md Progress의 `Resume Stage` 값(그 Task의 Workflow 표에 있는 단계 이름일 때만. 아니면 없음으로 두고 Next Step에 Workflow에서 첫 적용 단계를 확인하라고 적는다), Task Status는 `pending`, Commit Policy는 그 task.md Metadata 값의 첫 낱말(`auto`·`none`·`check_only`. 줄이 없으면 `auto`, 줄이 둘 이상이거나 다른 값이면 `seed-unreadable`), Last Completed Task는 없음이다. Next Step에는 공간이 맡은 Task 순서도 적는다. 첫 Task의 묶음 밖 선행 가운데 루트에서 `done`이 아닌 것이 있으면 Active Task·Stage를 없음으로 두고 Next Step에 기다리는 선행을 적는다.
+
+### 준비 결과
+
+출력은 JSON 하나 `{"status","reason","batchId","generation","operation","spaces","changes"}`다. 기록 원문은 옮기지 않는다.
+
+| 키 | 값 |
+| :--- | :--- |
+| status | 아래 표 |
+| reason | 멈춤 사유. 일부 공간만 보류했으면 `space-blocked`. 그 밖에는 null |
+| batchId | 요청의 batchId. 요청을 읽지 못했으면 null |
+| generation | `prepared`·`space-blocked` 결과이면 마지막 registry의 generation. 그 밖에는 null |
+| operation | `busy`이면 다시 실행할 요청의 operationId([쓰기 관문 결과](#결과)와 같다). 그 밖에는 null |
+| spaces | `prepared`·`space-blocked` 결과이면 배정 순서의 `{workspaceId,role,path,branch,state,reason,task,stage}` 배열. state는 결과 시점의 값(정의되지 않은 값이면 null), reason은 그 공간의 보류 사유(없으면 null)다. task·stage는 `prepared`인 worker·root 공간의 첫 Task 키와 루트 task.md Progress의 `Resume Stage` 값이다(current와 같은 기준. 기다리는 선행이 있거나 단계가 없으면 stage는 null). 그 밖에는 `[]` |
+| changes | `space-conflict`인 공간의 근거 `{code,keys,paths,values}` 배열([배정 결과](#배정-결과)와 같은 형식). 그 밖에는 `[]` |
+
+| exit | status | 뜻 |
+| :--- | :--- | :--- |
+| 0 | `prepared` | worker·root 공간이 모두 `prepared`다(이번에 바꿨거나 이미 그랬다) |
+| 1 | `busy` | [쓰기 관문 결과](#결과)와 같다(`held`·`interrupted`·`running`) |
+| 1 | `blocked` | 아래 사유. `space-blocked`이면 다른 공간은 준비됐을 수 있다 |
+| 1 | `invalid` | 요청 형식 위반(`request`) |
+| 2 | `error` | `usage`, 요청 파일을 읽을 수 없으면 `unreadable-request`, 판별의 판독 오류 사유, `git-error`, `unreadable-control`, `write-failed`, `internal` |
+
+| blocked reason | 뜻 |
+| :--- | :--- |
+| `not-managed`·`not-root` | 제어 폴더가 없거나 작업·통합 공간에서 실행함 |
+| 판별 사유 | 판별 보류(잠금 뒤 다시 판별한 경우 포함) |
+| `batch-not-found` | batchId의 배정이 없음 |
+| `approval-mismatch` | 요청의 지문이 배정의 승인 지문과 다름 |
+| `assignment-changed` | 배정에서 다시 계산한 지문이 승인 지문과 다름 |
+| `assignment-unreadable` | 지문은 맞지만 준비가 쓰는 배정 값의 형식이 맞지 않음 |
+| `not-git-worktree` | 루트가 Git 작업 트리의 맨 위가 아님 |
+| `base-changed` | baseOid가 커밋이 아니거나 기준 브랜치가 없거나 그 커밋을 포함하지 않음 |
+| `record-too-large` | 처리 순서 7의 registry가 판독 한도를 넘음. 아무것도 쓰거나 만들지 않았다 |
+| `space-blocked` | 일부 공간을 보류함. 공간별 사유는 spaces의 reason |
+| 쓰기 관문 사유 | `owner-unknown`·`external-change`·`recovery-data-missing`·`journal-conflict`([쓰기 관문 결과](#결과)와 같음), 같은 operationId의 다른 종류 journal이면 `request-mismatch` |
+
+| 공간별 reason | 뜻 |
+| :--- | :--- |
+| `state-unknown` | state가 없거나 정의되지 않은 값 |
+| `space-conflict` | 경로·브랜치가 이미 있거나 겹침(changes에 근거) |
+| `space-changed` | `preparing` 공간이 그 배정의 준비가 만든 모습과 다르거나, 놓인 `.memory`의 신원이 이 공간의 것이 아님 |
+| `tracked-memory` | 새 워크트리에 기준 커밋이 추적한 `.memory`가 있음 |
+| `control-not-ignored` | 새 `.memory`에 둘 파일 경로가 새 워크트리에서 Git ignore 대상이 아님 |
+| `seed-unreadable` | 옮길 파일을 읽을 수 없거나 Task 폴더·Plan 파일을 하나로 찾지 못함 |
+| `root-moved`·`root-dirty`·`intent-unresolved`·`session-active`·`active-task` | 루트 전환 조건에 걸림(공간별 판정의 root 공간) |
+| `create-failed` | 워크트리·브랜치·`.memory`를 만들다 실패함. 같은 요청으로 다시 실행한다 |
+
+### 준비 뒤 안내
+
+- `prepared`인 공간마다 경로·브랜치·첫 Task와 단계(기다리면 그 선행)를 사용자에게 알린다. 사용자가 그 경로에서 Codex·Claude Code 세션을 연다. 한 경로를 두 도구가 동시에 쓰지 않도록 알린다. 경로를 열었거나 세션을 시작했다고 추정하지 않는다.
+- root가 참여하면 루트의 current는 바꾸지 않는다. 루트가 맡은 Task로 옮길 때는 [Switch](resume.md#switch)를 따른다.
+- 보류한 공간은 사유와 다음 행동을 알린다. 사유를 해결한 뒤 같은 요청 파일로 다시 실행한다. 그 요청이 남긴 임시 폴더(`.memory.<operationId>.seed`)는 같은 요청 파일로 다시 실행해야 정리된다. 새 요청 파일로 실행하면 이전 임시 폴더는 남으므로(Git은 무시한다) 사용자가 확인해 지운다.
