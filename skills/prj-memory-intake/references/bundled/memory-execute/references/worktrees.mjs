@@ -4061,7 +4061,7 @@ function trackedClean(cwd) {
 /**
  * 중단된 worker 공간의 추적 파일 상태다(공간별 판정의 preparing). trackedClean과 같은 판독이다. 변경이 없으면 true다.
  * Git이 변경을 보고했거나(출력이 한도를 넘은 경우 포함) 0이 아닌 exit나 신호로 끝났으면 false이고, 그 공간은 space-changed다.
- * Git을 시작하지 못했거나 읽기 시간 제한을 넘기면 실행 전체의 git-error다(판정 단계의 다른 Git 판독 실패와 같다).
+ * ENOBUFS 외의 실행 오류(시작 실패·시간 제한 초과 등)는 준비 처리 순서 6(공간별 판정)에서 실행 전체가 git-error로 끝난다.
  */
 function interruptedClean(cwd) {
   const result = spawnGit(cwd, trackedStatusArgs, undefined, gitTimeout);
