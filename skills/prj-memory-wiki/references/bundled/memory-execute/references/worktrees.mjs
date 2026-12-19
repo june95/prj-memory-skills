@@ -3750,8 +3750,9 @@ const forwardMarks = control => ['applied.json', 'journal.json'].map(name => ent
 
 /**
  * 같은 요청의 다른 실행이 앞으로 간 흔적이 있는지 본다(최초 등록 재실행의 항목 확인이 거짓일 때). 확인할 수 없는 것은 흔적으로 보지 않는다.
- * - registry.json이 일반 파일로 생겼으면 true다. identity.json이 없는데 판별이 control-incomplete였으면 그때 registry.json은 없거나 일반
- *   파일이 아니었다(controlFile). identity.json이 있으면(일반 파일이 아닌 항목) 판별 전부터 registry.json이 있었을 수 있어 흔적이 아니다.
+ * - 현재 registry.json이 일반 파일이고 identity.json이 없으면 진행한 흔적으로 본다. 판별 중 project.md가 폴더로 바뀌는 등의 경합을
+ *   제외하면, identity.json 없이 controlFile 확인에서 control-incomplete가 됐을 때 registry.json은 없거나 일반 파일이 아니었다.
+ *   identity.json이 있으면 판별 전부터 registry.json이 있었을 수 있어 그 존재만으로는 진행한 흔적으로 보지 않는다.
  * - 항목을 확인하는 사이 applied.json·journal.json이 생기거나 사라지거나 다른 파일로 바뀌었으면 true다.
  * @param {(string|null|undefined)[]} before 항목 확인 전의 forwardMarks
  */

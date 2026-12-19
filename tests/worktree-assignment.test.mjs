@@ -2033,7 +2033,10 @@ for (const [label, race] of forwardRaces) {
  */
 function endedPid() {
   for (let attempt = 0; attempt < 40; attempt++) {
-    const { pid } = spawnSync(process.execPath, ['-e', '']);
+    const { pid, status, error } = spawnSync(process.execPath, ['-e', ''], { windowsHide: true, timeout: 30000 });
+    assert.ifError(error);
+    assert.equal(status, 0);
+    assert.ok(Number.isSafeInteger(pid) && pid > 0);
     try { process.kill(pid, 0); }
     catch (error) { if (error.code === 'ESRCH') return pid; }
   }
@@ -2188,6 +2191,7 @@ const onOwnerCheck = (s, name, file, run) => {
       done = true;
       run();
       s.after = state(s.project);
+      s.ownerCheckHit = true;
     }
     return call(target, ...rest);
   }];
@@ -2195,9 +2199,10 @@ const onOwnerCheck = (s, name, file, run) => {
 
 // 흔적(항목 확인 중 registry.json이 생김)이 있을 때 소유자를 다시 확인하는 경로다. setup은 자료를 두고 감쌀 fs 함수 목록을 돌려준다.
 // 정상 경합이면 busy(running)이고, 그대로인데 읽을 수 없거나 형식이 다르거나 다른 요청이거나 사슬이 맞지 않으면 보류다.
+// 마지막 칸이 true인 사례는 잠금 또는 이양 기록의 소유자가 살아 있어 훅이 실행되지 않아도 busy가 된다.
 const ownerChecks = [
   ['the lock is gone as its owner is checked again', 'busy', s => [onOwnerCheck(s, 'lstatSync', () => s.lockFile,
-    () => fs.unlinkSync(s.lockFile))]],
+    () => fs.unlinkSync(s.lockFile))], true],
   ['the lock cannot be read again as its owner is checked', 'control-incomplete', s => [['lstatSync', (lstat, file, ...rest) => {
     if (file === s.lockFile && calledFrom('ownerRunning')) throw failure('EACCES');
     return lstat(file, ...rest);
@@ -2230,7 +2235,7 @@ const ownerChecks = [
       fs.unlinkSync(marker);
       fs.writeFileSync(marker, bytes);
     })];
-  }],
+  }, true],
   ['the lock is released once no takeover record is left for its ended owner', 'busy', s => {
     endedLock(s);
     return [onOwnerCheck(s, 'lstatSync', () => path.join(s.control, `takeover-${s.crashed.ownerNonce}.json`),
@@ -2249,12 +2254,13 @@ const ownerChecks = [
   }],
 ];
 
-for (const [label, expected, setup] of ownerChecks) {
+for (const [label, expected, setup, requireOwnerCheck] of ownerChecks) {
   test(`rerun boundary: a rerun ${expected === 'busy' ? 'waits' : 'stops with control-incomplete'} when ${label}`, () => {
     const s = rollingBack();
     const wraps = setup(s);
     const ran = watchingLinks(() => withAll([forwardRaces[0][1](s), ...wraps], () => assign(['assign', s.project, s.file])));
     assert.ok(s.hit, label);
+    if (requireOwnerCheck) assert.equal(s.ownerCheckHit, true, label);
     if (expected === 'busy') return waitedFor(s, ran);
     expectBlocked(ran.out, 'control-incomplete');
     assert.equal(ran.linked, false);
