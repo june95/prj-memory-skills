@@ -1069,6 +1069,8 @@ function expectStored(project, batchId, out) {
 
 /** 마친 worker 공간의 모습이다. */
 const preparedTrace = baseOid => ({ listed: true, branch: baseOid, folder: true, memory: true, temps: [] });
+/** 아직 만들기를 시작하지 않은 worker 공간의 모습이다(작업 목록·승인 브랜치·폴더 없음). */
+const untouchedTrace = { listed: false, branch: null, folder: false, memory: false, temps: [] };
 
 test('provision follow-up: in a partial clone a base commit whose file content is not local holds the spaces as create-failed without fetching it', () => {
   const origin = newProject();
@@ -1174,7 +1176,7 @@ test('provision follow-up: a placed ignore file with other content, size or kind
   const asLink = target => original => (file, ...rest) => file === target
     ? { isFile: () => false, isDirectory: () => false, isSymbolicLink: () => true, size: 2 }
     : original(file, ...rest);
-  // 크기가 다르면 내용을 읽지 않는다. 읽을 수 없는 파일도 그대로 두고 공간을 보류하지 않는다.
+  // 크기가 다르면 내용을 읽지 않는다. 그래서 크기가 다른 파일은 읽을 수 없어도 그대로 두고 공간을 보류하지 않는다(크기가 같은데 읽을 수 없으면 create-failed다).
   const unreadable = target => original => (file, ...rest) => {
     if (file === target) throw Object.assign(new Error('EACCES: permission denied, open'), { code: 'EACCES' });
     return original(file, ...rest);
@@ -1238,6 +1240,8 @@ test('provision follow-up: a status read of an interrupted worktree that outlast
   const { baseOid } = batchOf(project, batch.batchId);
   assert.deepEqual(spaceTrace(project, first), { listed: true, branch: baseOid, folder: true, memory: false, temps: [] });
   assert.equal(fs.existsSync(second.path), false);
+  // 둘째 공간은 작업 목록·승인 브랜치도 만들지 않았다.
+  assert.deepEqual(spaceTrace(project, second), untouchedTrace);
   assert.deepEqual(leftovers(project), []);
   // 원인을 없앤 뒤 같은 요청으로 다시 실행하면 이어서 준비한다.
   fs.rmSync(path.join(first.path, '.gitattributes'));
@@ -1281,6 +1285,7 @@ test('provision follow-up: a status read that Git cannot start is git-error, and
       assert.deepEqual([out.exit, out.result.status, out.result.reason], [2, 'error', 'git-error'], `${label}: ${JSON.stringify(out.result)}`);
       assert.deepEqual(registryBytes(project), registry, label);
       assert.equal(fs.existsSync(second.path), false, label);
+      assert.deepEqual(spaceTrace(project, second), untouchedTrace, label);
     } else {
       assert.equal(out.exit, 1, `${label}: ${JSON.stringify(out.result)}`);
       assert.deepEqual(spaceRows(out), [['preparing', reason], ['prepared', null]], label);
@@ -1342,6 +1347,8 @@ test('provision follow-up: a root that commits while reserved stays root-moved o
   fx.git(project, 'commit', '-q', '-m', 'later');
   const later = headOf(project);
   const [root, worker] = batchOf(project, batch.batchId).spaces;
+  // 루트의 기록·작업 트리·index는 두 보류 실행 모두에서 그대로다.
+  const before = rootState(project);
   let registry = null;
   for (let run = 0; run < 2; run++) {
     const out = runProvision(project, batch.request);
@@ -1349,6 +1356,7 @@ test('provision follow-up: a root that commits while reserved stays root-moved o
     assert.deepEqual(spaceRows(out), [['reserved', 'root-moved'], ['prepared', null]]);
     expectStored(project, batch.batchId, out);
     assert.deepEqual([branchOf(project), headOf(project)], ['main', later]);
+    assert.deepEqual(rootState(project), before, `run ${run + 1}`);
     // root 공간은 승인 브랜치를 만들지 않는다. 두 번째 실행은 아무것도 쓰지 않는다.
     assert.equal(spaceTrace(project, root).branch, null);
     assert.deepEqual(spaceTrace(project, worker), preparedTrace(baseOid));
@@ -1362,4 +1370,157 @@ test('provision follow-up: a root that commits while reserved stays root-moved o
   expectStored(project, batch.batchId, again);
   assert.deepEqual([branchOf(project), headOf(project)], [root.branch, baseOid]);
   assert.equal(fx.git(project, 'rev-parse', 'main').trim(), later);
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 안내 후속 보강: 준비 뒤 안내대로 중단된 워크트리를 Git으로 지운 뒤의 다시 실행, 놓인 ignore 파일을 지운 뒤 난 예외
+
+test('provision guidance follow-up: an interrupted worktree removed with git worktree remove is created again on the kept approved branch', () => {
+  // 안내: 잠겨 있으면 그 Git이 끝났는지 확인한 뒤 잠금을 풀고, 루트에서 `git worktree remove <경로>`로 지운다.
+  // 무시 파일(놓인 `.memory`)은 묻지 않고 함께 지운다. 변경이 있어 거부되면 그 변경을 확인한 뒤 `--force`를 붙인다.
+  // 승인 브랜치는 지우지 않는다.
+  const labels = ['clean', 'unclean, removed with --force after the refusal', 'locked, unlocked before the removal',
+    'records placed, removed without --force'];
+  for (const label of labels) {
+    const placed = label.startsWith('records');
+    const project = newProject();
+    const batch = reserved(project, ['A', 'B']);
+    killedAt(project, batch.request, placed ? { step: 'seed-placed', nth: 1 } : { step: 'worktree-added', nth: 1 });
+    const [first, second] = batchOf(project, batch.batchId).spaces;
+    const { baseOid } = batchOf(project, batch.batchId);
+    assert.deepEqual(spaceTrace(project, first), { listed: true, branch: baseOid, folder: true, memory: placed, temps: [] }, label);
+    // 제거와 다시 실행은 루트의 기록·작업 트리·index·HEAD를 바꾸지 않는다.
+    const before = { ...rootState(project), head: headOf(project) };
+    const refusedRemove = (...flags) => {
+      const refused = spawnSync('git', ['worktree', 'remove', ...flags, first.path], { cwd: project, env: fx.env, encoding: 'utf8', windowsHide: true, timeout: 30000 });
+      assert.ifError(refused.error);
+      assert.notEqual(refused.status, 0, `${label} ${flags.join(' ')}`);
+    };
+    if (label.startsWith('unclean')) {
+      put(path.join(first.path, 'note.txt'), 'left by the user\n');
+      refusedRemove();
+      assert.equal(fs.existsSync(path.join(first.path, 'note.txt')), true, label);
+      fx.git(project, 'worktree', 'remove', '--force', first.path);
+    } else if (label.startsWith('locked')) {
+      // 잠긴 워크트리는 --force 한 번으로는 지워지지 않고, 잠금을 풀면 지워진다. 잠금은 작업 목록의 locked 줄로 보인다.
+      fx.git(project, 'worktree', 'lock', '--reason', 'initializing', first.path);
+      const lockLines = fx.git(project, 'worktree', 'list', '--porcelain').split(/\r?\n/).filter(line => line.startsWith('locked'));
+      assert.deepEqual(lockLines, ['locked initializing'], label);
+      refusedRemove();
+      refusedRemove('--force');
+      assert.equal(fs.existsSync(first.path), true, label);
+      fx.git(project, 'worktree', 'unlock', first.path);
+      fx.git(project, 'worktree', 'remove', first.path);
+    } else if (placed) {
+      // 놓인 `.memory`는 Git이 무시하므로 변경으로 보이지 않고, --force 없이 함께 지워진다.
+      assert.equal(fx.git(first.path, 'status', '--porcelain=v1', '--untracked-files=all'), '', label);
+      fx.git(project, 'worktree', 'remove', first.path);
+    } else {
+      fx.git(project, 'worktree', 'remove', first.path);
+    }
+    // 작업 목록과 폴더는 없어지고 승인 브랜치는 baseOid에 남는다.
+    assert.deepEqual(spaceTrace(project, first), { listed: false, branch: baseOid, folder: false, memory: false, temps: [] }, label);
+    const again = runProvision(project, batch.request);
+    expectPrepared(again);
+    expectStored(project, batch.batchId, again);
+    assert.deepEqual(spaceTrace(project, first), preparedTrace(baseOid), label);
+    assert.deepEqual(spaceTrace(project, second), preparedTrace(baseOid), label);
+    assert.equal(branchOf(first.path), first.branch, label);
+    assert.equal(modeOf(first.path).mode, 'worker', label);
+    assert.deepEqual({ ...rootState(project), head: headOf(project) }, before, label);
+  }
+});
+
+test('provision guidance follow-up: a worktree whose folder alone was deleted stays space-changed until its record is cleaned up, then is created again', () => {
+  // 안내: 폴더만 지웠으면 `git worktree prune`으로 남은 기록을 정리한다. 폴더 없는 다른 기록(prunable)도 있으면
+  // 남길 기록을 `git worktree lock`으로 잠가 prune 대상에서 빼고, prune한 뒤 이때 잠근 기록만 푼다.
+  for (const cleanup of ['prune', 'lock the other record']) {
+    const project = newProject();
+    const batch = reserved(project, ['A', 'B']);
+    killedAt(project, batch.request, { step: 'worktree-added', nth: 1 });
+    const [first, second] = batchOf(project, batch.batchId).spaces;
+    const { baseOid } = batchOf(project, batch.batchId);
+    fs.rmSync(first.path, { recursive: true });
+    // 남은 작업 목록 기록(prunable)이 승인 브랜치를 쓰고 있어 그 공간은 space-changed다. 다른 공간은 만든다.
+    const stale = { listed: true, branch: baseOid, folder: false, memory: false, temps: [] };
+    const out = runProvision(project, batch.request);
+    expectBlocked(out, 'space-blocked');
+    assert.deepEqual(spaceRows(out), [['preparing', 'space-changed'], ['prepared', null]], cleanup);
+    expectStored(project, batch.batchId, out);
+    assert.deepEqual(spaceTrace(project, first), stale, cleanup);
+    assert.deepEqual(spaceTrace(project, second), preparedTrace(baseOid), cleanup);
+    // 정리하지 않고 같은 요청을 다시 실행해도 같은 결과이고 아무것도 쓰지 않는다.
+    const registry = registryBytes(project);
+    const before = { ...rootState(project), head: headOf(project) };
+    const repeat = runProvision(project, batch.request);
+    expectBlocked(repeat, 'space-blocked');
+    assert.deepEqual(spaceRows(repeat), [['preparing', 'space-changed'], ['prepared', null]], cleanup);
+    assert.deepEqual(registryBytes(project), registry, cleanup);
+    assert.deepEqual(spaceTrace(project, first), stale, cleanup);
+    assert.deepEqual(spaceTrace(project, second), preparedTrace(baseOid), cleanup);
+    assert.deepEqual({ ...rootState(project), head: headOf(project) }, before, cleanup);
+    assert.deepEqual(leftovers(project), [], cleanup);
+    // 안내대로 남은 기록을 정리하면 남은 승인 브랜치로 다시 만든다.
+    if (cleanup === 'prune') {
+      fx.git(project, 'worktree', 'prune');
+    } else {
+      // 폴더 없는 다른 작업 트리 기록도 prune 대상(prunable)이다. 잠그면 대상에서 빠지고, 잠근 것만 풀면 그 기록은 남는다.
+      const other = path.join(fx.base, `${path.basename(project)}-other`);
+      const otherBranch = `refs/heads/other-${path.basename(project)}`;
+      fx.git(project, 'worktree', 'add', '-q', '-b', `other-${path.basename(project)}`, other, baseOid);
+      fs.rmSync(other, { recursive: true });
+      const listLines = () => fx.git(project, 'worktree', 'list', '--porcelain').split(/\r?\n/);
+      const prunable = () => listLines().filter(line => line.startsWith('prunable')).length;
+      assert.equal(prunable(), 2, cleanup);
+      fx.git(project, 'worktree', 'lock', '--reason', 'kept by the user', other);
+      assert.equal(prunable(), 1, cleanup);
+      fx.git(project, 'worktree', 'prune');
+      fx.git(project, 'worktree', 'unlock', other);
+      assert.equal(prunable(), 1, cleanup);
+      assert.equal(listLines().filter(line => line.startsWith('locked')).length, 0, cleanup);
+      assert.equal(listLines().includes(`branch ${otherBranch}`), true, cleanup);
+    }
+    assert.deepEqual(spaceTrace(project, first), { ...stale, listed: false }, cleanup);
+    const again = runProvision(project, batch.request);
+    expectPrepared(again);
+    expectStored(project, batch.batchId, again);
+    assert.deepEqual(spaceTrace(project, first), preparedTrace(baseOid), cleanup);
+    assert.deepEqual(spaceTrace(project, second), preparedTrace(baseOid), cleanup);
+    assert.equal(branchOf(first.path), first.branch, cleanup);
+    assert.equal(modeOf(first.path).mode, 'worker', cleanup);
+    assert.deepEqual({ ...rootState(project), head: headOf(project) }, before, cleanup);
+  }
+});
+
+test('provision guidance follow-up: an ignore file removed before the removal reports an error counts as removed', () => {
+  // 지우기는 됐지만 그 뒤 오류가 났다. 다시 확인해 파일이 없으면 지운 것으로 본다. 새 기록을 두는 실행과, 이름을 바꾼 직후 멈춘 공간을 이어 가는 실행이다.
+  for (const interrupted of [false, true]) {
+    const label = interrupted ? 'resumed after seed-placed' : 'first run';
+    const project = newProject();
+    const batch = reserved(project, ['A', 'B']);
+    if (interrupted) killedAt(project, batch.request, { step: 'seed-placed', nth: 1 });
+    const [first, second] = batchOf(project, batch.batchId).spaces;
+    const { baseOid } = batchOf(project, batch.batchId);
+    const placed = interrupted ? seededHashes(first.path) : null;
+    if (interrupted) assert.equal(fs.readFileSync(seedIgnoreOf(first.path), 'utf8'), '*\n', label);
+    const target = seedIgnoreOf(first.path);
+    let hit = false;
+    const out = withFs('unlinkSync', original => (file, ...rest) => {
+      const result = original(file, ...rest);
+      if (file === target) {
+        hit = true;
+        throw Object.assign(new Error('EPERM: operation not permitted, unlink'), { code: 'EPERM' });
+      }
+      return result;
+    }, () => runProvision(project, batch.request));
+    assert.ok(hit, label);
+    expectPrepared(out);
+    expectStored(project, batch.batchId, out);
+    assert.equal(fs.existsSync(target), false, label);
+    assert.equal(seededFiles(first.path).includes('.gitignore'), false, label);
+    if (placed) assert.deepEqual(seededHashes(first.path), Object.fromEntries(Object.entries(placed).filter(([name]) => name !== '.gitignore')), label);
+    assert.deepEqual(spaceTrace(project, first), preparedTrace(baseOid), label);
+    assert.deepEqual(spaceTrace(project, second), preparedTrace(baseOid), label);
+    assert.equal(modeOf(first.path).mode, 'worker', label);
+  }
 });

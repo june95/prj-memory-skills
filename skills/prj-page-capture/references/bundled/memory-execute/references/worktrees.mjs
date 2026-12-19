@@ -128,8 +128,8 @@ const fixedConfigFile = value => value && !path.isAbsolute(value) ? path.resolve
 const strictText = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 /**
- * 읽기 명령만 실행한다(runGit). 선택적 잠금·대체 객체·원격 가져오기·fsmonitor를 끈다. 설정 파일의 trace2 대상은
- * 환경 변수가 우선하므로 환경 변수로 끈다.
+ * 읽기 명령만 실행한다(runGit). 선택적 잠금·대체 객체·원격 가져오기·fsmonitor를 끈다. 원격 가져오기(부분 클론의 지연 받기)는
+ * GIT_NO_LAZY_FETCH=1로 끄므로 이 변수를 지원하는 Git에서만 막힌다. 설정 파일의 trace2 대상은 환경 변수가 우선하므로 환경 변수로 끈다.
  */
 function git(cwd, args, input) {
   return runGit(cwd, args, input);
@@ -4644,8 +4644,11 @@ function workflowRow(task, stage) {
   return { applicability: row[1] ?? null, reason: row[reasonAt] ?? null, status: row[statusAt] ?? null };
 }
 
-/** 커밋 없는 완료를 받는 commit 행 Applicability다. Task 기록 검사의 Applicability 열거(`필수`·`필요 시`·`해당 없음`)에서 `필수`를 뺀 값이다. */
-const skippableApplicability = new Set(['필요 시', '해당 없음']);
+/**
+ * 커밋 없는 완료를 받는 commit 행 Applicability다. Task 기록 검사의 Applicability 열거(`필수`·`필요 시`·`해당 없음`)에서 `필수`를 뺀 값이다.
+ * 회귀가 그 열거와 같음을 대조하도록 내보낸다.
+ */
+export const skippableApplicability = new Set(['필요 시', '해당 없음']);
 
 /**
  * done인 선행의 완료 근거다. Verdict ready와, committed이면 이 저장소의 커밋을 가리키는 전체 커밋 ID다.

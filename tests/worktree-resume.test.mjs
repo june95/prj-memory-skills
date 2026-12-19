@@ -11,7 +11,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const helperSource = path.join(repository, '.agents/skills/memory-execute/references/worktrees.mjs');
 const helperUrl = pathToFileURL(helperSource).href;
-const { assign, propose, provision, readiness } = await import(helperUrl);
+const { assign, propose, provision, readiness, skippableApplicability } = await import(helperUrl);
+// 커밋 없는 완료의 허용 목록을 대조할 Task 기록 검사의 Applicability 열거다.
+const { applicabilities } = await import(pathToFileURL(path.join(repository, '.agents/skills/memory-execute/references/check-task-record.mjs')).href);
 
 const id = () => crypto.randomBytes(16).toString('hex');
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
@@ -713,4 +715,86 @@ test('readiness follow-up: a worker review is not ready while a same-space prede
   hold('A missing', ['B']);
   fs.renameSync(aside, aFolder);
   expectResult(judge(abc, 'C', 'review'), 'ready', []);
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 안내 후속 보강: 같은 Phase의 읽을 수 없는 기록, 커밋 없는 완료의 허용 목록과 Task 기록 검사 열거의 대조
+
+
+test('readiness guidance follow-up: a root task beside an unreadable task record of the same phase is task-unreadable until that record is fixed', () => {
+  // 배정에 참여하지 않은 루트와 예약 중인 루트의 독립 Task D다. 같은 Phase 폴더의 다른 task.md를 읽을 수 없으면 D가 하나뿐임을 확인할 수 없다.
+  for (const [label, options] of [['root outside the assignment', {}], ['reserved root', { root: true, provisionNow: false }]]) {
+    const { project } = setup(options);
+    const sibling = path.join(project, '.memory', 'phases', planX, phaseId, 'T05-broken', 'task.md');
+    put(sibling, '# Task: 손상된 기록\n\nMetadata가 없다.\n');
+    const before = snapshot([project]);
+    for (const point of ['start', 'stage', 'review']) {
+      expectResult(judge(project, 'D', point), 'blocked', ['task-unreadable'], ['D']);
+    }
+    assert.deepEqual(judgeCli(project, [planX, phaseId, T.D.key.taskId, 'start']),
+      { exit: 1, result: { status: 'blocked', reasons: ['task-unreadable'], affectedKeys: [T.D.key] } }, label);
+    assert.deepEqual(snapshot([project]), before, label);
+    // 그 기록을 고치면(다른 키의 읽을 수 있는 Task) 판정한 Task는 ready다.
+    put(sibling, taskDoc('D').replaceAll('P01-T04', 'P01-T05'));
+    for (const point of ['start', 'stage', 'review']) expectResult(judge(project, 'D', point), 'ready', []);
+  }
+});
+
+test('readiness guidance follow-up: every commit row applicability the task record check accepts except 필수 lets a done predecessor without a commit count', () => {
+  assert.ok(applicabilities.includes('필수'), JSON.stringify(applicabilities));
+  // 허용 목록은 열거에서 `필수`를 뺀 값과 같다. 열거에서 값을 빼거나 허용 목록에 열거 밖 값을 더하는 등 한쪽만 바뀌어도 여기서 실패한다.
+  assert.deepEqual([...skippableApplicability].sort(), applicabilities.filter(value => value !== '필수').sort());
+  const { project, abc, init } = setup();
+  finishLocal(abc, 'A');
+  const skipped = commitApplicability => ({ status: 'done', verdict: 'ready', commitStatus: 'skipped', commitApplicability });
+  // 같은 공간 선행 B(이 공간 기록)와 배정 밖 선행 Z(루트 기록)다. B의 Applicability는 계약 지문에 들므로 루트 기록도 같은 값으로 둔다.
+  for (const value of applicabilities) {
+    writeTask(project, 'B', { commitApplicability: value });
+    writeTask(abc, 'B', skipped(value));
+    let before = snapshot([project, abc]);
+    if (value === '필수') expectResult(judge(abc, 'C'), 'blocked', ['evidence-missing'], ['B']);
+    else expectResult(judge(abc, 'C'), 'ready', []);
+    assert.deepEqual(snapshot([project, abc]), before, `B ${value}`);
+    writeTask(project, 'B');
+    writeTask(abc, 'B', { status: 'done', verdict: 'ready', commitStatus: 'skipped' });
+    writeTask(project, 'Z', skipped(value));
+    before = snapshot([project, abc]);
+    if (value === '필수') expectResult(judge(abc, 'C'), 'blocked', ['evidence-missing'], ['Z']);
+    else expectResult(judge(abc, 'C'), 'ready', []);
+    assert.deepEqual(snapshot([project, abc]), before, `Z ${value}`);
+    writeTask(project, 'Z', doneWith(init));
+  }
+});
+
+test('readiness guidance follow-up: a stage judgment tells a prepared root task under review outside the assignment from an assigned one', () => {
+  // 준비를 마친 참여 루트다. A·B·C는 루트가 맡고 D는 배정 밖, Y는 다른 공간에 배정됐다.
+  const { project, y } = setup({ root: true });
+  finishLocal(project, 'A');
+  const before = snapshot([project, y]);
+  // 검토 시점에는 배정 밖 D도 ready다. 같은 Task의 stage 판정이 배정 밖(not-assigned)인지 알려 준다.
+  expectResult(judge(project, 'D', 'review'), 'ready', []);
+  expectResult(judge(project, 'D', 'stage'), 'blocked', ['not-assigned'], ['D']);
+  // 배정된 done Task는 stage에서 task-done이고, 다른 공간에 배정된 Task는 검토 시점에도 not-assigned다.
+  expectResult(judge(project, 'A', 'stage'), 'blocked', ['task-done'], ['A']);
+  expectResult(judge(project, 'Y', 'review'), 'blocked', ['not-assigned'], ['Y']);
+  // 배정된 done이 아닌 Task의 stage는 그 Task의 판정 결과다(start와 같다).
+  expectResult(judge(project, 'B', 'stage'), 'ready', []);
+  assert.deepEqual(judge(project, 'B', 'stage'), judge(project, 'B', 'start'));
+  assert.deepEqual(snapshot([project, y]), before);
+  // 배정의 baseRef를 읽을 수 없으면 stage는 배정과 관계없이 assignment-unreadable이다. 루트 독립 판정은 baseRef를 읽기 전에 끝나므로
+  // 배정 밖 D의 review는 ready이고, 배정된 Task는 review도 같은 사유다. 그래서 stage가 배정된 Task임을 보이지 않으면 배정 밖으로 본다.
+  const registryFile = path.join(project, '.memory', 'worktrees', 'registry.json');
+  const original = fs.readFileSync(registryFile, 'utf8');
+  const changed = JSON.parse(original);
+  for (const batch of changed.batches) batch.baseRef = 'main';
+  put(registryFile, JSON.stringify(changed, null, 2) + '\n');
+  const broken = snapshot([project, y]);
+  expectResult(judge(project, 'D', 'review'), 'ready', []);
+  expectResult(judge(project, 'D', 'stage'), 'blocked', ['assignment-unreadable']);
+  expectResult(judge(project, 'A', 'stage'), 'blocked', ['assignment-unreadable']);
+  expectResult(judge(project, 'B', 'review'), 'blocked', ['assignment-unreadable']);
+  assert.deepEqual(snapshot([project, y]), broken);
+  put(registryFile, original);
+  expectResult(judge(project, 'D', 'stage'), 'blocked', ['not-assigned'], ['D']);
+  assert.deepEqual(snapshot([project, y]), before);
 });
