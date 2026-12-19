@@ -442,6 +442,245 @@ test('dependency declarations are resolved from links only; anything unresolved 
     [[['P01-T05', ['P01-T20']]], [['P01-T11', []]]]);
 });
 
+test('declaration link follow-up: an external task link cannot disappear beside a resolved predecessor', () => {
+  const local = '- [P01-T20](../T20-done/task.md)';
+  const cases = [
+    ['https://example.invalid/a/task.md', 'https://…/task.md'],
+    ['/outside/task.md#goal', '/…/task.md'],
+    ['C:/work/task.md', 'C:/…/task.md'],
+    ['D:\\work\\task.md', 'D:/…/task.md'],
+    ['file:///work/task.md?part=demo', 'file://…/task.md'],
+    ['//example.invalid/share/task.md', '//…/task.md'],
+    ['x+y.z-1:task.md', 'x+y.z-1:…/task.md'],
+    ['HTTPS://reader:sample@example.invalid/a/task.md?part=private-value#frag', 'HTTPS://…/task.md', 'P01-T99'],
+  ];
+  const entries = cases.map(([target, , label = '선행'], i) => {
+    const k = key(`P01-T0${i + 1}`);
+    return { folder: folderOf(k, 'external'), key: k, deps: [local, `- [${label}](${target})`] };
+  });
+  const control = key('P01-T19');
+  seed(fx.plain, [
+    { folder: folderOf(key('P01-T20'), 'done'), key: key('P01-T20'), status: 'done' },
+    ...entries,
+    { folder: folderOf(control, 'relative'), key: control, deps: [local] },
+  ]);
+  const before = state(fx.plain);
+  const out = runPropose(fx.plain, [...entries.map(x => candidate(x.key)), candidate(control)]);
+  assert.equal(out.exit, 0);
+  assert.deepEqual(evidenceOf(out), Object.fromEntries(entries.map(({ key: k }, i) => [
+    `${planX}/${k.taskId}`, { 'after-missing': ev({ values: [`link:${cases[i][1]}`] }) },
+  ])));
+  assert.deepEqual(out.result.streams.flatMap(s => s.tasks.map(x => [x.key, x.after])), [[control, [key('P01-T20')]]]);
+  assert.doesNotMatch(JSON.stringify(out.result), /reader|sample@|private-value|#frag/);
+  assert.deepEqual(state(fx.plain), before);
+});
+
+test('declaration link follow-up: old metadata, reference definitions and lone task links have link evidence', () => {
+  const external = 'https://example.invalid/task.md';
+  seed(fx.plain, [
+    { folder: folders.A, key: A, dependsOn: `[선행](${external})` },
+    { folder: folders.B, key: B, deps: [`- [선행](${external})`] },
+    { folder: folders.C, key: C, deps: ['- [P01-T12][remote]', '', `[remote]: ${external}`] },
+    { folder: folders.D, key: D, dependsOn: '[T30](/a/task.md?x=hidden)' },
+    { folder: folders.Y, key: Y, dependsOn: '[선행](C:/a/task.md)' },
+  ]);
+  const out = runPropose(fx.plain, [A, B, C, D, Y].map(k => candidate(k)));
+  assert.equal(out.exit, 0);
+  const missing = value => ({ 'after-missing': ev({ values: [`link:${value}`] }) });
+  assert.deepEqual(evidenceOf(out), {
+    [`${planX}/P01-T01`]: missing('https://…/task.md'),
+    [`${planX}/P01-T02`]: missing('https://…/task.md'),
+    [`${planX}/P01-T03`]: missing('https://…/task.md'),
+    [`${planX}/P01-T04`]: missing('/…/task.md'),
+    [`${planY}/P01-T01`]: missing('C:/…/task.md'),
+  });
+});
+
+test('declaration link follow-up: only the last path segment counts, decision links and relative references keep their meaning', () => {
+  const deps = [
+    '- [선행][done]', '[done]: ../T02-beta/task.md',
+    '- [계획](/plans/plan.md?name=/task.md) [결정](C:/notes/decision.md#dir/task.md)',
+    '- [외부](https://example.invalid/subtask.md) [호스트](https://task.md) [절](#dir/task.md)',
+    '- [다른 파일](file:///x/Task.md) [폴더](/task.md/note.md)',
+  ];
+  seed(fx.plain, [
+    { folder: folders.B, key: B, status: 'done' },
+    { folder: folders.A, key: A, deps, dependsOn: '[문서](https://example.invalid/plan.md)' },
+  ]);
+  const before = runPropose(fx.plain, [candidate(A)]);
+  assert.equal(before.exit, 0);
+  assert.deepEqual(before.result.held, []);
+  assert.deepEqual(before.result.streams[0].tasks[0].after, [B]);
+  // Source의 외부 링크는 결정이나 선행으로 풀지 않는다. Metadata 본문 변경은 계약 지문에 반영된다.
+  const source = '[근거](https://example.invalid/task.md)';
+  writeTask(fx.plain, { folder: folders.A, key: A, deps, dependsOn: '[문서](https://example.invalid/plan.md)', sources: [source] });
+  const again = runPropose(fx.plain, [candidate(A)]);
+  assert.deepEqual(again.result.held, []);
+  assert.deepEqual(again.result.streams[0].tasks[0].after, [B]);
+  assert.notEqual(hashOfTask(again), hashOfTask(before));
+});
+
+test('declaration link follow-up: external destinations keep balanced parentheses, spaces and empty labels', () => {
+  const local = '- [선행](../T20-done/task.md)';
+  const ext = 'https://example.invalid';
+  const held = [
+    ['https://…/task.md', { deps: [local, `- [선행](${ext}/a(v2)/task.md)`] }],
+    ['C:/…/task.md', { deps: [local, '- [선행](<C:/Project Files/task.md>)'] }],
+    ['https://…/task.md', { deps: [local, `- [T71](${ext}/task.md?filter=(a(b))&ref=T72#T73)`] }],
+    ['https://…/task.md', { dependsOn: `[](${ext}/task.md)` }],
+    ['file://…/task.md', { deps: [local, '- [선행][외부]', '[외부]: <file:///Archive 1/task.md>'] }],
+    ['https://…/task.md', { deps: [local, `- [선행](${ext}/a(b)/task.md "제목") [자료](/doc.md)`] }],
+    ['/…/task.md', { dependsOn: '없음. [선행](/a/task.md)' }],
+    ['https://…/task.md', { deps: [local, '- [선행](https://example.invalid/a\\)v/task.md)'] }],
+    ['C:/…/task.md', { deps: [local, '- [선행][path]'], changeLog: '[path]: <C:/Project Files/task.md>' }],
+  ];
+  const records = held.map(([, spec], i) => {
+    const k = key(`P01-T0${i + 1}`);
+    return { folder: folderOf(k, 'external'), key: k, ...spec };
+  });
+  const done = key('P01-T20'), ok = key('P01-T19');
+  seed(fx.plain, [
+    { folder: folderOf(done, 'done'), key: done, status: 'done' },
+    ...records,
+    { folder: folderOf(ok, 'relative'), key: ok, dependsOn: '[]', deps: [
+      local, `- [일반](${ext}/task.md(v2)/note.md) [자료](${ext}/task.md(backup))`,
+      '- [공백](<C:/task.md notes/plan.md>)',
+    ] },
+  ]);
+  const before = state(fx.plain);
+  const out = runPropose(fx.plain, [...records.map(x => candidate(x.key)), candidate(ok)]);
+  assert.equal(out.exit, 0);
+  assert.deepEqual(evidenceOf(out), Object.fromEntries(records.map(({ key: k }, i) => [
+    `${planX}/${k.taskId}`, { 'after-missing': ev({ values: [`link:${held[i][0]}`] }) },
+  ])));
+  assert.doesNotMatch(JSON.stringify(out.result), /T7[123]/);
+  assert.deepEqual(out.result.streams.flatMap(s => s.tasks.map(x => [x.key, x.after])), [[ok, [done]]]);
+  assert.deepEqual(state(fx.plain), before);
+});
+
+test('declaration link follow-up: an incomplete external link cannot consume a later declaration on its line', () => {
+  const local = '[선행](../T02-beta/task.md)';
+  const malformed = '[문서](https://example.invalid/doc(v2) ';
+  seed(fx.plain, [
+    { folder: folders.A, key: A, deps: [local, `- ${malformed}[선행](/p/task.md)`] },
+    { folder: folders.B, key: B, status: 'done' },
+    { folder: folders.C, key: C, deps: [`- ${malformed}${local}`] },
+    { folder: folders.D, key: D, deps: [`- [문서](<C:/Project Files/doc.md> ${local}`] },
+    { folder: folders.Y, key: Y, deps: ['- 없음', '- [문서](https://example.invalid/doc "보기 (a) T72")'] },
+    { folder: folderOf(key('P01-T05'), 'angle'), key: key('P01-T05'),
+      deps: [local, '- [문서](<https://example.invalid/doc [선행](<C:/Project Files/task.md>)'] },
+  ]);
+  const before = state(fx.plain);
+  const out = runPropose(fx.plain, [A, C, D, Y, key('P01-T05')].map(k => candidate(k)));
+  assert.equal(out.exit, 0);
+  assert.deepEqual(evidenceOf(out), {
+    [`${planX}/P01-T01`]: { 'after-missing': ev({ values: ['link:/…/task.md'] }) },
+    [`${planX}/P01-T05`]: { 'after-missing': ev({ values: ['link:C:/…/task.md'] }) },
+  });
+  const after = out.result.streams.flatMap(s => s.tasks).map(x => [x.key, x.after]);
+  assert.deepEqual(after, [[C, [B]], [D, [B]], [Y, []]]);
+  assert.deepEqual(state(fx.plain), before);
+});
+
+test('declaration link follow-up: recover adjacent declarations only when the outer link is unclosed', () => {
+  const doc = '[자료](https://example.invalid/doc(v2)';
+  const local = '[선행](../T02-beta/task.md)';
+  const remote = '[선행](/p/task.md)';
+  // 닫힘이 없는 표기, 공백을 둔 표기, 올바르게 닫은 표기 모두 뒤의 선행은 독립된 링크다.
+  for (const first of [doc, doc + ' ', doc + ')']) {
+    seed(fx.plain, [
+      { folder: folders.A, key: A, deps: [local, first + remote] },
+      { folder: folders.B, key: B, status: 'done' },
+      { folder: folders.C, key: C, deps: [first + local] },
+      { folder: folders.D, key: D, deps: [first + '[완료 작업][parent]'], changeLog: '[parent]: ../T02-beta/task.md' },
+      { folder: folderOf(key('P01-T05'), 'short'), key: key('P01-T05'),
+        deps: [first + '[parent]'], changeLog: '[parent]: ../T02-beta/task.md' },
+      { folder: folderOf(key('P01-T06'), 'wrong-id'), key: key('P01-T06'),
+        deps: [first + '[P01-T99][parent]'], changeLog: '[parent]: ../T02-beta/task.md' },
+      // 올바르게 닫힌 URL의 질의 안에서는 링크처럼 보이는 값도 주소의 일부다.
+      { folder: folders.Y, key: Y, deps: ['- 없음', '[외부](https://example.invalid/doc?tag=[T72](/p/task.md))'] },
+    ]);
+    const before = state(fx.plain);
+    const out = runPropose(fx.plain, [A, C, D, key('P01-T05'), key('P01-T06'), Y].map(k => candidate(k)));
+    assert.equal(out.exit, 0);
+    assert.deepEqual(evidenceOf(out), {
+      [`${planX}/P01-T01`]: { 'after-missing': ev({ values: ['link:/…/task.md'] }) },
+      [`${planX}/P01-T06`]: { 'after-missing': ev({ values: ['id:P01-T99'] }) },
+    });
+    assert.deepEqual(out.result.streams.flatMap(s => s.tasks.map(x => [x.key, x.after])),
+      [[C, [B]], [D, [B]], [key('P01-T05'), [B]], [Y, []]]);
+    assert.deepEqual(state(fx.plain), before);
+  }
+});
+
+test('declaration link follow-up: a missing outer parenthesis does not expose bracketed address data', () => {
+  const local = '- [선행](../T20-done/task.md)';
+  const task = 'https://reader:sample@example.invalid/task.md';
+  const held = [
+    [`<${task}?fields[a][b]=T72>`, 'https://…/task.md'],
+    [`${task}?fields[a][b]=T72`, 'https://…/task.md'],
+    [`<${task}?filter=[id](private-value)>`, 'https://…/task.md'],
+    [`${task}#field=[id](private-value)`, 'https://…/task.md'],
+    ['<C:/[a][b]/task.md>', 'C:/…/task.md'],
+    ['C:/[a][b]/task.md', 'C:/…/task.md'],
+    ['<https://example.invalid/plan.md?x=1>[선행](/p/task.md)', '/…/task.md'],
+    ['https://example.invalid/path[a][b]/task.md', 'https://…/task.md'],
+    ['C:/[a][b]-v2/task.md', 'C:/…/task.md'],
+    ['C:/[id](subdir)/task.md', 'C:/…/task.md'],
+  ];
+  const records = held.map(([address], i) => {
+    const k = key(`P01-T${String(i + 1).padStart(2, '0')}`);
+    return { folder: folderOf(k, 'brackets'), key: k, deps: [local, `- [자료](${address} [문서](/plan.md)`],
+      changeLog: '[b]: ../T20-done/task.md' };
+  });
+  const control = key('P01-T19'), done = key('P01-T20');
+  seed(fx.plain, [
+    { folder: folderOf(done, 'done'), key: done, status: 'done' },
+    ...records,
+    { folder: folderOf(control, 'control'), key: control, deps: [
+      '- [자료](<https://example.invalid/notes[x](private-value)> ' + local,
+      '- [자료](<https://example.invalid/plan.md?filter=[](/p/task.md)> [문서](/note.md)',
+      '- [자료](https://example.invalid/plan.md?filter=[](/p/task.md) [문서](/note.md)',
+      '- [자료](https://example.invalid/notes[a][b]=T72 [문서](/note.md)',
+      '- [자료](https://example.invalid/notes[parent]=T72 [문서](/note.md)',
+      '- [자료](https://example.invalid/notes[a][b]:T72 [문서](/note.md)',
+      '- [자료](https://example.invalid/[id](memo)/note.md [문서](/note.md)',
+      '- [자료](https://example.invalid/plan.md?filter=[parent] [문서](/note.md)',
+    ], changeLog: '[parent]: /unrelated/task.md' },
+  ]);
+  const before = state(fx.plain);
+  const out = runPropose(fx.plain, [...records.map(x => candidate(x.key)), candidate(control)]);
+  assert.equal(out.exit, 0);
+  assert.doesNotMatch(JSON.stringify(out.result), /id:T72|private-value|reader|sample@/);
+  assert.deepEqual(evidenceOf(out), Object.fromEntries(records.map(({ key: k }, i) => [
+    `${planX}/${k.taskId}`, { 'after-missing': ev({ values: [`link:${held[i][1]}`] }) },
+  ])));
+  assert.deepEqual(out.result.streams.flatMap(s => s.tasks.map(x => [x.key, x.after])), [[control, [done]]]);
+  assert.deepEqual(state(fx.plain), before);
+});
+
+test('declaration link follow-up: path separators in an adjacent label do not hide its destination', () => {
+  const doc = '[자료](https://example.invalid/doc(v2)';
+  const local = '../T02-beta/task.md';
+  const base = `- [선행](${local})`;
+  for (const label of ['API/DB', 'API\\DB', '/p/task.md']) {
+    seed(fx.plain, [
+      { folder: folders.A, key: A, deps: [base, `${doc}[${label}](/p/task.md)`] },
+      { folder: folders.B, key: B, status: 'done' },
+      { folder: folders.C, key: C, deps: [`${doc}[${label}](${local})`] },
+      { folder: folders.D, key: D, deps: [`${doc}[선행][${label}]`], changeLog: `[${label}]: ${local}` },
+      { folder: folders.Y, key: Y, deps: [`${doc}[${label}]`], changeLog: `[${label}]: /p/task.md` },
+    ]);
+    const before = state(fx.plain);
+    const out = runPropose(fx.plain, [A, C, D, Y].map(k => candidate(k)));
+    assert.equal(out.exit, 0);
+    const missing = { 'after-missing': ev({ values: ['link:/…/task.md'] }) };
+    assert.deepEqual(evidenceOf(out), { [`${planX}/P01-T01`]: missing, [`${planY}/P01-T01`]: missing });
+    assert.deepEqual(out.result.streams.flatMap(s => s.tasks.map(x => [x.key, x.after])), [[C, [B]], [D, [B]]]);
+    assert.deepEqual(state(fx.plain), before);
+  }
+});
+
 test('an unclosed fence or a missing Workflow section holds instead of hiding later sections', () => {
   seed(fx.plain, [
     { folder: folders.A, key: A, text: taskDoc({ key: A }).replace('## Workflow', '## Flow') },

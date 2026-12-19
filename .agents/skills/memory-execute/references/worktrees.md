@@ -364,6 +364,8 @@ tasks 항목은 `{key,writes,reads,contracts,integrationRequired}`이다.
    - 아래는 풀지 못한 선언이라 `after-missing`으로 보류한다.
      - 절이 없거나 둘 이상임.
      - `.memory/phases/` 안을 가리키지만 task.md가 아닌 링크(폴더·phase.md 등)나 `.memory/phases/` 밖의 task.md 링크. 풀 수 없는 링크 표기.
+     - 스킴 링크(`https:`·`file:` 등), 드라이브 문자 경로(`C:/` 등), `/`로 시작하는 절대 경로 중 질의(`?`)·조각(`#`) 앞 경로의 마지막 요소가 정확히 `task.md`인 링크. `\`도 경로 구분자로 본다. `//` 뒤 첫 요소는 호스트다. 이 링크는 열거나 선행으로 인정하지 않으며, 링크 글의 ID나 다른 선행 유무와 관계없이 보류한다. 주소 안의 짝이 맞는 괄호와 꺾쇠로 감싼 주소의 공백도 경로로 읽는다. 옛 `Depends On`의 값이 없음 표시로 시작해도 이 링크는 확인한다. 특히 링크 글이 빈 `[](...)`와 단독 `[]`를 구분한다.
+     - 외부 주소의 바깥 닫는 괄호가 빠지면 같은 줄에서 뒤따르는 별도 선행 링크도 확인한다. 꺾쇠로 닫힌 주소 안이나 질의·조각 속의 링크 모양은 별도 선행으로 읽지 않는다. 참조식은 해당 참조 정의가 있어야 한다.
      - 링크한 Task와 다른 링크 글의 Task ID. 링크 밖의 Task ID.
      - Metadata의 옛 `Depends On`에 `[]`·`없음`·`none`이 아닌 값이 있는데, 그 값에 링크 밖의 Task ID가 있거나 Dependencies로 풀린 선행이 아닌 링크가 있음.
      - 풀린 선행도, 위의 풀지 못한 선언도, `[]`·`없음`·`none`으로 시작하는 줄도 없는 절. 체크박스(`- [ ]`)는 없음 표시가 아니다.
@@ -437,7 +439,7 @@ streams 항목은 `{state,tasks,conflicts,space}`이다.
 | `not-pending` | 상태가 `pending`이 아님 | values: 상태 |
 | `writes-unknown`·`contracts-unknown`·`integration-unknown` | 해당 값이 null | 없음 |
 | `invalid-path` | 경로·이름 형식이 틀리거나 `.memory` 아래를 적음 | values: 틀린 요청 값 |
-| `after-missing` | 선행 선언을 풀 수 없음(분석 순서 3) | values: `section:missing`, `section:duplicate`, `section:no-entry`, `link:<링크 대상>`, `id:<Task ID>`, `metadata:Depends On` |
+| `after-missing` | 선행 선언을 풀 수 없음(분석 순서 3) | values: `section:missing`, `section:duplicate`, `section:no-entry`, `link:<링크 대상>`, `id:<Task ID>`, `metadata:Depends On`. 위 스킴·절대 경로의 task.md는 스킴(드라이브 포함)과 그 뒤 또는 맨 앞의 `/`·`//`만 남기고 `…/task.md`를 붙인다(`link:https://…/task.md`, `link:C:/…/task.md`, `link:/…/task.md`). 사용자 정보·질의·조각은 빠지고 링크 글의 ID 근거는 더하지 않는다 |
 | `after-pending` | 후보 밖의 선행 Task가 `done`이 아님 | keys: 그 선행 |
 | `cycle` | 선행이 순환함 | keys: 같은 순환의 Task |
 | `after-held` | 선행 후보가 보류됨 | keys: 보류된 선행 전부(요청 순서와 무관) |

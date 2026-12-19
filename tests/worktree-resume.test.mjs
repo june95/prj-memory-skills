@@ -798,3 +798,84 @@ test('readiness guidance follow-up: a stage judgment tells a prepared root task 
   expectResult(judge(project, 'D', 'stage'), 'blocked', ['not-assigned'], ['D']);
   assert.deepEqual(snapshot([project, y]), before);
 });
+
+test('declaration link follow-up: worker review and execution both notice unresolved external predecessors', () => {
+  const { project, abc, y } = setup();
+  finishLocal(abc, 'A', { commit: false });
+  const relative = T.B.after[0];
+  expectResult(judge(abc, 'B'), 'ready', []);
+  for (const target of ['https://example.invalid/prev/task.md?x=test', '/p/task.md', 'D:/p/task.md']) {
+    // 두 계약이 같아도 선언을 풀 수 없으면 중단해야 한다.
+    for (const space of [project, abc]) writeTask(space, 'B', { after: [relative, target] });
+    const before = snapshot([project, abc, y]);
+    expectResult(judge(abc, 'B', 'review'), 'blocked', ['contract-unreadable'], ['B']);
+    for (const point of ['start', 'stage']) {
+      expectResult(judge(abc, 'B', point), 'blocked', ['contract-unreadable', 'after-unreadable'], ['B']);
+    }
+    assert.deepEqual(snapshot([project, abc, y]), before);
+  }
+  for (const space of [project, abc]) writeTask(space, 'B', {});
+  expectResult(judge(abc, 'B'), 'ready', []);
+  // 루트의 선행 선언만 바뀌어도 worker의 계약 대조는 실패한다.
+  writeTask(project, 'B', { after: [relative, 'file:///p/task.md'] });
+  const before = snapshot([project, abc, y]);
+  expectResult(judge(abc, 'B'), 'blocked', ['contract-unreadable'], ['B']);
+  assert.deepEqual(snapshot([project, abc, y]), before);
+});
+
+test('declaration link follow-up: a participating root holds an assigned task at start and stage without changing records', () => {
+  const { project, y } = setup({ root: true });
+  finishLocal(project, 'A', { commit: false });
+  const original = taskDoc('B');
+  expectResult(judge(project, 'B'), 'ready', []);
+  for (const text of [
+    taskDoc('B', { after: [...T.B.after, 'https://example.invalid/prev/task.md'] }),
+    original.replace('- Type: test', '- Type: test\n- Depends On: [선행](/archive/task.md)'),
+  ]) {
+    put(taskFile(project, 'B'), text);
+    const before = snapshot([project, y]);
+    for (const point of ['start', 'stage']) {
+      expectResult(judge(project, 'B', point), 'blocked', ['after-unreadable'], ['B']);
+    }
+    // 루트는 계약 사본을 비교하지 않고 review는 선행 실행 조건을 확인하기 전에 끝난다.
+    expectResult(judge(project, 'B', 'review'), 'ready', []);
+    assert.deepEqual(snapshot([project, y]), before);
+  }
+  put(taskFile(project, 'B'), original);
+  expectResult(judge(project, 'B'), 'ready', []);
+});
+
+test('declaration link follow-up: both spaces hold truncated destinations and empty-text legacy links', () => {
+  for (const root of [false, true]) {
+    const { project, abc, y } = setup({ root });
+    const spaces = [...new Set([project, abc, y])];
+    finishLocal(abc, 'A', { commit: false });
+    const original = taskDoc('B');
+    const legacy = dest => original.replace('- Type: test', `- Type: test\n- Depends On: ${dest}`);
+    const putBoth = text => {
+      for (const space of new Set([project, abc])) put(taskFile(space, 'B'), text);
+    };
+    putBoth(legacy('[]'));
+    expectResult(judge(abc, 'B'), 'ready', []);
+    for (const text of [
+      legacy('[](https://example.invalid/task.md)'),
+      original.replace('## Dependencies', '## Dependencies\n\n- [문서](https://example.invalid/doc(v2)[API/DB](/p/task.md)'),
+      original.replace('## Dependencies', '## Dependencies\n\n- [문서](https://example.invalid/doc(v2)[API\\DB](/p/task.md)'),
+      original.replace('## Dependencies', '## Dependencies\n\n- [선행](<C:/[a][b]/task.md> [문서](/plan.md)'),
+      original.replace('## Dependencies', '## Dependencies\n\n- [선행](C:/[a][b]/task.md [문서](/plan.md)'),
+      original.replace('## Dependencies', '## Dependencies\n\n- [문서](https://example.invalid/doc(v2)[선행](/p/task.md)'),
+      original.replace('## Dependencies', '## Dependencies\n\n- [문서](https://example.invalid/doc(v2))[선행](/p/task.md)'),
+      original.replace('## Dependencies', '## Dependencies\n\n- [문서](https://example.invalid/doc(v2) [선행](/p/task.md)'),
+      taskDoc('B', { after: [...T.B.after, 'https://example.invalid/a(v2)/task.md'] }),
+      taskDoc('B', { after: [...T.B.after, '<C:/Project Files/task.md>'] }),
+    ]) {
+      putBoth(text);
+      const before = snapshot(spaces);
+      const reasons = root ? ['after-unreadable'] : ['contract-unreadable', 'after-unreadable'];
+      expectResult(judge(abc, 'B'), 'blocked', reasons, ['B']);
+      assert.deepEqual(snapshot(spaces), before);
+    }
+    putBoth(taskDoc('B', { after: [...T.B.after, 'https://example.invalid/task.md(backup)'] }));
+    expectResult(judge(abc, 'B'), 'ready', []);
+  }
+});

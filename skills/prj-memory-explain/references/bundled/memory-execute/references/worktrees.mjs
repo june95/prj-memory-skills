@@ -2256,9 +2256,11 @@ const insideFolder = (folder, file) => {
   return Boolean(relative) && !path.isAbsolute(relative) && relative.split(path.sep)[0] !== '..';
 };
 
+const linkScheme = /^[a-z][a-z0-9+.-]*:/i;
+
 /** 링크 대상 하나를 푼다. 스킴·절대 경로·문서 안 앵커는 null, 풀 수 없는 표기는 broken이다. */
 function linkTarget(target, fromDir) {
-  if (/^[a-z][a-z0-9+.-]*:/i.test(target) || target.startsWith('/') || target.startsWith('#')) return null;
+  if (linkScheme.test(target) || target.startsWith('/') || target.startsWith('#')) return null;
   const hash = target.indexOf('#');
   try {
     const file = path.resolve(fromDir, ...decodeURIComponent(hash < 0 ? target : target.slice(0, hash)).split('/'));
@@ -2286,33 +2288,121 @@ function linkTargets(lines, fromDir) {
   return targets;
 }
 
+const externalAddress = raw => linkScheme.test(raw) || raw.startsWith('/');
+
+/** 외부 주소의 꺾쇠 안에는 공백도 들어간다. 기존 상대 링크의 판독에는 적용하지 않는다. */
+function declarationDefinition(line) {
+  const enclosed = line.match(/^ {0,3}\[([^\]]+)\]:[ \t]*<([^<>]+)>/);
+  return enclosed && externalAddress(enclosed[2]) ? enclosed : line.match(referenceDefinition);
+}
+
+/**
+ * 외부 주소를 첫 괄호나 공백에서 자르면 다른 파일을 task.md로 오인하거나 질의가 링크 밖 ID로 남는다.
+ * 꺾쇠 안은 닫는 꺾쇠까지, 나머지는 짝이 맞는 괄호를 지나 목적지 끝까지 읽는다.
+ */
+function externalDestination(line, start, definitions) {
+  const angleEnd = line[start - 1] === '<' ? line.indexOf('>', start) : -1;
+  const enclosed = angleEnd >= 0 && !line.slice(start, angleEnd).includes('<');
+  let end = enclosed ? angleEnd : start;
+  let segment = start;
+  if (!enclosed) {
+    let depth = 0;
+    for (; end < line.length; end++) {
+      const c = line[end];
+      if (c === '\\' && /[()\\]/.test(line[end + 1])) { end++; continue; }
+      if (/\s/.test(c) || (c === ')' && !depth)) break;
+      // 주소 중간의 [글][정의]나 [글](값)은 폴더 이름일 수 있다. 괄호 안의 구분자는 뒷 링크에 속할 수 있다.
+      if (!depth && (c === '/' || c === '\\')) segment = end + 1;
+      if (c === '(') depth++;
+      if (c === ')') depth--;
+    }
+  }
+  // 닫는 괄호가 빠졌을 때 같은 줄의 다음 링크까지 삼키지 않는다.
+  // 목적지 바로 뒤의 공백과 정상적인 제목, 닫는 괄호만 이 링크에 속한다.
+  const tail = /(?:\s+(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\((?:[^()\\]|\\.)*\)))?\s*\)/y;
+  const stop = end + (enclosed ? 1 : 0);
+  tail.lastIndex = stop;
+  const raw = line.slice(start, end);
+  if (tail.test(line)) return { raw, next: tail.lastIndex };
+  // 꺾쇠가 닫혔으면 바깥 괄호의 유무와 관계없이 주소의 끝을 안다.
+  if (enclosed) return { raw, next: stop };
+
+  // 닫히지 않은 주소에 바로 붙은 독립 링크만 다시 읽는다.
+  // 질의·조각 내부는 재검색하지 않고, 참조식은 실제 정의가 있어야 한다.
+  const pathEnd = start + raw.split(/[?#]/, 1)[0].length;
+  const label = /\[((?:[^[\]]|\[[^[\]]*\])*)\](?:\[([^\]]*)\])?/g;
+  label.lastIndex = start;
+  while (label.lastIndex < pathEnd) {
+    const m = label.exec(line);
+    if (!m || m.index >= pathEnd) break;
+    // 구분자가 링크 글이나 참조 이름 안에 있을 수 있다. 앞 경로에서 끝난 후보만 제외한다.
+    if (label.lastIndex < segment) continue;
+    const next = line[label.lastIndex];
+    const reference = definitions.has(referenceLabel(m[2] || m[1]));
+    if (next === '(' || (reference && next !== '=')) {
+      return { raw: line.slice(start, m.index), next: m.index };
+    }
+  }
+  return { raw, next: stop };
+}
+
+/** 선행 선언의 인라인 링크를 읽고, 링크 밖의 글만 돌려준다. */
+function readInlineDeclarations(line, pattern, add, definitions) {
+  const re = new RegExp(pattern, 'gd');
+  let rest = '', at = 0, match;
+  while ((match = re.exec(line))) {
+    let raw = match.at(-1);
+    if (externalAddress(raw)) {
+      const destination = externalDestination(line, match.indices.at(-1)[0], definitions);
+      raw = destination.raw;
+      re.lastIndex = destination.next;
+    }
+    add(raw, match.length === 3 ? match[1] : '');
+    rest += line.slice(at, match.index) + ' ';
+    at = re.lastIndex;
+  }
+  return rest + line.slice(at);
+}
+
+/** 선행 선언에서만 외부 task.md를 풀지 못한 링크로 남긴다. 실제 대상은 열지 않고 근거에도 주소·질의 원문을 넣지 않는다. */
+function externalTaskLink(raw) {
+  const address = raw.split(/[?#]/, 1)[0].replaceAll('\\', '/');
+  const scheme = linkScheme.exec(address)?.[0] ?? '';
+  const rest = address.slice(scheme.length);
+  const prefix = rest.startsWith('//') ? '//' : rest.startsWith('/') ? '/' : '';
+  // // 뒤의 호스트 이름 자체가 task.md인 경우는 경로가 없다.
+  if (prefix === '//' && !rest.includes('/', 2)) return null;
+  if (rest.slice(rest.lastIndexOf('/') + 1) !== 'task.md') return null;
+  return { raw: `${scheme}${prefix}…/task.md`, broken: true, external: true };
+}
+
 /**
  * 선행 선언 줄들의 링크다. 인라인 링크, 줄 안의 참조 정의, 문서 어딘가의 정의를 쓰는 참조식 링크를 모두 푼다.
- * links는 {target, text(링크 글)}이고, text는 링크를 지운 나머지 글이다. 스킴·절대 경로·문서 안 앵커 링크의 글은 나머지 글로 둔다.
+ * links는 {target, text(링크 글)}이고, text는 링크를 지운 나머지 글이다. 외부 task.md를 제외한 스킴·절대 경로 링크와 문서 안 앵커의 글은 나머지 글로 둔다.
  */
 function declarationTargets(doc, lines, fromDir) {
   const definitions = new Map();
   for (const line of [...[...doc.plain].map(index => doc.lines[index]), ...doc.tails.values()]) {
-    const match = line.match(referenceDefinition);
+    const match = declarationDefinition(line);
     if (match && !definitions.has(referenceLabel(match[1]))) definitions.set(referenceLabel(match[1]), match[2]);
   }
   const links = [];
   const outside = [];
   const add = (raw, text) => {
-    const target = linkTarget(raw, fromDir);
+    const target = linkTarget(raw, fromDir) ?? externalTaskLink(raw);
     if (target) links.push({ target, text });
     else outside.push(text);
   };
   for (const line of lines) {
-    const definition = line.match(referenceDefinition);
+    const definition = declarationDefinition(line);
     if (definition) {
       add(definition[2], definition[1]);
       outside.push(line.slice(definition[0].length));
       continue;
     }
-    let rest = line.replace(fullInlineLink, (_, text, raw) => { add(raw, text); return ' '; });
+    let rest = readInlineDeclarations(line, fullInlineLink, add, definitions);
     // 대괄호가 더 깊어 위 꼴로 못 읽은 링크도 대상은 푼다. 그 링크 글은 나머지 글로 남는다.
-    rest = rest.replace(inlineLink, (_, raw) => { add(raw, ''); return ' '; });
+    rest = readInlineDeclarations(rest, inlineLink, add, definitions);
     // [글][라벨], [라벨][], [라벨] 참조식 링크다. 정의가 없으면 링크가 아니다.
     rest = rest.replace(/\[([^\]]*)\](?:\[([^\]]*)\])?/g, (whole, first, second) => {
       const label = referenceLabel(second || first);
@@ -2461,7 +2551,13 @@ function predecessorsOf(memory, task, cache) {
   if (!list.length && !missing.length && !body.some(line => noneMarker.test(line))) missing.push('section:no-entry');
   // 옛 Metadata의 Depends On은 Dependencies로 풀린 선행과 맞아야 한다.
   for (const value of task.dependsOn) {
-    if (noneMarker.test(value)) continue;
+    if (noneMarker.test(value)) {
+      // 빈 링크 글 []도 없음 표시로 시작한다. 외부 task.md 선언만은 건너뛰지 않는다.
+      for (const { target } of declarationTargets(task.doc, [value], task.dir).links) {
+        if (target.external) resolve(target);
+      }
+      continue;
+    }
     const keys = read([value], 'metadata:Depends On');
     // Depends On의 링크도 Dependencies로 풀린 선행이어야 한다.
     if (keys.some(key => !list.some(item => sameTask(item.key, key)))) missing.push('metadata:Depends On');
