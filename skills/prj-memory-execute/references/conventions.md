@@ -346,7 +346,7 @@ workflow 표는 `Stage | Applicability | Reason / Trigger | Status | Evidence` �
 | :--- | :--- | :--- |
 | reference | 조사·분석 보고 | 제품/공유 정본 수정 |
 | implementation/review-action/refactor | 승인 scope 변경과 최소 검증·보고 | 별도 단계나 커밋·완료·전진 |
-| review | 검토 결과·해당 Task metadata | 제품 수정·review-action |
+| review | 실행 담당만 해당 Task의 `review.md`·Workflow와 최초 검토 및 재리뷰마다 `evidence/`에 새로 만드는 [전체 후보 지문](review.md#review-round-history) | 이전 차수 지문 덮어쓰기·다른 증거 작성·제품 수정·review-action |
 | test | scope 내 테스트 작성/실행·보고 | 선행 구현/리뷰·제품 결함 수정 |
 | design-guide-update/guide-update | 요청 모드의 정본/사용 안내 | 제품 구현 |
 | commit-check | 품질·후보·현재 index 읽기와 판정 | 코드 수정·staging·commit |
