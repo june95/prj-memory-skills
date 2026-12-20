@@ -92,6 +92,9 @@ function makeGit(env) {
       { cwd, env, encoding: 'utf8', windowsHide: true, timeout: 30000 });
     assert.ifError(result.error);
     assert.equal(result.status, 0, args.join(' ') + ': ' + result.stderr);
+    if (args[0] === 'status' || (args[0] === 'worktree' && args[1] === 'remove')) {
+      assert.equal(result.stderr, '', args.join(' '));
+    }
     return result.stdout;
   };
 }
@@ -122,6 +125,8 @@ function newProject(name = `repo${++fx.counter}`, { commitIgnore = true, reflog 
   const dir = path.join(fx.base, name);
   fs.mkdirSync(dir);
   fx.git(dir, 'init', '-q');
+  // Windows에서는 긴 TEMP에서도 성공 사례를 검증한다. 격리 저장소에서만 설정하고 미지원 대조에서는 끈다.
+  if (process.platform === 'win32') fx.git(dir, 'config', '--local', 'core.longpaths', 'true');
   if (!reflog) fx.git(dir, 'config', 'core.logAllRefUpdates', 'false');
   put(path.join(dir, '.gitignore'), '/.memory/\n');
   put(path.join(dir, 'README.md'), 'fixture\n');
@@ -1519,7 +1524,276 @@ test('provision follow-up: a status read of an interrupted worktree that outlast
   assert.deepEqual(spaceTrace(project, second), preparedTrace(baseOid));
 });
 
-test('provision follow-up: a status read that Git cannot start is git-error, and one that Git answers holds only that space as space-changed', () => {
+// Git이 정상 종료해도 표준 오류에 판독 경고가 있을 수 있다. 진단 언어·경로는 결과에 싣지 않는다.
+const pathWarning = 'fixture: unreadable path\n';
+
+for (const issue of ['final warning', 'temporary warning', 'temporary exception']) {
+  test('Git path checks hold only the affected worker before copying any records: ' + issue, () => {
+    const project = newProject();
+    const batch = reserved(project, ['A', 'B']);
+    const { baseOid, spaces: [first, second] } = batchOf(project, batch.batchId);
+    const before = rootState(project);
+    const seed = '.memory.' + JSON.parse(fs.readFileSync(batch.request, 'utf8')).operationId + '.seed';
+    const prefix = issue === 'final warning' ? '.memory/' : seed + '/';
+    const writes = [];
+    let checked;
+    const out = withFs('openSync', original => (file, flags, ...rest) => {
+      if (flags === 'wx' && file.startsWith(path.join(first.path, seed) + path.sep)) writes.push(path.basename(file));
+      return original(file, flags, ...rest);
+    }, () => withSpawn(original => (file, args, options) => {
+      const result = original(file, args, options);
+      const at = args.indexOf('-C');
+      if (at < 0 || args[at + 1] !== first.path || args[at + 2] !== 'check-ignore') return result;
+      const paths = String(options.input).split('\0').slice(0, -1);
+      if (!paths.some(name => name.startsWith(prefix))) return result;
+      checked = { status: result.status, paths, writes: [...writes] };
+      if (issue !== 'temporary exception') return { ...result, stderr: Buffer.from(pathWarning) };
+      // 다른 파일은 무시하되 임시 current.md 한 개만 제외를 해제한다.
+      const fields = result.stdout.toString().split('\0');
+      fields[fields.indexOf(seed + '/current.md') - 1] = '!current.md';
+      return { ...result, stdout: Buffer.from(fields.join('\0')) };
+    }, () => runProvision(project, batch.request)));
+
+    expectBlocked(out, 'space-blocked');
+    assert.deepEqual(spaceRows(out), [['preparing', 'create-failed'], ['prepared', null]]);
+    assert.equal(JSON.stringify(out.result).includes(pathWarning.trim()), false);
+    assert.equal(checked?.status, 0);
+    const expected = issue === 'final warning' ? [] : ['.gitignore'];
+    assert.deepEqual(checked.writes, expected);
+    assert.deepEqual(writes, expected);
+    assert.ok(checked.paths.includes(prefix + 'current.md') && checked.paths.includes(prefix + 'worktrees/identity.json'));
+    if (expected.length) assert.ok(checked.paths.includes(prefix + '.gitignore'));
+    assert.equal(fs.existsSync(path.join(first.path, '.memory')), false);
+    assert.deepEqual(spaceTrace(project, second), preparedTrace(baseOid));
+    expectStored(project, batch.batchId, out);
+
+    const note = path.join(first.path, 'user.txt');
+    put(note, 'keep\n');
+    const again = runProvision(project, batch.request);
+    expectPrepared(again);
+    expectStored(project, batch.batchId, again);
+    assert.deepEqual(spaceTrace(project, first), preparedTrace(baseOid));
+    assert.equal(fs.readFileSync(note, 'utf8'), 'keep\n');
+    assert.deepEqual(rootState(project), before);
+    const registry = registryBytes(project);
+    expectPrepared(runProvision(project, batch.request));
+    assert.deepEqual(registryBytes(project), registry);
+  });
+}
+
+for (const when of ['before lock', 'after lock']) {
+  test('Git path guard: root ignore diagnostics stop preparation ' + when, () => {
+    const { project, batch, worker } = rootFixture();
+    const before = rootState(project);
+    const registry = registryBytes(project);
+    let locked = false;
+    let hit = false;
+    const out = withSpawn(original => (file, args, options) => {
+      const result = original(file, args, options);
+      const at = args.indexOf('-C');
+      if (at < 0 || args[at + 1] !== project || args[at + 2] !== 'check-ignore' || locked !== (when === 'after lock')) return result;
+      hit = result.status === 0 && result.stdout.includes('.memory/worktrees/registry.json');
+      return { ...result, stderr: Buffer.from(pathWarning) };
+    }, () => runProvision(project, batch.request, { onStep(name) { if (name === 'locked') locked = true; } }));
+    assert.ok(hit);
+    assert.equal(locked, when === 'after lock');
+    assert.deepEqual([out.exit, out.result.status, out.result.reason], [2, 'error', 'git-error']);
+    assert.equal(JSON.stringify(out.result).includes(pathWarning.trim()), false);
+    assert.deepEqual(registryBytes(project), registry);
+    assert.deepEqual(leftovers(project), []);
+    assert.equal(branchOf(project), 'main');
+    assert.deepEqual(rootState(project), before);
+    assert.deepEqual(spaceTrace(project, worker), untouchedTrace);
+    expectPrepared(runProvision(project, batch.request));
+  });
+}
+
+for (const marker of [true, false]) {
+  test('Git path guard: recheck exclusions on resume ' + (marker ? 'before deleting the seed rule' : 'after deleting the seed rule'), () => {
+    const project = newProject(undefined, { commitIgnore: false });
+    const exclude = path.join(project, '.git', 'info', 'exclude');
+    put(exclude, '/.memory/\n');
+    const batch = reserved(project, ['A', 'B']);
+    const { baseOid, spaces: [first] } = batchOf(project, batch.batchId);
+    const before = rootState(project);
+    killedAt(project, batch.request, marker ? { step: 'seed-placed' } : { step: 'journal-preparing', nth: 2 });
+    const placed = seededHashes(first.path);
+    assert.equal(fs.existsSync(seedIgnoreOf(first.path)), marker);
+    // 루트의 미추적 .gitignore는 그대로다. worker만 공통 규칙의 보호를 잃는다.
+    put(exclude, '');
+    const held = runProvision(project, batch.request);
+    expectBlocked(held, 'space-blocked');
+    assert.deepEqual(spaceRows(held)[0], ['preparing', marker ? 'create-failed' : 'control-not-ignored']);
+    expectStored(project, batch.batchId, held);
+    assert.deepEqual(seededHashes(first.path), placed);
+    assert.deepEqual(spaceTrace(project, first), preparedTrace(baseOid));
+    if (marker) {
+      // 하위 항목에 적용되는 규칙은 임시 * 때문에 최종 효력을 입증할 수 없다.
+      put(exclude, '/.memory/*\n');
+      const masked = runProvision(project, batch.request);
+      expectBlocked(masked, 'space-blocked');
+      assert.deepEqual(spaceRows(masked), [['preparing', 'create-failed'], ['prepared', null]]);
+      assert.deepEqual(seededHashes(first.path), placed);
+    }
+    put(exclude, marker ? '/.memory/\n' : '/.memory/*\n');
+    // 폴더 자체의 무시와 보호 파일이 이미 없는 경우의 상태 조회도 경고를 무시하지 않는다.
+    let warnedAt;
+    const warned = withSpawn(original => (file, args, options) => {
+      const result = original(file, args, options);
+      const at = args.indexOf('-C');
+      if (at < 0 || args[at + 1] !== first.path) return result;
+      if (marker ? args[at + 2] !== 'check-ignore' : !args.includes('--untracked-files=all')) return result;
+      warnedAt = [args[at + 2], result.status];
+      return { ...result, stderr: Buffer.from(pathWarning) };
+    }, () => runProvision(project, batch.request));
+    assert.deepEqual(warnedAt, [marker ? 'check-ignore' : 'status', 0]);
+    expectBlocked(warned, 'space-blocked');
+    assert.deepEqual(spaceRows(warned)[0], ['preparing', 'create-failed']);
+    assert.deepEqual(seededHashes(first.path), placed);
+    if (marker) {
+      // 재개 중 제어 폴더가 링크로 보이면 그 아래 신원으로 보호 파일을 지울 수 없다.
+      let observed = false;
+      const linked = withFs('lstatSync', original => (file, ...args) => {
+        if (file !== path.join(first.path, '.memory', 'worktrees')) return original(file, ...args);
+        observed = true;
+        return { isSymbolicLink: () => true };
+      }, () => runProvision(project, batch.request));
+      assert.ok(observed);
+      expectBlocked(linked, 'space-blocked');
+      assert.deepEqual(spaceRows(linked)[0], ['preparing', 'space-changed']);
+      assert.deepEqual(seededHashes(first.path), placed);
+    }
+    const again = runProvision(project, batch.request);
+    expectPrepared(again);
+    expectStored(project, batch.batchId, again);
+    assert.deepEqual(seededHashes(first.path), Object.fromEntries(Object.entries(placed).filter(([name]) => name !== '.gitignore')));
+    assert.deepEqual(rootState(project), before);
+  });
+}
+
+for (const situation of ['lost exclusion', 'warning', 'already applied']) {
+  test('Git path journal: recheck only workers awaiting their final registry update on ' + situation, () => {
+    const project = newProject(undefined, { commitIgnore: false });
+    const exclude = path.join(project, '.git', 'info', 'exclude');
+    put(exclude, '/.memory/\n');
+    const batch = reserved(project, ['A', 'B']);
+    const applied = situation === 'already applied';
+    killedAt(project, batch.request, { step: applied ? 'applied' : 'journal-prepared', nth: 2 });
+    const control = path.join(project, '.memory', 'worktrees');
+    const journal = journalOf(project);
+    assert.equal(journal.step, 'prepared');
+    const pending = path.join(control, '.registry.json.' + journal.operationId + '.pending');
+    const registry = registryBytes(project);
+    const target = applied ? registry : fs.readFileSync(pending);
+    const lock = fs.readFileSync(path.join(control, 'writer.lock'));
+    const { baseOid, spaces: [first, second] } = batchOf(project, batch.batchId);
+    assert.equal(second.state, applied ? 'prepared' : 'preparing');
+    assert.equal(JSON.parse(target).batches[0].spaces[1].state, 'prepared');
+    const records = seededHashes(second.path);
+    const before = rootState(project);
+    let queried = false;
+    if (situation === 'lost exclusion') put(exclude, '');
+    const out = withSpawn(original => (file, args, options) => {
+      const result = original(file, args, options);
+      const at = args.indexOf('-C');
+      if (at < 0 || args[at + 1] !== second.path || args[at + 2] !== 'check-ignore') return result;
+      if (situation === 'lost exclusion') return result;
+      queried = true;
+      return { ...result, stderr: Buffer.from(pathWarning) };
+    }, () => runProvision(project, batch.request));
+    if (applied) {
+      expectPrepared(out);
+      assert.equal(queried, false);
+    } else {
+      if (situation === 'warning') {
+        assert.ok(queried);
+        assert.deepEqual([out.exit, out.result.status, out.result.reason], [2, 'error', 'git-error']);
+        assert.equal(JSON.stringify(out.result).includes(pathWarning.trim()), false);
+      } else {
+        expectBlocked(out, 'external-change');
+      }
+      assert.deepEqual(registryBytes(project), registry);
+      assert.deepEqual(journalOf(project), journal);
+      assert.deepEqual(fs.readFileSync(pending), target);
+      assert.deepEqual(fs.readFileSync(path.join(control, 'writer.lock')), lock);
+      assert.deepEqual(seededHashes(second.path), records);
+      put(exclude, '/.memory/\n');
+      expectPrepared(runProvision(project, batch.request));
+    }
+    assert.deepEqual(registryBytes(project), target);
+    assert.deepEqual(leftovers(project), []);
+    assert.deepEqual(spaceTrace(project, first), preparedTrace(baseOid));
+    assert.deepEqual(spaceTrace(project, second), preparedTrace(baseOid));
+    assert.deepEqual(seededHashes(second.path), records);
+    assert.deepEqual(rootState(project), before);
+  });
+}
+
+test('Git path checks protect a long seed and allow removal and retry with supported paths', () => {
+  // 임시 .gitignore까지 260자 이상인 실제 연결 작업 트리다. 제품 코드는 길이로 판정하지 않는다.
+  const project = newProject('long-path'.padEnd(Math.max(0, 126 - fx.base.length), 'x'));
+  const batch = reserved(project, ['A', 'B']);
+  const { baseOid, spaces: [first] } = batchOf(project, batch.batchId);
+  const seed = '.memory.' + JSON.parse(fs.readFileSync(batch.request, 'utf8')).operationId + '.seed';
+  const temp = path.join(first.path, seed);
+  assert.ok(path.join(temp, '.gitignore').length >= 260);
+  const before = rootState(project);
+  if (process.platform === 'win32') {
+    // 이 격리 저장소에서만 긴 경로 지원을 끈다. 브랜치와 폴더는 남기되 기록은 하나도 복사하지 않는다.
+    fx.git(project, 'config', '--local', 'core.longpaths', 'false');
+    const held = runProvision(project, batch.request);
+    expectBlocked(held, 'space-blocked');
+    assert.deepEqual(spaceRows(held), [['preparing', 'create-failed'], ['preparing', 'create-failed']]);
+    assert.deepEqual(fs.readdirSync(temp), ['.gitignore']);
+    assert.equal(fs.existsSync(path.join(first.path, '.memory')), false);
+    expectStored(project, batch.batchId, held);
+    fx.git(project, 'config', '--local', 'core.longpaths', 'true');
+  }
+  killedAt(project, batch.request, { step: 'seed-written' });
+  assert.ok(fs.existsSync(path.join(temp, 'current.md')));
+  assert.equal(fx.git(first.path, 'status', '--porcelain=v1', '--untracked-files=all'), '');
+  killedAt(project, batch.request, { step: 'seed-placed' });
+  assert.deepEqual(spaceTrace(project, first), preparedTrace(baseOid));
+  assert.equal(fs.realpathSync.native(first.path), first.path);
+  assert.equal(path.dirname(first.path), path.join(spacesFolder(project), batch.batchId));
+  assert.equal(branchOf(first.path), first.branch);
+  assert.equal(headOf(first.path), baseOid);
+  const listing = fx.git(first.path, 'status', '--porcelain=v1', '--ignored', '--untracked-files=all');
+  assert.ok(listing.includes('!! .memory/current.md'));
+  fx.git(project, 'worktree', 'remove', first.path);
+  assert.deepEqual(spaceTrace(project, first), { ...untouchedTrace, branch: baseOid });
+  const again = runProvision(project, batch.request);
+  expectPrepared(again);
+  expectStored(project, batch.batchId, again);
+  assert.deepEqual(spaceTrace(project, first), preparedTrace(baseOid));
+  assert.deepEqual(rootState(project), before);
+});
+
+test('Git path diagnostics on a clean root status prevent switching or preparing workers', () => {
+  const project = newProject();
+  const batch = reserved(project, ['A', 'B'], { root: true });
+  const [, worker] = batchOf(project, batch.batchId).spaces;
+  const before = rootState(project);
+  const registry = registryBytes(project);
+  let clean;
+  const out = withSpawn(original => (file, args, options) => {
+    const result = original(file, args, options);
+    const at = args.indexOf('-C');
+    if (at < 0 || args[at + 1] !== project || args[at + 2] !== 'status') return result;
+    clean = [result.status, result.stdout.length];
+    return { ...result, stderr: Buffer.from(pathWarning) };
+  }, () => runProvision(project, batch.request));
+  assert.deepEqual(clean, [0, 0]);
+  assert.deepEqual([out.exit, out.result.status, out.result.reason], [2, 'error', 'git-error']);
+  assert.equal(JSON.stringify(out.result).includes(pathWarning.trim()), false);
+  assert.deepEqual(registryBytes(project), registry);
+  assert.equal(branchOf(project), 'main');
+  assert.deepEqual(rootState(project), before);
+  assert.deepEqual(spaceTrace(project, worker), untouchedTrace);
+  expectPrepared(runProvision(project, batch.request));
+});
+
+test('provision follow-up: a status read that Git cannot start is git-error, and one that Git answers holds only that space as space-changed (including Git path warnings)', () => {
   const nothing = Buffer.alloc(0);
   const cases = [
     ['cannot start', { error: Object.assign(new Error('spawnSync git ENOENT'), { code: 'ENOENT' }), status: null, stdout: nothing, stderr: nothing }, null],
@@ -1528,6 +1802,7 @@ test('provision follow-up: a status read that Git cannot start is git-error, and
     ['non-zero exit', { status: 128, stdout: nothing, stderr: Buffer.from('fatal\n') }, 'space-changed'],
     // 시간 제한이 아닌 신호로 끝났다(예: 사용자가 멈춤). Git이 답하지 못했지만 실행은 됐으므로 0이 아닌 exit와 같이 본다.
     ['ended by a signal', { status: null, signal: 'SIGTERM', stdout: nothing, stderr: nothing }, 'space-changed'],
+    ['warning without changes', { status: 0, stdout: nothing, stderr: Buffer.from(pathWarning) }, 'space-changed'],
     ['reported change', { status: 0, stdout: Buffer.from(' M README.md\0'), stderr: nothing }, 'space-changed'],
   ];
   for (const [label, answer, reason] of cases) {

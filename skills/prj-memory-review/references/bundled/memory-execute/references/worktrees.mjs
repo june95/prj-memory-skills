@@ -174,7 +174,8 @@ function runGit(cwd, args, input, timeout = gitTimeout, reflogAction) {
   let stdout;
   try { stdout = strictText.decode(result.stdout); }
   catch { throw fail('git-error'); }
-  return { status: result.status, stdout };
+  // 준비 중 상태·무시 규칙 판독은 정상 종료라도 진단이 있으면 신뢰하지 않는다. 원문은 전달하지 않는다.
+  return { status: result.status, stdout, hasDiagnostics: result.stderr?.length !== 0 };
 }
 
 const nativeSeparators = value => process.platform === 'win32' ? value.replaceAll('/', '\\') : value;
@@ -558,7 +559,7 @@ function declaresShareException(file, stat, pin) {
  * 검사한 `.memory/project.md`의 있음/없음, 파일 지문과 내용 지문을 pin.policy에 남긴다. 판별을 끝내기 전 그대로인지 다시 본다.
  * project.md는 그 공간의 폴더가 고정한 그대로인지 대조한 뒤에만 연다(다른 프로젝트로 바뀐 경로를 읽지 않는다).
  */
-function checkLocalPolicy(pin) {
+function checkLocalPolicy(pin, preparing = false) {
   const { workspace: project, name: controlFile } = pin;
   // 대소문자만 다른 index 표기(.MEMORY/…)도 같은 기록으로 본다. 분할 인덱스에서는 Git이 index를 읽으며 공유 인덱스 파일의
   // 수정 시각을 갱신할 수 있다. 선택적 잠금을 꺼도 일어나는 이 갱신만 예외다. 파일 내용·인덱스 항목·refs는 그대로다.
@@ -573,7 +574,10 @@ function checkLocalPolicy(pin) {
   if (stat && !stat.isSymbolicLink() && !stat.ino) throw fail('unreadable-control');
   pin.policy = { file, stat, digest: null };
   if (stat && declaresShareException(file, stat, pin)) throw hold('share-exception');
-  if (!controlIgnored(project, '.memory/worktrees/' + controlFile)) throw hold('control-not-ignored');
+  const record = '.memory/worktrees/' + controlFile;
+  // 준비의 잠금 전후에는 정상 종료와 함께 온 진단도 실패로 보는 준비용 판독을 쓴다.
+  const ignored = preparing ? allIgnored(project, [record]) : controlIgnored(project, record);
+  if (!ignored) throw hold('control-not-ignored');
 }
 
 /**
@@ -802,6 +806,11 @@ function rootRegistry(rootPath, location, listed) {
  *   detail은 도우미 안에서만 쓰는 확인한 루트 경로와 batchId다. 출력에는 옮기지 않는다.
  */
 export function inspect(args) {
+  return inspectSpace(args, false);
+}
+
+/** 준비 진입과 잠금 뒤의 루트 판별에만 엄격한 무시 판독을 적용한다. */
+function inspectSpace(args, preparing) {
   try {
     if (args.length !== 2 || args[0] !== 'inspect' || typeof args[1] !== 'string' || args[1].includes('\0') || !path.isAbsolute(args[1])) throw fail('usage');
     const project = inputPath(args[1]);
@@ -836,7 +845,7 @@ export function inspect(args) {
     if (!name) throw hold('control-incomplete');
     const pin = pinControl(project, control, name, projectStat, early);
     // 기록 형식보다 로컬 보호(추적·공유 예외·ignore)를 먼저 확인한다.
-    checkLocalPolicy(pin);
+    checkLocalPolicy(pin, preparing && name === 'registry.json');
     // 입력 자신도 자기 Git 작업 목록에 글자 그대로 있어야 한다(옮긴 뒤 복구하지 않았거나 복사한 공간 등).
     // 입력이 쓰는 Git 관리 폴더도 목록의 그 등록과 서로 가리켜야 한다(다른 공간의 관리 정보를 가리키는 .git 등).
     const listed = listedWorktrees(project);
@@ -4111,32 +4120,39 @@ const trackedStatusArgs = ['status', '--porcelain=v1', '-z', '--untracked-files=
 /** 추적 파일의 변경·staged 변경·병합 충돌이 없으면 true다. */
 function trackedClean(cwd) {
   const result = git(cwd, trackedStatusArgs);
-  if (result.status !== 0) throw fail('git-error');
+  if (result.status !== 0 || result.hasDiagnostics) throw fail('git-error');
   return result.stdout === '';
 }
 
 /**
  * 중단된 worker 공간의 추적 파일 상태다(공간별 판정의 preparing). trackedClean과 같은 판독이다. 변경이 없으면 true다.
- * Git이 변경을 보고했거나(출력이 한도를 넘은 경우 포함) 0이 아닌 exit나 신호로 끝났으면 false이고, 그 공간은 space-changed다.
+ * 변경·표준 오류 진단·출력 한도 초과·0이 아닌 exit·신호 종료는 false이고, 그 공간은 space-changed다.
  * ENOBUFS 외의 실행 오류(시작 실패·시간 제한 초과 등)는 준비 처리 순서 6(공간별 판정)에서 실행 전체가 git-error로 끝난다.
  */
 function interruptedClean(cwd) {
   const result = spawnGit(cwd, trackedStatusArgs, undefined, gitTimeout);
   if (result.error && result.error.code !== 'ENOBUFS') throw fail('git-error');
-  return !result.error && result.status === 0 && result.stdout.length === 0;
+  return !result.error && result.status === 0 && result.stdout.length === 0 && result.stderr.length === 0;
 }
 
 /** 경로들이 모두 Git ignore 대상인지 본다. controlIgnored와 같은 판독을 한 번의 Git 실행으로 한다. */
 function allIgnored(cwd, files) {
   const result = git(cwd, ['check-ignore', '-v', '-n', '-z', '--no-index', '--stdin'], files.map(file => file + '\0').join(''));
-  if (result.status !== 0 && result.status !== 1) throw fail('git-error');
+  if (result.hasDiagnostics || (result.status !== 0 && result.status !== 1)) throw fail('git-error');
   const fields = result.stdout.split('\0');
   if (fields.length !== files.length * 4 + 1 || fields.at(-1) !== '') throw fail('git-error');
-  return files.every((file, index) => {
-    const [source, , pattern, name] = fields.slice(index * 4, index * 4 + 4);
+  let ignored = true;
+  for (const [index, file] of files.entries()) {
+    const [source, line, pattern, name] = fields.slice(index * 4, index * 4 + 4);
     if (name !== file) throw fail('git-error');
-    return Boolean(source) && Boolean(pattern) && !pattern.startsWith('!');
-  });
+    if (!source && !line && !pattern) {
+      ignored = false;
+      continue;
+    }
+    if (!source || !line || !pattern || result.status !== 0) throw fail('git-error');
+    if (pattern.startsWith('!')) ignored = false;
+  }
+  return ignored;
 }
 
 /** 조회할 수 없으면 있는 것으로 본다. */
@@ -4494,8 +4510,11 @@ function judgeRoot(env, space) {
 /** 놓인 `.memory`의 신원이 이 공간의 것인지 본다. */
 function seededAs(env, batch, space) {
   let bytes;
-  try { bytes = readPlain(path.join(space.path, '.memory', 'worktrees', 'identity.json'), recordLimit, () => broken('unreadable-control')); }
-  catch { return false; }
+  try {
+    const control = path.join(space.path, '.memory', 'worktrees');
+    rejectLinks(control);
+    bytes = readPlain(path.join(control, 'identity.json'), recordLimit, () => broken('unreadable-control'));
+  } catch { return false; }
   const value = bytes && parseStrict(bytes, identityKeys);
   return Boolean(value) && value.rootId === env.rootId && value.rootPath === env.project && value.batchId === batch.batchId &&
     value.workspaceId === space.workspaceId && value.role === 'worker';
@@ -4504,6 +4523,12 @@ function seededAs(env, batch, space) {
 /** 임시 폴더를 Git이 통째로 무시하게 두는 파일이다(흔한 `/.memory/` 규칙은 임시 폴더 이름에 맞지 않는다). */
 const seedIgnoreName = '.gitignore';
 const seedIgnoreBytes = Buffer.from('*\n');
+
+/** 제거할 수 있는 임시 규칙과 같은 종류·크기·내용인지 확인한다. */
+function isSeedIgnore(file) {
+  const stat = lstat(file);
+  return stat?.isFile() && stat.size === seedIgnoreBytes.length && fs.readFileSync(file).equals(seedIgnoreBytes);
+}
 
 /**
  * 놓인 `.memory`에 남은 임시 폴더의 ignore 파일을 지운다. 지우는 것은 준비가 둔 내용 그대로인 것(링크 아닌 일반 파일, 내용 `*` 한 줄
@@ -4514,8 +4539,7 @@ const seedIgnoreBytes = Buffer.from('*\n');
 function dropSeedIgnore(target) {
   const file = path.join(target, seedIgnoreName);
   try {
-    const stat = lstat(file);
-    if (!stat || !stat.isFile() || stat.size !== seedIgnoreBytes.length || !fs.readFileSync(file).equals(seedIgnoreBytes)) return true;
+    if (!isSeedIgnore(file)) return true;
     fs.unlinkSync(file);
     return true;
   } catch {
@@ -4526,11 +4550,12 @@ function dropSeedIgnore(target) {
 
 /**
  * 새 `.memory`를 이 요청 이름의 임시 폴더에 다 만든 뒤 이름을 바꿔 한 번에 둔다. 임시 폴더에는 먼저 그 폴더 전체를 무시하는 ignore 파일을
- * 두고, 이름을 바꾼 뒤 지운다(dropSeedIgnore). 그 파일을 지우지 못하면 false다. 남은 같은 이름의 임시 폴더는 이 요청이 만든 것이므로
- * 지우고 다시 만든다.
+ * 두고 실제 무시 여부를 확인한 뒤에만 기록을 쓴다. 무시되지 않거나 이름을 바꾼 뒤 그 파일을 지우지 못하면 false다.
+ * 남은 같은 이름의 임시 폴더는 이 요청이 만든 것이므로 지우고 다시 만든다.
  */
 function writeSeed(ctx, space, files) {
-  const temp = path.join(space.path, `.memory.${ctx.request.operationId}.seed`);
+  const name = `.memory.${ctx.request.operationId}.seed`;
+  const temp = path.join(space.path, name);
   const target = path.join(space.path, '.memory');
   const stat = lstat(temp);
   if (stat) {
@@ -4539,6 +4564,8 @@ function writeSeed(ctx, space, files) {
   }
   fs.mkdirSync(temp);
   writeNew(path.join(temp, seedIgnoreName), seedIgnoreBytes);
+  // Windows의 긴 경로에서는 Node가 쓴 .gitignore를 Git이 읽지 못할 수 있다. 최종 .memory 판독으로 대신할 수 없다.
+  if (!allIgnored(space.path, [seedIgnoreName, ...files.keys()].map(file => `${name}/${file}`))) return false;
   for (const [relative, bytes] of files) {
     const file = path.join(temp, ...relative.split('/'));
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -4549,6 +4576,20 @@ function writeSeed(ctx, space, files) {
   fs.renameSync(temp, target);
   ctx.step('seed-placed', { workspaceId: space.workspaceId });
   return dropSeedIgnore(target);
+}
+
+/**
+ * 이미 놓인 기록의 보호 여부만 확인한다. 임시 * 규칙이 자식 경로의 결과를 가리므로 끝에 / 없이 폴더 자체를 묻는다.
+ * 폴더 전체가 무시되지 않으면 보호 파일을 먼저 지워서 시험하지 않는다. 제거할 규칙이 없을 때만 개별 파일 상태를 본다.
+ */
+function placedSeedIssue(cwd) {
+  if (allIgnored(cwd, ['.memory'])) return null;
+  try {
+    if (isSeedIgnore(path.join(cwd, '.memory', seedIgnoreName))) return 'create-failed';
+  } catch { return 'create-failed'; }
+  const result = git(cwd, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--', '.memory']);
+  if (result.status !== 0 || result.hasDiagnostics) throw fail('git-error');
+  return result.stdout === '' ? null : 'control-not-ignored';
 }
 
 /** worker 공간을 만든다. 마치면 null, 보류하면 그 사유다. */
@@ -4567,7 +4608,8 @@ function prepareWorker(ctx, env, batch, item) {
   if (tracked.stdout !== '') return 'tracked-memory';
   if (presentOrUnknown(path.join(space.path, '.memory'))) {
     if (!seededAs(env, batch, space)) return 'space-changed';
-    // 이름을 바꾼 직후 멈췄으면 임시 폴더의 ignore 파일이 남아 있다. 지우지 못하면 마치지 않는다.
+    const issue = placedSeedIssue(space.path);
+    if (issue) return issue;
     return dropSeedIgnore(path.join(space.path, '.memory')) ? null : 'create-failed';
   }
   if (!item.seed) return 'create-failed';
@@ -4625,26 +4667,41 @@ function writeProvision(ctx, registry, value) {
 }
 
 /**
- * 중단된 마지막 registry 교체가 루트를 처음 prepared로 바꿀 때만 전환 근거를 다시 본다.
+ * 중단된 마지막 registry 교체에서 처음 prepared가 될 공간만 읽기 전용으로 다시 확인한다.
  * 이미 교체했거나 worker 상태만 반영하는 journal에는 루트의 전환을 요구하지 않는다.
  */
-function checkPendingRoot(ctx, target) {
+function checkPendingSpaces(ctx, target) {
   const { control, request } = ctx;
   const { value, bytes } = readRegistry(control);
   const current = digest(bytes);
   if (current === target.after) return;
   if (current !== target.before) throw blocked('external-change');
-  const root = checkRegistry(value);
-  if (root?.state !== 'reserved') return;
+  checkRegistry(value);
   const missing = () => blocked('recovery-data-missing');
   const pending = readPlain(pendingPath(path.join(control, 'registry.json'), request.operationId), recordLimit, missing);
   if (!pending || digest(pending) !== target.after) throw missing();
   const next = parseStrict(pending, registryKeys);
   if (!next) throw missing();
-  if (checkRegistry(next)?.state !== 'prepared') return;
+  checkRegistry(next);
+  // pending은 상태 변화만 가려내는 데 쓴다. 조회할 경로는 현행 registry의 승인된 배정에서 가져온다.
+  const prepared = new Set(next.batches.flatMap(batch => batch.spaces)
+    .filter(space => space.state === 'prepared').map(space => space.workspaceId));
+  const finishing = value.batches.flatMap(batch => batch.spaces)
+    .filter(space => space.state !== 'prepared' && prepared.has(space.workspaceId));
+  if (!finishing.length) return;
   const { batch, env } = provisionInputs(ctx, value);
-  if (!batch.spaces.includes(root)) throw blocked('request-mismatch');
-  if (judgeRoot(env, root).go !== 'switched') throw blocked('external-change');
+  if (finishing.some(space => !batch.spaces.includes(space))) throw blocked('request-mismatch');
+  for (const space of finishing) {
+    if (space.role === 'root') {
+      if (space.state !== 'reserved' || judgeRoot(env, space).go !== 'switched') throw blocked('external-change');
+      continue;
+    }
+    if (space.role !== 'worker' || space.state !== 'preparing') throw blocked('external-change');
+    const item = judgeWorker(env, batch, space);
+    if (item.go !== 'seed' || item.seed !== null || !seededAs(env, batch, space) || placedSeedIssue(space.path)) {
+      throw blocked('external-change');
+    }
+  }
 }
 
 /** 이 요청의 끝나지 않은 journal을 관문의 중단과 복구 규칙으로 마치거나 버린다(준비 처리 순서 3). */
@@ -4660,7 +4717,7 @@ function recoverProvision(ctx) {
       journal.targets[0].path !== provisionTarget) throw blocked('request-mismatch');
   if (journal.step === 'prepared') {
     ctx.phase = 'prepared';
-    checkPendingRoot(ctx, journal.targets[0]);
+    checkPendingSpaces(ctx, journal.targets[0]);
     finishProvision(ctx, journal);
   } else if (journal.step === 'preparing') {
     // 아직 registry가 바뀌지 않았다. 이 요청의 pending과 journal을 지운다.
@@ -4688,7 +4745,7 @@ function spaceRow(env, space, item) {
   return row;
 }
 
-/** 새 준비와 루트 등록 복구에 같은 배정·승인·기준 커밋 확인을 적용한다. */
+/** 새 준비와 최종 등록 복구에 같은 배정·승인·기준 커밋 확인을 적용한다. */
 function provisionInputs(ctx, value) {
   const { project, memory, control, request } = ctx;
   const { batch, base } = provisionBatch(value, request, ctx.rootId);
@@ -4704,7 +4761,7 @@ function provisionInputs(ctx, value) {
 /** 잠금을 잡은 뒤의 준비다(준비 처리 순서 3~10). */
 function provisionLocked(ctx) {
   const { project, control } = ctx;
-  const identity = inspect(['inspect', project]);
+  const identity = inspectSpace(['inspect', project], true);
   if (identity.exit !== 0) throw identity.exit === 1 ? blocked(identity.result.reason) : broken(identity.result.reason);
   if (identity.result.mode !== 'root' || identity.result.rootId !== ctx.rootId) throw blocked('not-root');
   recoverProvision(ctx);
@@ -4762,7 +4819,7 @@ export function provision(args, hooks = {}) {
     const request = readProvisionRequest(args[2]);
     batchId = request.batchId;
     ctx.request = request;
-    const identity = inspect(['inspect', ctx.project]);
+    const identity = inspectSpace(['inspect', ctx.project], true);
     if (identity.exit !== 0) throw identity.exit === 1 ? blocked(identity.result.reason) : broken(identity.result.reason);
     if (identity.result.mode === 'single') throw blocked('not-managed');
     if (identity.result.mode !== 'root') throw blocked('not-root');
