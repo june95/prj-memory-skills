@@ -192,7 +192,7 @@ Wiki는 명시한 로컬 Markdown·텍스트의 출처 보존·누적 주제·�
 | Blueprint Revision | integer >= 1 | scope·구현 계약·완료 조건·검증 의무 변경 시 증가 |
 | Type | string | 기능, 버그, 리팩터, 문서, 테스트, 조사, 작업 등; 가능한 값은 직접 추론 |
 | Source | string 또는 경로·URL 목록 | 요청·이슈·확정 결정·근거; 외부 tracker는 선택적 |
-| Dependencies | 선행 Task마다 그 task.md 링크(링크 글에 그 Task ID) | 없는 경우 `[]`; 선행 Task 완료 확인. 선행이 아닌 Task는 ID로 적지 않는다. 링크 밖의 Task ID는 [병렬 배정 제안](worktrees.md#proposal)이 풀지 못한 선언으로 보류한다 |
+| Dependencies | 실제 선행마다 그 task.md 상대 링크(글에 Task ID)와 필요한 결과 | 없으면 `[]`. 선행 완료를 확인한다. 실행 순서·후속 링크는 Plan의 `Dependencies and Sequencing`에 둔다. 링크 밖의 Task ID는 [병렬 배정 제안](worktrees.md#proposal)이 풀지 못한다. [등록 경고](commit-check.md#선행-선언-경고)를 확인한다 |
 | Project Guide Alignment | `Compliant / Approved Design Change / Blocked` | 승인된 설계 변경에는 승인 근거와 영향 정본 기록 |
 | Commit Policy | `auto / none / check_only` | 기본 auto; 사용자의 명시적 지시 우선 |
 | Stage | 아래 Stage enum 또는 Workflow 표에 선언한 커스텀 단계([Workflow](#workflow)) | workflow에 단계별 1행 |

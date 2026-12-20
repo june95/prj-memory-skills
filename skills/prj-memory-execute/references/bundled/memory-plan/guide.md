@@ -34,7 +34,7 @@ description: Create or extend a .memory Plan with Phase and independently execut
 | Constraints | 작업별 Must / Must Not: 책임·재사용·필요한 금지 사항; 적용 없음이면 짧은 이유. 실행 중 사용자 승인이 필요한 행동이 있을 때만 Ask First |
 | Decision Summary / Alignment | 확정 선택·코드 사실, 실제 정본·승인/보존 경계 |
 | Bug Investigation | 버그 Task만 기존 [조사 근거](../../conventions.md#bug-investigation) 재사용; 재현할 수 있으면 수정 전 실패 테스트, 불가하면 사유 |
-| Dependencies | 선행 Task마다 task.md 링크(링크 글에 그 Task ID)·필요 결과. 선행이 아닌 Task는 ID로 적지 않음 |
+| Dependencies | 실제 선행 Task마다 task.md 상대 링크(링크 글에 그 Task ID)와 필요한 결과. 실행 순서와 후속 링크는 Plan의 `Dependencies and Sequencing`에 둔다 |
 | Implementation | path::symbol/문서 heading, 목적·new/modify/read-only, 독립 I01/I02; 새 기능·화면은 공통 계획 규약의 재사용 조사·판단 근거 |
 | Signatures / Data / Flow | 공유 경계의 정확 타입·필드·기본값·nullable·관계·중요 흐름·오류·반환; 계약에 필수인 내부 선택만 고정 |
 | Acceptance Criteria | Task 안에서 고유한 AC ID와 그 Task의 관찰 가능한 완료 기준. 다른 Task의 계약을 목적·범위 대조 없이 복제하지 않음 |
@@ -80,7 +80,7 @@ review 적용·생략과 보안 전담 리뷰 추가는 [Review Applicability](.
 
 1. [Paths](../../conventions.md#paths)에 맞춰 Plan(목표·scope·순서) → Phase(Tasks·실제 집계) → Task(상세 계약)를 작성한다. 독립 Decision ID의 기존 문서를 링크하며 같은 Plan/Task 계약을 별도 plan-N에 복제하지 않는다.
 2. 초기 Task는 pending/Revision 1이며 첫 적용 단계로 재개 위치를 지정한다. reference를 새 결론이 대체하면 원 근거를 보존하며 의미 변경의 Revision/증거 영향은 공통 규약을 적용한다.
-3. task.md마다 쓴 뒤 [Task 기록 검사](../../commit-check.md#task-기록-검사)를 registration 모드로 실행한다. 찾은 문제는 task.md를 고쳐 다시 실행하고, 모든 새 task.md가 exit 0이 되기 전에는 계획 완료로 보고하지 않는다. exit 2이거나 실행하지 못하면 원인과 함께 계획 미완료로 보고한다.
+3. task.md마다 쓴 뒤 [Task 기록 검사](../../commit-check.md#task-기록-검사)를 registration 모드로 실행한다. 오류는 task.md를 고쳐 재검사한다. exit 0이어도 [선행 선언 경고](../../commit-check.md#선행-선언-경고)가 가리킨 줄을 대조한다. 실제 선행만 남기고 순서 설명을 옮긴 뒤 다시 검사한다. 모든 새 task.md가 exit 0이 되기 전에는 계획 완료로 보고하지 않는다. exit 2이거나 실행하지 못하면 원인과 함께 계획 미완료로 보고한다.
 4. 여러 Task에 무거운 실행 환경을 공유할 필요가 있으면 계획 단계에서 대상 Phase·사용 목적·사용할 Task 범위를 정하고 사용자 승인을 받는다. [Phase](../../templates.md#phase)의 `Shared Environments`에 승인 출처를 기록한다. 아직 만들지 않은 환경의 경로·지문은 실제 생성 때 채운다. 실행 중 새 공유가 필요하면 [Working Files](../../conventions.md#working-files)를 따른다.
 5. 계획을 마치기 전에 [병렬 배정 제안](../../worktrees.md#proposal)을 한 번 분석한다. 이 Plan의 `pending` Task가 둘 이상일 때만 한다.
    - 각 Task의 Implementation·Constraints·Validation에 선언된 쓰기 파일·읽기 전용 참조·공유 계약·통합 필요 여부를 [제안 요청](../../worktrees.md#제안-요청)의 규칙대로 옮긴다. 선언에 없는 값은 추측하지 않는다. 정할 수 없는 writes·contracts만 null로 둔다.

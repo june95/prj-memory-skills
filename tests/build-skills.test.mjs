@@ -910,6 +910,94 @@ test('completion validates the cited report, section and baseline criterion with
   }
 });
 
+/** 다른 보고서·모듈 없이 검사 파일 하나만 복사해 선행 선언을 대조한다. */
+test('standalone task record checker warns by line about dependency declarations only at registration', t => {
+  const root = fixture(t);
+  const checker = path.join(root, 'standalone', 'check-task-record.mjs');
+  write(checker, fs.readFileSync(sourceAt(root, 'memory-execute/references/check-task-record.mjs')));
+  const check = recordRunner(root, checker);
+  const base = registeredTask(root);
+  const withDependencies = lines => swap(base, /^## Dependencies\n[\s\S]*?(?=^## Constraints$)/m,
+    '## Dependencies\n\n' + lines.join('\n') + '\n\n');
+  const first = '[P02-T08](../T08-api/task.md)';
+  const second = '[P02-T10](../T10-data/task.md)';
+  const last = '[P02-T12](../T12-next/task.md)';
+  const valid = [
+    '    실행 순서: T99',
+    '- ' + first + ' — 응답 형식이 필요하다.',
+    '- ' + first + '·' + second + ' — 두 선행의 결과를 사용한다.',
+    '- **' + first + '** 및 __' + second + '__',
+    '- *[P02-T02][api]*, **[T04]**',
+    '- ' + first + ' — **순차 실행의 기준**',
+    '- [T12 실행 순서: 검사](<../T12-next/task.md> "T12")',
+    '- [P02-T02][api] 및 [t03][]·[T04]',
+    '[t03]: ../T03-check/task.md',
+    '- 실행 순서를 검증한 결과가 필요하다.',
+    '- [P01-T02](../T02-run/task.md) — 먼저 실행할 규칙을 정의한 API',
+    '- [P01-T02](../T02-run/task.md) — 순차 실행의 기준',
+    '- [P01-T02](../T02-run/task.md) — 실행 순서',
+    '- [P01-T02](../T02-run/task.md "설명 (새): P01-T02")',
+    '- [P01-T02](../T02-run/task.md "예시 ) T03")',
+    '- [P01-T02](../T02-run/task.md) — 커밋 순서: 입력 데이터',
+    '- START01 T123x _T08 x-P02-T08 P02-T01_name',
+    '<!-- 실행 순서: T13 -->',
+    '<!--', 'T14', '-->',
+    '```md', '## Scope', '- T15를 먼저 진행한다.', '```',
+    '~~~', '- [T16] 뒤에 실행한다.', '~~~',
+  ];
+  const examples = lines => swap(withDependencies(lines), '## Goal\n',
+    '## Goal\n\n실행 순서: T20\n[API]: ../T02-api/task.md\n') + '\n[T04]: ../T04-schema/task.md\n- T21\n';
+  for (const lines of [['- []'], ['- 없음'], ['none'], ['- ' + first], [first, second], valid]) {
+    expectRecord(check(examples(lines), 'registration'), 0);
+  }
+
+  const mixed = [
+    '- 실행 순서: ' + second + ' 뒤, ' + last + ' 앞에 직렬로 실행한다. P02-T09·T10과 겹친다.',
+    '- 실행 순서: ' + second + '·' + last,
+    '- ' + last + ' 앞에 실행한다.',
+    '- ' + first + ' 뒤에 직렬로 진행한다.',
+    '- ' + first + ' → ' + second,
+    '- ' + second + ' **→** ' + last,
+    '- ' + first + ' **실행 후** ' + second,
+    '- **' + first + '** -> __' + second + '__',
+    '- **[P02-T02][api]** *다음에* __[T04]__',
+    '- ' + first + ' __실행__ **후** ' + second + ' **→** ' + last,
+    '- [P02-T02][api] -> [T04]',
+    '- **후속 Task**: ' + last,
+    '### 실행 순서',
+    '- 순서: ' + first,
+    '- 실행 순서 ' + second + ' 다음에 ' + last,
+    '- ' + first + ' 다음에 진행한다.',
+    '- ' + first + ' 후에 실행한다.',
+    '- ' + last + ' 전에 실행한다.',
+    '- ' + second + ' 뒤, ' + last + ' 앞',
+    '- ' + second + ' 실행 후 ' + last + ' 실행',
+    '- Execution order: ' + last,
+    '- ' + first + ' — P02-T08의 결과와 T12를 비교한다.',
+    '- ' + first + ' — t03과 대조한다.',
+    '- `T09`',
+    '- [T19] 정의가 없다.',
+    '- p02-t123',
+    '[T31]: ../T31-extra/task.md T32',
+  ];
+  const text = examples([...valid, ...mixed]).replaceAll('\n', '\r\n');
+  const expected = mixed.map(line => ({ code: 'dependency-declaration', line: lineOf(text, line) }));
+  const registered = check(text, 'registration');
+  assert.equal(registered.run.status, 0);
+  assert.deepEqual(JSON.parse(registered.run.stdout), { status: 'passed', mode: 'registration', issues: [], warnings: expected });
+  expectRecord(check(text, 'completion'), 0);
+
+  // 독립적인 기존 오류의 줄과 종료값은 유지한다.
+  const invalid = swap(text, '- Blueprint Revision: 1', '- Blueprint Revision: 0');
+  const failure = check(invalid, 'registration');
+  assert.equal(failure.run.status, 1);
+  assert.deepEqual(JSON.parse(failure.run.stdout), { status: 'issues', mode: 'registration',
+    issues: [{ code: 'invalid-metadata', line: lineOf(invalid, '- Blueprint Revision: 0'), value: 'Blueprint Revision' }], warnings: expected });
+  const completed = doneTask(examples(mixed));
+  expectRecord(check(completed, 'completion', doneFiles()), 0);
+  assert.deepEqual(fs.readdirSync(path.dirname(checker)), ['check-task-record.mjs']);
+});
+
 test('installed task record checker reports registration and completion issues by line', async t => {
   const { root, skill } = installedExecute(t);
   const guide = path.join(skill, 'references/commit-check.md');
@@ -1464,6 +1552,16 @@ test('task record checker and review line stamp read only declared files and wri
   // 각 탈출 시도는 따로 검사해 앞선 거부가 뒤의 파일 접근을 가리지 않게 한다.
   const selected = path.join(folder, 'task.md');
   const current = read(selected);
+  // 선행 링크는 registration에서 글만 구분한다. 링크한 Task나 참조 정의의 대상은 조회하지 않는다.
+  const dependency = '- 실행 순서: [P01-T02](../outside/task.md) 뒤에 [T03][later]';
+  const probe = swap(done, '## Dependencies\n', '## Dependencies\n\n' + dependency + '\n[later]: https://example.invalid/outside/task.md\n');
+  write(selected, probe);
+  const reading = spawnSync(process.execPath, ['--import', pathToFileURL(hook).href, checker, selected, '--mode', 'registration'],
+    { cwd: folder, encoding: 'utf8', timeout: 10000 });
+  assert.equal(reading.status, 0, reading.stdout);
+  assert.deepEqual(JSON.parse(reading.stdout).warnings, [{ code: 'dependency-declaration', line: lineOf(probe, dependency) }]);
+  assert.deepEqual(classify(hookedCalls(reading), checker, target => ancestorOf(target, selected)).opened, [selected]);
+  write(selected, current);
   for (const target of outsideLinks) {
     write(selected, swap(current, '[테스트](./test.md)', '[테스트](./test.md) · [밖](' + target + ')'));
     const run = spawnSync(process.execPath, ['--import', pathToFileURL(hook).href, checker, selected, '--mode', 'completion'],

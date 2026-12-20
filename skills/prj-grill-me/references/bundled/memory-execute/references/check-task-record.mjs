@@ -494,7 +494,7 @@ function angleDestination(text, start) {
 }
 
 // 링크 대상과 꺾쇠 구간을 앞에서 뒤로 읽는다. 대상을 엿보거나 해석하려고 파일 경로를 열지 않는다.
-function linkSpans(text) {
+function linkSpans(text, closingIndex = (line, start) => line.indexOf(')', start)) {
   const links = [];
   const brackets = [];
   // 보통 링크 안에 다른 링크를 둘 수 없다. 이미지를 닫을 때는 바깥 링크가 계속 유효하다.
@@ -518,14 +518,14 @@ function linkSpans(text) {
         if (angle.target !== undefined) link = angle;
         index = angle.next - 1;
       } else {
-        const end = text.indexOf(')', start);
+        const end = closingIndex(text, start);
         if (end < 0) break;
         const target = text.slice(start, end).trim().split(/[ \t]/)[0];
         if (!target.includes('\x00')) link = { target };
         index = end;
       }
       if (link) {
-        links.push(link);
+        links.push({ ...link, open: opener.index, after: index + 1 });
         if (!opener.image) lastLinkStart = opener.index;
       }
     }
@@ -534,6 +534,74 @@ function linkSpans(text) {
 }
 
 const linkTargets = text => linkSpans(text).map(link => link.target);
+
+// 선행 판독과 같은 번호 경계다. 한글 조사가 바로 붙어도 번호이며 링크 밖의 반복 언급도 해당한다.
+const dependencyId = /(?<![A-Za-z0-9_-])(?:P\d{2}-)?T\d{2,}(?![A-Za-z0-9_])/i;
+const orderLabel = /(?:(?:실행|작업|진행|처리)[ \t]*순서|후속(?:[ \t]*Task)?|\b(?:execution|run)[ \t]+order)[*_\x60 \t]*[:：]/i;
+const orderHeading = /^[ \t#>*+_\x60\d.)-]*(?:(?:실행|작업|진행|처리)[ \t]*)?순서[*_\x60 \t]*(?:[:：]|\x00|$)/;
+const orderAction = /(?:앞에|앞서|뒤에|전에|후에|다음에|먼저|나중에|직렬(?:로)?|순차(?:로|적으로)?)[ \t]*(?:실행|진행|처리|수행)(?:한다|합니다|하고|해야|하자|하세요)?(?![가-힣])/;
+const betweenLinks = /\x00[ \t*_]*(?:→|⇒|->|=>|←|<-|(?:실행|진행)[ \t*_]*[전후]|[앞뒤][ \t*_]*[,·]|다음에|뒤에|앞에)[ \t*_]*\x00/;
+const dependencyDefinition = /^ {0,3}\[([^[\]]+)\]:[ \t]*(?:<[^<>]+>|[^\s<>]+)/;
+const referenceKey = label => label.trim().replace(/\s+/g, ' ').toLowerCase();
+
+// 선행 링크의 일반 대상에서 괄호 쌍과 따옴표 제목 안의 닫는 괄호를 건너뛴다.
+// 기존 HTML·완료 근거 판독은 linkSpans의 기본 경계를 그대로 사용한다.
+function dependencyLinkEnd(text, start) {
+  let depth = 0;
+  let quote = '';
+  for (let i = start; i < text.length; i++) {
+    const char = text[i];
+    if (char === '\\') i++;
+    else if (quote) {
+      if (char === quote) quote = '';
+    } else if ((char === '"' || char === "'") && !depth && /[ \t]/.test(text[i - 1])) quote = char;
+    else if (char === '(') depth++;
+    else if (char === ')') {
+      if (!depth) return i;
+      depth--;
+    }
+  }
+  return -1;
+}
+
+// 한 줄의 링크를 구분자 하나씩으로 바꾼다. 참조식은 같은 문서의 정의만 보고 대상은 열지 않는다.
+function dependencyText(line, definitions) {
+  const text = line.replace(dependencyDefinition, '').replaceAll('\x00', ' ');
+  if (!text.includes('[')) return text;
+  const parts = [];
+  let end = text.length;
+  // 닫힌 순서의 역순으로 읽어 링크 안 이미지가 바깥 링크에 포함되면 한 번만 뺀다.
+  for (const { open, after } of linkSpans(text, dependencyLinkEnd).reverse()) {
+    if (after > end) continue;
+    parts.push(text.slice(after, end), '\x00');
+    end = open;
+  }
+  parts.push(text.slice(0, end));
+  return parts.reverse().join('').replace(/\[([^[\]]*)\](?:\[([^[\]]*)\])?/g, (whole, first, second) =>
+    definitions.has(referenceKey(second || first)) ? '\x00' : whole);
+}
+
+// 등록할 때만 표시한다. 기존 구조 오류가 있는 중복 절에서도 각 본문 줄을 한 번씩 확인한다.
+function warnDependencies(lines, headings, warnings) {
+  const definitions = new Set();
+  for (const { text } of lines) {
+    const match = text.match(dependencyDefinition);
+    if (match) definitions.add(referenceKey(match[1]));
+  }
+  const sections = headings.filter(heading => heading.level <= 2);
+  for (const [index, heading] of sections.entries()) {
+    if (heading.level !== 2 || heading.title !== 'Dependencies') continue;
+    const end = sections[index + 1]?.index ?? lines.length;
+    for (let i = heading.index + 1; i < end; i++) {
+      const { text, number } = lines[i];
+      if (!text) continue;
+      const outside = dependencyText(text, definitions);
+      if (dependencyId.test(outside) || orderLabel.test(outside) || orderHeading.test(outside) || orderAction.test(outside) || betweenLinks.test(outside)) {
+        warnings.push({ code: 'dependency-declaration', line: number });
+      }
+    }
+  }
+}
 
 function containsHtml(text) {
   if (!text.includes('<')) return false;
@@ -962,6 +1030,8 @@ function checkTaskRecord(file, mode) {
   const statusHeading = found[outline.indexOf(item('Status:'))][0];
   const taskStatus = statusHeading ? statusHeading.title.slice('Status:'.length).trim() : null;
   if (statusHeading && !taskStatuses.includes(taskStatus)) add('invalid-enum', statusHeading.number, 'Status');
+
+  if (mode === 'registration') warnDependencies(lines, headings, warnings);
 
   // Acceptance Criteria와 Validation 행
   const criteria = section('Acceptance Criteria');

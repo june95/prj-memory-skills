@@ -51,7 +51,7 @@ node "<이 문서가 있는 디렉터리>/check-task-record.mjs" "<선택한 Tas
 
 - 실행 지점
   - registration: [prj-memory-intake](bundled/memory-intake/guide.md#registration)·[prj-memory-plan](bundled/memory-plan/guide.md#artifacts)이 task.md를 쓴 뒤 실행한다. exit 0이 되기 전에는 등록·계획 완료로 보고하지 않는다.
-  - completion: [Quality Gate](#quality-gate) 3단계에서 Validation 대조와 함께, ready를 쓰기 직전에 실행한다. registration 점검을 포함한다.
+  - completion: [Quality Gate](#quality-gate) 3단계에서 Validation 대조와 함께, ready를 쓰기 직전에 실행한다. registration의 오류 검사를 포함한다. 등록 전용 경고는 내지 않는다.
   - completion 재실행: Task를 done으로 쓴 직후 [완료 직후 Task 기록 재검사](#완료-직후-task-기록-재검사)를 적용한다.
 - 출력은 JSON 하나다: `{ status, mode, issues: [{ code, line, value? }], warnings: [{ code, line }] }`. `line`은 task.md의 줄 번호다. 근거 오류의 `value`에는 고정 사유나 단계 이름만 둔다. 인용한 경로·앵커·쿼리·원문은 옮기지 않는다.
   - exit 0(`passed`): 문제가 없다. warnings는 있을 수 있다.
@@ -76,6 +76,7 @@ node "<이 문서가 있는 디렉터리>/check-task-record.mjs" "<선택한 Tas
 | registration | `invalid-validation-table` | Validation 표의 구조가 잘못된 줄을 알린다. 표가 없으면 절 제목, 구분 행이나 데이터가 없으면 해당 표의 머리 행을 가리킨다. 아래 표 규칙은 completion에도 적용한다 |
 | registration | `duplicate-criteria` | 앞에서 쓴 Criteria 값이 다시 등장한 데이터 행이다. 같은 AC의 서로 다른 접미 값은 허용한다 |
 | registration | `workflow-row` | Workflow 표가 없거나 열이 `Stage \| Applicability \| Reason / Trigger \| Status \| Evidence`가 아니다. 표준 단계 행이 없거나 두 번 있거나 순서가 다르다. 커스텀 단계 이름이 표준 단계와 겹치지 않는 소문자 kebab-case가 아니다. skipped 행의 Reason / Trigger가 비었다(`없음`·`-`·`—`도 빈 것으로 본다). 값은 단계 이름이고, 순서가 다르거나 두 번 있으면 끝에 ` 순서`·` 중복`을 붙인다. 표가 없으면 `표`, 열이 다르면 `열`, Workflow 절에 표가 둘 이상이면 둘째 표의 머리 행 줄에 `표 중복`이다 |
+| registration(경고) | `dependency-declaration` | `## Dependencies`에 실행 순서 설명이나 링크 밖 Task 번호가 있다. [선행 선언 경고](#선행-선언-경고)에 따라 대조·수정한 뒤 다시 검사한다 |
 | completion | `invalid-enum` | 위에 더해 Completion Check의 `Verdict`가 `pending / ready / blocked` 하나가 아니거나 없다. 두 번 있으면 둘째 줄에 `Verdict 중복`을 알린다 |
 | completion | `incomplete-at-done` | `## Status: done`인데 Verdict가 ready가 아니거나, Commit Status가 committed·skipped가 아니거나, 필수 단계가 passed가 아니거나, 다른 단계가 passed·skipped가 아니다(값: `Verdict`·`Commit Status`·단계 이름) |
 | completion | `missing-evidence` | Workflow의 passed 행 또는 Validation Map의 pass 줄에서 [완료 근거](#완료-근거)를 찾지 못했다. 원래 줄과 사유를 확인하고 실제 보고서를 보완한 뒤 다시 검사한다 |
@@ -99,6 +100,17 @@ node "<이 문서가 있는 디렉터리>/check-task-record.mjs" "<선택한 Tas
 - 검사기는 형식 이탈을 고치거나 추측해 해석하지 않는다. 실행 담당이 [템플릿](templates.md#task) 형식으로 고친 뒤 다시 실행한다. 과거 완료 기록은 이 검사를 통과시키려고 고치지 않는다.
 
 - Workflow 표의 마지막 행 바로 다음 줄은 빈 줄(ASCII 공백·탭만 있거나 0열에서 연 주석) 또는 제목이어야 한다. 그 밖의 줄은 `workflow-row`와 값 `표 행`으로 알린다. 표 행은 칸마다 인라인 코드를 판정하며 백틱을 다른 칸까지 이어 붙이지 않는다.
+
+### 선행 선언 경고
+
+등록할 때 `warnings`의 `dependency-declaration`이 가리키는 줄을 확인한다. [배정 제안](worktrees.md#분석-순서)은 `## Dependencies`의 task.md 링크를 선행으로 읽는다. “앞에 실행한다”라고 적어도 후속 링크를 선행에서 빼지 않는다.
+
+- 실제 선행은 상대 링크 글에 Task ID를 넣고 필요한 결과를 덧붙인다. 예를 들어 `- [P02-T08](../T08-api/task.md) — 응답 형식이 필요하다.`처럼 쓴다. 선행이 없으면 `- []`로 쓴다.
+- `- 실행 순서: [P02-T10](../T10-a/task.md) 뒤, [P02-T12](../T12-b/task.md) 앞에 직렬로 실행한다.`처럼 순서를 적은 줄이나 `- [P02-T08](../T08-api/task.md) — T08의 결과와 T12를 비교한다.`처럼 링크 밖에 번호를 반복한 줄은 경고한다. 실제 선행만 남기고 실행 순서는 Plan의 `Dependencies and Sequencing`으로, 관찰 근거는 Task의 `Source` 등으로 옮긴 뒤 registration을 다시 실행한다.
+- 이 경고는 registration에서만 한 줄에 한 번, 문서 순서대로 낸다. 입력은 이 task.md뿐이다. 다음 1·2단계 제목 전까지의 본문에서 기존 검사기가 가린 코드 펜스·주석·제목 직후 들여쓴 코드 블록은 건너뛴다. 인라인 링크와 같은 문서에 정의된 참조식 링크의 글·대상, 참조 정의의 라벨·대상은 제외한다.
+- 링크 밖에서는 `P02-T08`·`T08` 꼴을 [선행 판독](worktrees.md#분석-순서)과 같은 번호 경계로 찾는다. 소문자, 두 자리 이상인 T 번호, 바로 이어지는 한글 조사와 백틱으로 감싼 번호도 포함한다.
+- 순서 설명은 정해진 표지만 찾는다. `실행 순서:`·`진행 순서:`·`후속 Task:`·`Execution order:` 같은 표제, `### 실행 순서` 같은 소제목, `앞에 실행`·`뒤에 직렬로 실행`·`먼저 진행`·`다음에 진행한다` 같은 표현, 두 링크를 잇는 `→`·`->`·`실행 후`·`뒤,` 등이 해당한다. 두 링크나 연결 표현을 별표·밑줄로 강조해도 확인한다. 예를 들어 `**→**`도 같은 순서 표지다. `순차 실행의 기준`처럼 필요한 결과를 설명하는 어구와 구분한다.
+- 링크 대상의 파일·키·방향은 확인하지 않는다. 표시 없는 후속 링크, 줄을 나눈 표현, 복잡한 링크 문법과 임의 문장의 의미는 놓칠 수 있다. 경고가 없어도 실제 선행을 직접 대조한다. 경고는 기존 오류·종료값과 completion 결과를 바꾸지 않고, 기록을 고치거나 다른 파일을 열지 않는다.
 
 ### 완료 근거
 

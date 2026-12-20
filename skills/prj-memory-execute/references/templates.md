@@ -10,6 +10,8 @@ task.md의 상세 계약·Revision은 [Task Fields](conventions.md#task-fields),
 
 Implementation에는 적용 작업을 적는다. 분석 전용이면 조사 절차·산출 근거, 테스트 실행 전용이면 대상·명령·결과 분류 절차로 구체화하며 제품 구현을 강제하지 않는다. Goal/AC에는 조사 결과 정리가 목표인지, 원인 확정이나 테스트 통과가 목표인지 사전에 명시한다. 커밋 대상이 없는 Task는 Commit Message에 `해당 없음`과 이유만 적어도 된다. 공유 변경이 있는 Task에는 아래 실제 메시지 형식을 사용한다.
 
+Dependencies에는 실제 선행만 한 항목씩 쓴다. 예를 들어 `- [P01-T02](../T02-auth/task.md) — 인증 결과를 사용한다.`처럼 작성하고, 선행이 더 있으면 항목을 추가한다. 선행이 없으면 `- []`만 둔다. 실행 순서와 후속 링크는 Plan의 `Dependencies and Sequencing`에 둔다. [선행 선언 경고](commit-check.md#선행-선언-경고)에서 혼입 예시와 수정 방법을 확인한다.
+
 아래 Bug Investigation은 [공통 버그 조사 계약](conventions.md#bug-investigation)에 따라 버그 수정 Task에만 채운다. 일반 기능·문서 Task에서는 해당 섹션 전체를 제외하며, 과거 완료 기록에 빈 표를 소급 추가하지 않는다.
 
 ```markdown
@@ -61,7 +63,7 @@ Implementation에는 적용 작업을 적는다. 분석 전용이면 조사 절�
 
 ## Dependencies
 
-- [] 또는 [{선행 Task ID}]({선행 task.md 상대 링크}) — {필요한 결과}
+- [] 또는 [{선행 Task ID}]({선행 task.md 상대 링크}) — {이 선행에서 필요한 결과}
 
 ## Constraints
 
