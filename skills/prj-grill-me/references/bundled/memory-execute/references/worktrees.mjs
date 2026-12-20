@@ -140,10 +140,10 @@ const gitTimeout = 30000;
 
 /**
  * 셸 없이 Git을 실행하고 spawnSync 결과를 그대로 돌려준다. 시작 실패·시간 제한 초과·출력 한도 초과는 result.error에 있다.
- * Git을 찾지 못하면 git-error다. 환경 변수·전역 옵션·출력 한도는 모든 Git 실행에 같고, 시간 제한은 호출부가 정한다(읽기 30초,
- * 준비의 쓰기 명령은 없음).
+ * Git을 찾지 못하면 git-error다. 시간 제한은 호출부가 정한다(읽기 30초, 준비의 쓰기 명령은 없음).
+ * 외부 Git 변수를 지운 뒤 루트 신규 전환에만 도우미가 만든 전환 문구를 전달한다.
  */
-function spawnGit(cwd, args, input, timeout) {
+function spawnGit(cwd, args, input, timeout, reflogAction) {
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
     const name = key.toUpperCase();
@@ -151,6 +151,7 @@ function spawnGit(cwd, args, input, timeout) {
     else if (name === 'GIT_CONFIG_GLOBAL' || name === 'GIT_CONFIG_SYSTEM') env[key] = fixedConfigFile(env[key]);
   }
   Object.assign(env, { GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_TRACE2: '0', GIT_TRACE2_EVENT: '0', GIT_TRACE2_PERF: '0' });
+  if (reflogAction !== undefined) env.GIT_REFLOG_ACTION = reflogAction;
   return spawnSync(findGit(), ['--no-optional-locks', '--no-replace-objects', '-c', 'core.fsmonitor=false', '-C', cwd, ...args],
     { cwd, env, input, windowsHide: true, timeout: timeout ?? undefined, maxBuffer: 16 * 1024 * 1024 });
 }
@@ -160,8 +161,8 @@ function spawnGit(cwd, args, input, timeout) {
  * spawnGit을 직접 부른다. 쓰는 명령은 배정의 최초 등록이 저장소 ID 설정을 쓸 때(configRepositoryId)와 준비가 워크트리·작업 브랜치를 만들고
  * 루트를 전환할 때(gitWrite)뿐이다.
  */
-function runGit(cwd, args, input, timeout = gitTimeout) {
-  const result = spawnGit(cwd, args, input, timeout);
+function runGit(cwd, args, input, timeout = gitTimeout, reflogAction) {
+  const result = spawnGit(cwd, args, input, timeout, reflogAction);
   if (result.error) throw fail('git-error');
   // 경로·브랜치를 글자 그대로 비교하므로 출력은 UTF-8로 엄격하게 읽고 BOM도 지우지 않는다.
   let stdout;
@@ -4062,8 +4063,8 @@ function readProvisionRequest(file) {
  * 준비의 Git 쓰기 명령이다. 시간 제한 없이 끝날 때까지 기다린다(전체 checkout과 사용자 설정의 훅·필터가 이 안에서 돈다).
  * 성공하면 true다. 실패(실행 오류 포함)는 그 공간의 create-failed다.
  */
-function gitWrite(cwd, args) {
-  try { return runGit(cwd, args, undefined, null).status === 0; }
+function gitWrite(cwd, args, reflogAction) {
+  try { return runGit(cwd, args, undefined, null, reflogAction).status === 0; }
   catch { return false; }
 }
 
@@ -4436,6 +4437,27 @@ function rootActiveTask(memory, space) {
   return keys === null || keys.some(key => !space.tasks.some(item => sameTask(item.key, key)));
 }
 
+/** 이전 브랜치 조회에 필요한 Git 전환 문구를 유지한다. 요청·승인 원문은 기록하지 않는다. */
+function rootSwitchAction(request, from, to) {
+  const mark = hashOf(['root-switch', request.operationId, request.batchId, request.fingerprint, from, to]);
+  return `checkout: moving from ${from} to ${to} [prj-memory ${mark}]`;
+}
+
+/** HEAD의 최신 한 건만 대조한다. 전환 뒤 다른 항목이 생겼거나 기록을 읽지 못하면 재개하지 않는다. */
+function latestRootSwitch(env, branch) {
+  let result;
+  try {
+    result = git(env.project, ['reflog', 'show', '--no-show-signature', '--no-color', '--no-decorate', '--no-notes', '--no-patch',
+      '-1', '--format=%H%x00%gD%x00%gs', '--end-of-options', 'HEAD', '--']);
+  } catch {
+    return false;
+  }
+  const prefix = `${env.baseOid}\0HEAD@{0}\0`;
+  if (result.status !== 0 || !result.stdout.startsWith(prefix)) return false;
+  const from = result.stdout.slice(prefix.length).match(/^checkout: moving from ([^\0-\x20\x7f]+) to /)?.[1];
+  return from !== undefined && result.stdout === prefix + rootSwitchAction(env.request, from, branch) + '\n';
+}
+
 /** root 공간의 판정이다(공간별 판정). 전환할 수 있으면 {go:'switch'}, 전환을 마쳤으면 {go:'switched'}다. */
 function judgeRoot(env, space) {
   if (space.state === 'prepared') return {};
@@ -4448,14 +4470,15 @@ function judgeRoot(env, space) {
   catch { session = true; }
   if (session) return { reason: 'session-active' };
   if (rootActiveTask(env.memory, space)) return { reason: 'active-task' };
-  if (env.local.includes(space.branch)) {
-    if (currentBranch(env.project) === space.branch) return { go: 'switched' };
-    return { reason: 'space-conflict', changes: [{ code: 'branch-exists', keys: [], paths: [], values: [shown(space.branch)] }] };
-  }
+  const switched = env.local.includes(space.branch) && currentBranch(env.project) === space.branch && latestRootSwitch(env, space.branch);
   const changes = changeSet();
-  for (const name of [...env.local, ...unbornBranches(env)]) if (branchOverlap(space.branch, name)) changes.add('branch-exists', { values: [shown(name)] });
+  for (const name of [...env.local, ...unbornBranches(env)]) {
+    // 확인된 전환 자체만 제외한다. 중단 사이에 생긴 다른 이름과의 충돌은 재개 때도 보류한다.
+    if (switched && name === space.branch) continue;
+    if (branchOverlap(space.branch, name)) changes.add('branch-exists', { values: [shown(name)] });
+  }
   const list = changes.list();
-  return list.length ? { reason: 'space-conflict', changes: list } : { go: 'switch' };
+  return list.length ? { reason: 'space-conflict', changes: list } : { go: switched ? 'switched' : 'switch' };
 }
 
 /** 놓인 `.memory`의 신원이 이 공간의 것인지 본다. */
@@ -4546,7 +4569,8 @@ function prepareWorker(ctx, env, batch, item) {
 function prepareRoot(ctx, env, item) {
   const { space } = item;
   if (item.go === 'switch') {
-    if (!gitWrite(env.project, ['switch', '--quiet', '-c', space.branch, env.baseOid])) return 'create-failed';
+    const action = rootSwitchAction(ctx.request, currentBranch(env.project) ?? env.baseOid, space.branch);
+    if (!gitWrite(env.project, ['switch', '--quiet', '-c', space.branch, env.baseOid], action)) return 'create-failed';
     ctx.step('root-switched');
   }
   return currentBranch(env.project) === space.branch && commitOf(env.project, 'HEAD') === env.baseOid ? null : 'create-failed';
@@ -4590,6 +4614,29 @@ function writeProvision(ctx, registry, value) {
   return readRegistry(control);
 }
 
+/**
+ * 중단된 마지막 registry 교체가 루트를 처음 prepared로 바꿀 때만 전환 근거를 다시 본다.
+ * 이미 교체했거나 worker 상태만 반영하는 journal에는 루트의 전환을 요구하지 않는다.
+ */
+function checkPendingRoot(ctx, target) {
+  const { control, request } = ctx;
+  const { value, bytes } = readRegistry(control);
+  const current = digest(bytes);
+  if (current === target.after) return;
+  if (current !== target.before) throw blocked('external-change');
+  const root = checkRegistry(value);
+  if (root?.state !== 'reserved') return;
+  const missing = () => blocked('recovery-data-missing');
+  const pending = readPlain(pendingPath(path.join(control, 'registry.json'), request.operationId), recordLimit, missing);
+  if (!pending || digest(pending) !== target.after) throw missing();
+  const next = parseStrict(pending, registryKeys);
+  if (!next) throw missing();
+  if (checkRegistry(next)?.state !== 'prepared') return;
+  const { batch, env } = provisionInputs(ctx, value);
+  if (!batch.spaces.includes(root)) throw blocked('request-mismatch');
+  if (judgeRoot(env, root).go !== 'switched') throw blocked('external-change');
+}
+
 /** 이 요청의 끝나지 않은 journal을 관문의 중단과 복구 규칙으로 마치거나 버린다(준비 처리 순서 3). */
 function recoverProvision(ctx) {
   const { memory, control, request } = ctx;
@@ -4603,6 +4650,7 @@ function recoverProvision(ctx) {
       journal.targets[0].path !== provisionTarget) throw blocked('request-mismatch');
   if (journal.step === 'prepared') {
     ctx.phase = 'prepared';
+    checkPendingRoot(ctx, journal.targets[0]);
     finishProvision(ctx, journal);
   } else if (journal.step === 'preparing') {
     // 아직 registry가 바뀌지 않았다. 이 요청의 pending과 journal을 지운다.
@@ -4630,21 +4678,28 @@ function spaceRow(env, space, item) {
   return row;
 }
 
+/** 새 준비와 루트 등록 복구에 같은 배정·승인·기준 커밋 확인을 적용한다. */
+function provisionInputs(ctx, value) {
+  const { project, memory, control, request } = ctx;
+  const { batch, base } = provisionBatch(value, request, ctx.rootId);
+  const location = gitLocation(project);
+  if (!location || location.top !== project) throw blocked('not-git-worktree');
+  checkBase(project, batch);
+  const env = { project, memory, control, request, rootId: ctx.rootId, commonDir: location.commonDir, base, baseOid: batch.baseOid,
+    registered: registeredSpaces(value), local: localBranches(project), entries: worktreeEntries(project),
+    cache: { phases: new Map(), tasks: new Map(), docs: new Map(), plans: new Map() } };
+  return { batch, env };
+}
+
 /** 잠금을 잡은 뒤의 준비다(준비 처리 순서 3~10). */
 function provisionLocked(ctx) {
-  const { project, memory, control, request } = ctx;
+  const { project, control } = ctx;
   const identity = inspect(['inspect', project]);
   if (identity.exit !== 0) throw identity.exit === 1 ? blocked(identity.result.reason) : broken(identity.result.reason);
   if (identity.result.mode !== 'root' || identity.result.rootId !== ctx.rootId) throw blocked('not-root');
   recoverProvision(ctx);
   let registry = readRegistry(control);
-  const { batch, base } = provisionBatch(registry.value, request, ctx.rootId);
-  const location = gitLocation(project);
-  if (!location || location.top !== project) throw blocked('not-git-worktree');
-  checkBase(project, batch);
-  const env = { project, memory, control, rootId: ctx.rootId, commonDir: location.commonDir, base, baseOid: batch.baseOid,
-    registered: registeredSpaces(registry.value), local: localBranches(project), entries: worktreeEntries(project),
-    cache: { phases: new Map(), tasks: new Map(), docs: new Map(), plans: new Map() } };
+  const { batch, env } = provisionInputs(ctx, registry.value);
   const items = batch.spaces.map((space, index) => ({ space, index,
     ...(space.role === 'root' ? judgeRoot(env, space) : space.role === 'worker' ? judgeWorker(env, batch, space) : {}) }));
   // 7. 바꿀 state를 모두 반영하고 generation을 가장 큰 안전 정수로 잡은 registry가 판독 한도 안이어야 한다.

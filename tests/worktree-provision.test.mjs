@@ -118,10 +118,11 @@ after(() => {
 });
 
 /** 제어 폴더가 없는 새 저장소와 그 `.memory`의 Plan·Phase·Task·결정 기록이다. ignore는 커밋한 .gitignore가 기본이다. */
-function newProject(name = `repo${++fx.counter}`, { commitIgnore = true } = {}) {
+function newProject(name = `repo${++fx.counter}`, { commitIgnore = true, reflog = true } = {}) {
   const dir = path.join(fx.base, name);
   fs.mkdirSync(dir);
   fx.git(dir, 'init', '-q');
+  if (!reflog) fx.git(dir, 'config', 'core.logAllRefUpdates', 'false');
   put(path.join(dir, '.gitignore'), '/.memory/\n');
   put(path.join(dir, 'README.md'), 'fixture\n');
   fx.git(dir, 'add', ...(commitIgnore ? ['.gitignore'] : []), 'README.md');
@@ -1071,6 +1072,272 @@ function expectStored(project, batchId, out) {
 const preparedTrace = baseOid => ({ listed: true, branch: baseOid, folder: true, memory: true, temps: [] });
 /** 아직 만들기를 시작하지 않은 worker 공간의 모습이다(작업 목록·승인 브랜치·폴더 없음). */
 const untouchedTrace = { listed: false, branch: null, folder: false, memory: false, temps: [] };
+
+// 루트 전환의 출처와 registry 반영 경계를 같은 기준 커밋에서 대조한다.
+function rootFixture(options) {
+  const project = newProject(undefined, options);
+  const batch = reserved(project, ['A', 'B'], { root: true });
+  const { baseOid, spaces: [root, worker] } = batchOf(project, batch.batchId);
+  put(path.join(project, 'notes.txt'), 'user file\n');
+  return { project, batch, baseOid, root, worker };
+}
+
+const headLog = project => fx.git(project, 'reflog', 'show', '--format=%H%x00%gs', 'HEAD', '--');
+
+/** 보류·재개가 사용자 파일과 브랜치, 기존 전환 기록을 바꾸지 않았는지 확인한다. */
+function switchedState(project, root, base = 'main') {
+  return {
+    ...rootState(project), head: headOf(project), branch: fx.git(project, 'rev-parse', '--abbrev-ref', 'HEAD'),
+    refs: fx.git(project, 'rev-parse', 'refs/heads/' + base, 'refs/heads/' + root.branch), log: headLog(project),
+    user: fs.readFileSync(path.join(project, 'notes.txt'), 'utf8'), config: hash(fs.readFileSync(path.join(project, '.git', 'config'))),
+  };
+}
+
+for (const location of ['approved', 'main', 'detached']) {
+  test(`root provenance: a branch created before preparation stays reserved on ${location}`, () => {
+    const { project, batch, baseOid, root, worker } = rootFixture();
+    fx.git(project, 'branch', root.branch, baseOid);
+    if (location === 'approved') fx.git(project, 'switch', '-q', root.branch);
+    if (location === 'detached') fx.git(project, 'switch', '-q', '--detach', baseOid);
+    const before = switchedState(project, root);
+    let registry;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const out = runProvision(project, batch.request);
+      expectBlocked(out, 'space-blocked');
+      assert.deepEqual(spaceRows(out), [['reserved', 'space-conflict'], ['prepared', null]]);
+      assert(out.result.changes.some(change => change.code === 'branch-exists' && change.values.includes(root.branch)));
+      expectStored(project, batch.batchId, out);
+      assert.deepEqual(switchedState(project, root), before);
+      assert.deepEqual(spaceTrace(project, worker), preparedTrace(baseOid));
+      if (registry) assert.deepEqual(registryBytes(project), registry);
+      registry = registryBytes(project);
+    }
+  });
+}
+
+/** Git 전환은 마쳤지만 registry에 루트 완료를 기록하지 못하고 잠금은 풀린 경우다. */
+function interruptRoot(project, batch) {
+  const out = runProvision(project, batch.request, { onStep(step) {
+    if (step === 'root-switched') throw new Error('stop after switch');
+  } });
+  expectBlocked(out, 'space-blocked');
+  assert.deepEqual(spaceRows(out), [['reserved', 'create-failed'], ['prepared', null]]);
+  expectStored(project, batch.batchId, out);
+}
+
+test('root provenance: only the original request resumes a marked switch, preserving the previous branch', () => {
+  const { project, batch, baseOid, root } = rootFixture();
+  const request = JSON.parse(fs.readFileSync(batch.request));
+  const prior = headLog(project);
+  const actions = [];
+  process.env.GIT_REFLOG_ACTION = 'unrelated action';
+  try {
+    withSpawn(original => (file, args, options) => {
+      if (options.env.GIT_REFLOG_ACTION) actions.push({ args, action: options.env.GIT_REFLOG_ACTION });
+      return original(file, args, options);
+    }, () => interruptRoot(project, batch));
+    assert.equal(process.env.GIT_REFLOG_ACTION, 'unrelated action');
+  } finally {
+    delete process.env.GIT_REFLOG_ACTION;
+  }
+  const before = switchedState(project, root);
+  const registry = registryBytes(project);
+  expectBlocked(runProvision(project, requestFile({ ...request, fingerprint: '0'.repeat(64) })), 'approval-mismatch');
+  const other = runProvision(project, requestFile({ ...request, operationId: id() }));
+  expectBlocked(other, 'space-blocked');
+  assert.deepEqual(spaceRows(other), [['reserved', 'space-conflict'], ['prepared', null]]);
+  assert.deepEqual(registryBytes(project), registry);
+  assert.deepEqual(switchedState(project, root), before);
+  assert.equal(actions.length, 1);
+  const [{ args, action }] = actions;
+  assert.deepEqual(args.slice(-5), ['switch', '--quiet', '-c', root.branch, baseOid]);
+  assert(action.startsWith(`checkout: moving from main to ${root.branch} `));
+  assert(!action.includes(request.operationId) && !action.includes(request.fingerprint) && !action.includes('사용자'));
+  assert.equal(before.log, `${baseOid}\0${action}\n${prior}`);
+  assert.equal(fx.git(project, 'check-ref-format', '--branch', '@{-1}').trim(), 'main');
+  expectPrepared(runProvision(project, batch.request));
+  assert.deepEqual(switchedState(project, root), before);
+});
+
+test('root provenance: an older matching switch is not reused after leaving and returning to the same branch', () => {
+  const { project, batch, root } = rootFixture();
+  interruptRoot(project, batch);
+  const registry = registryBytes(project);
+  const marked = headLog(project);
+  fx.git(project, 'switch', '-q', 'main');
+  fx.git(project, 'switch', '-q', root.branch);
+  const before = switchedState(project, root);
+  assert(before.log.endsWith(marked) && before.log !== marked);
+  const out = runProvision(project, batch.request);
+  expectBlocked(out, 'space-blocked');
+  assert.deepEqual(spaceRows(out), [['reserved', 'space-conflict'], ['prepared', null]]);
+  assert.deepEqual(registryBytes(project), registry);
+  assert.deepEqual(switchedState(project, root), before);
+});
+
+test('root provenance: without a HEAD log a fresh switch works but an interrupted one cannot resume', () => {
+  for (const interrupted of [false, true]) {
+    const { project, batch, root } = rootFixture({ reflog: false });
+    const config = fs.readFileSync(path.join(project, '.git', 'config'));
+    if (interrupted) interruptRoot(project, batch);
+    else expectPrepared(runProvision(project, batch.request));
+    assert.equal(branchOf(project), root.branch);
+    const before = switchedState(project, root);
+    assert.equal(before.log, '');
+    const registry = registryBytes(project);
+    const out = runProvision(project, batch.request);
+    if (interrupted) {
+      expectBlocked(out, 'space-blocked');
+      assert.deepEqual(spaceRows(out), [['reserved', 'space-conflict'], ['prepared', null]]);
+    } else expectPrepared(out);
+    assert.deepEqual(registryBytes(project), registry);
+    assert.deepEqual(switchedState(project, root), before);
+    assert.deepEqual(fs.readFileSync(path.join(project, '.git', 'config')), config);
+  }
+});
+
+/** HEAD와 그 전환 기록은 그대로 둔 채 다른 로컬 브랜치나 커밋 없는 작업 트리의 이름이 겹치게 한다. */
+function addRootOverlap(project, root, kind) {
+  const log = headLog(project);
+  const name = kind === 'local' ? root.branch.toUpperCase() : root.branch + '/draft';
+  if (kind === 'local') {
+    // 대소문자를 구분하지 않는 파일 시스템에서도 두 이름이 함께 보이도록 기존 ref를 먼저 묶는다.
+    fx.git(project, 'pack-refs', '--all');
+    fx.git(project, 'branch', name, 'HEAD');
+  } else {
+    const other = path.join(fx.base, `orphan${++fx.counter}`);
+    fx.git(project, 'worktree', 'add', '-q', '--detach', other);
+    fx.git(other, 'checkout', '-q', '--orphan', name);
+  }
+  assert.equal(branchOf(project), root.branch);
+  assert.equal(headLog(project), log);
+  return name;
+}
+
+for (const kind of ['local', 'unborn']) {
+  test(`root provenance: a new ${kind} overlap blocks a matching switch`, () => {
+    const { project, batch, root } = rootFixture();
+    interruptRoot(project, batch);
+    const name = addRootOverlap(project, root, kind);
+    const before = switchedState(project, root);
+    const registry = registryBytes(project);
+    const out = runProvision(project, batch.request);
+    expectBlocked(out, 'space-blocked');
+    assert.deepEqual(spaceRows(out), [['reserved', 'space-conflict'], ['prepared', null]]);
+    assert.deepEqual(out.result.changes.map(item => [item.code, item.values]), [['branch-exists', [name]]]);
+    assert.deepEqual(registryBytes(project), registry);
+    assert.deepEqual(switchedState(project, root), before);
+    expectStored(project, batch.batchId, out);
+  });
+}
+
+for (const change of ['branch', 'stale', 'dirty', 'approval', 'base', 'local overlap', 'unborn overlap']) {
+  test(`root provenance: a pending final journal keeps all recovery data on ${change} mismatch`, () => {
+    const { project, batch, root } = rootFixture();
+    killedAt(project, batch.request, { step: 'journal-prepared', nth: 2 });
+    const control = path.join(project, '.memory', 'worktrees');
+    const journal = journalOf(project);
+    assert.equal(journal.step, 'prepared');
+    const pending = path.join(control, `.registry.json.${journal.operationId}.pending`);
+    const bytes = fs.readFileSync(pending);
+    const lock = fs.readFileSync(path.join(control, 'writer.lock'));
+    const registry = registryBytes(project);
+    assert.equal(batchOf(project, batch.batchId).spaces[0].state, 'reserved');
+    assert.equal(JSON.parse(bytes).batches[0].spaces[0].state, 'prepared');
+    assert.equal(branchOf(project), root.branch);
+    let request = batch.request;
+    if (change === 'local overlap') addRootOverlap(project, root, 'local');
+    if (change === 'unborn overlap') addRootOverlap(project, root, 'unborn');
+    if (change === 'branch' || change === 'stale') fx.git(project, 'switch', '-q', 'main');
+    if (change === 'stale') fx.git(project, 'switch', '-q', root.branch);
+    if (change === 'dirty') {
+      put(path.join(project, 'README.md'), 'staged\n');
+      fx.git(project, 'add', 'README.md');
+      put(path.join(project, 'README.md'), 'unstaged\n');
+    }
+    if (change === 'approval') request = requestFile({ ...JSON.parse(fs.readFileSync(request)), fingerprint: '0'.repeat(64) });
+    if (change === 'base') fx.git(project, 'branch', '-m', 'main', 'renamed');
+    const before = switchedState(project, root, change === 'base' ? 'renamed' : 'main');
+    const reason = change === 'approval' ? 'approval-mismatch' : change === 'base' ? 'base-changed' : 'external-change';
+    expectBlocked(runProvision(project, request), reason);
+    assert.deepEqual(registryBytes(project), registry);
+    assert.deepEqual(journalOf(project), journal);
+    assert.deepEqual(fs.readFileSync(pending), bytes);
+    assert.deepEqual(fs.readFileSync(path.join(control, 'writer.lock')), lock);
+    assert.deepEqual(switchedState(project, root, change === 'base' ? 'renamed' : 'main'), before);
+    if (change === 'dirty') assert.equal(fs.readFileSync(path.join(project, 'README.md'), 'utf8'), 'unstaged\n');
+    if (change === 'approval') {
+      expectPrepared(runProvision(project, batch.request));
+      assert.deepEqual(registryBytes(project), bytes);
+      assert.deepEqual(leftovers(project), []);
+    }
+  });
+}
+
+test('root provenance: only a complete latest record resumes a switch from detached HEAD', () => {
+  const { project, batch, baseOid, root } = rootFixture();
+  fx.git(project, 'switch', '-q', '--detach', baseOid);
+  interruptRoot(project, batch);
+  const before = switchedState(project, root);
+  const registry = registryBytes(project);
+  assert.equal(fx.git(project, 'rev-parse', '--verify', '@{-1}').trim(), baseOid);
+  // 실제 Git 출력 중 한 필드만 바꿔도 과거 기록을 찾거나 끝의 지문만 보고 통과시키지 않는다.
+  for (const change of [
+    text => text.replace(baseOid, baseOid.slice(0, 7)),
+    text => text.replace('HEAD@{0}', 'HEAD@{1}'),
+    text => text.replace('checkout:', 'reset:'),
+    text => text.replace('from ' + baseOid, 'from main'),
+    text => text.replace(root.branch, 'prj/other'),
+    text => text.trimEnd() + ' extra\n',
+  ]) {
+    let injected = false;
+    const out = withSpawn(original => (file, args, options) => {
+      const result = original(file, args, options);
+      if (!args.includes('reflog')) return result;
+      const text = result.stdout.toString();
+      const changed = change(text);
+      injected = changed !== text;
+      return { ...result, stdout: Buffer.from(changed) };
+    }, () => runProvision(project, batch.request));
+    assert(injected);
+    expectBlocked(out, 'space-blocked');
+    assert.deepEqual(spaceRows(out), [['reserved', 'space-conflict'], ['prepared', null]]);
+    assert.deepEqual(registryBytes(project), registry);
+  }
+  expectPrepared(runProvision(project, batch.request));
+  assert.deepEqual(switchedState(project, root), before);
+});
+
+test('root provenance: a worker-only final journal resumes even when the reserved root has no switch evidence', () => {
+  const { project, batch, baseOid, root, worker } = rootFixture();
+  fx.git(project, 'branch', root.branch, baseOid);
+  const before = switchedState(project, root);
+  killedAt(project, batch.request, { step: 'journal-prepared', nth: 2 });
+  assert.equal(journalOf(project).step, 'prepared');
+  assert.deepEqual(batchOf(project, batch.batchId).spaces.map(space => space.state), ['reserved', 'preparing', 'reserved']);
+  const out = runProvision(project, batch.request);
+  expectBlocked(out, 'space-blocked');
+  assert.deepEqual(spaceRows(out), [['reserved', 'space-conflict'], ['prepared', null]]);
+  expectStored(project, batch.batchId, out);
+  assert.deepEqual(spaceTrace(project, worker), preparedTrace(baseOid));
+  assert.deepEqual(switchedState(project, root), before);
+});
+
+test('root provenance: an already applied final journal does not require the old switch to remain latest', () => {
+  const { project, batch, root } = rootFixture();
+  killedAt(project, batch.request, { step: 'applied', nth: 2 });
+  assert.equal(journalOf(project).step, 'prepared');
+  assert.equal(batchOf(project, batch.batchId).spaces[0].state, 'prepared');
+  fx.git(project, 'switch', '-q', 'main');
+  fx.git(project, 'switch', '-q', root.branch);
+  const before = switchedState(project, root);
+  const registry = registryBytes(project);
+  expectPrepared(runProvision(project, batch.request));
+  assert.equal(journalOf(project).step, 'done');
+  assert.deepEqual(leftovers(project), []);
+  assert.deepEqual(registryBytes(project), registry);
+  assert.deepEqual(switchedState(project, root), before);
+});
 
 test('provision follow-up: in a partial clone a base commit whose file content is not local holds the spaces as create-failed without fetching it', () => {
   const origin = newProject();
