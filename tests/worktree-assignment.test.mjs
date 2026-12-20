@@ -60,11 +60,12 @@ const taskFolder = (project, name) => path.join(project, '.memory', ...folderOf(
 const declare = name => ({ key: T[name].key, writes: T[name].writes, reads: [], contracts: [], integrationRequired: true });
 
 // 별도 프로세스에서 배정을 부른다. once: 지정한 단계에서 강제 종료한다(touch가 있으면 그 단계에서 파일을 먼저 바꾸고, fail이 있으면 그 단계에서 실패를 일으킨다).
-// race: 시작 신호에 맞춰 실행하고 busy면 다시 부른다.
+// race: 시작 신호에 맞춰 실행하고 경합을 기록한다. denyRegistry는 이 요청의 registry 교체만 거부한다.
 const runnerSource = `
 import fs from 'node:fs';
+import path from 'node:path';
 const [helperUrl, configFile] = process.argv.slice(2);
-const { assign } = await import(helperUrl);
+const { assign, status } = await import(helperUrl);
 const config = JSON.parse(fs.readFileSync(configFile, 'utf8'));
 const sleep = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 if (config.mode === 'once') {
@@ -77,17 +78,48 @@ if (config.mode === 'once') {
   } };
   process.stdout.write(JSON.stringify(assign(['assign', config.project, config.request], hooks)));
 } else {
-  while (!fs.existsSync(config.go)) sleep(2);
-  // busy는 기다렸다가 같은 요청 파일로 다시 실행한다. 쓰기 중인 공간을 판별한 판독 오류(unreadable-control)도 쓰기가 끝난 뒤 다시 판별한다.
+  const { operationId } = JSON.parse(fs.readFileSync(config.request, 'utf8'));
+  const control = path.join(config.project, '.memory', 'worktrees');
+  const registry = path.join(control, 'registry.json');
+  const pending = path.join(control, '.registry.json.' + operationId + '.pending');
+  const rename = fs.renameSync;
+  let step = null, registryError = null, registryAttempts = 0;
+  // 실제 교체가 거부된 위치는 assign이 write-failed로 변환하기 전에 이 자식에서만 관찰한다.
+  fs.renameSync = (from, to) => {
+    if (from !== pending || to !== registry) return rename(from, to);
+    registryAttempts++;
+    try {
+      if (config.denyRegistry) throw Object.assign(new Error('denied'), { code: 'EPERM' });
+      return rename(from, to);
+    } catch (error) {
+      registryError = error.code ?? 'unknown';
+      throw error;
+    }
+  };
   let out, busy = 0, unreadable = 0;
-  for (let i = 0; i < 400; i++) {
-    out = assign(['assign', config.project, config.request]);
-    if (out.result.status === 'busy') busy++;
-    else if (out.result.status === 'error' && out.result.reason === 'unreadable-control') unreadable++;
-    else break;
-    sleep(5 + Math.floor(Math.random() * 20));
+  try {
+    while (!fs.existsSync(config.go)) sleep(2);
+    // busy와 판독 중 변경만 재시도한다. write-failed는 첫 결과를 그대로 돌려준다.
+    for (let i = 0; i < 400; i++) {
+      step = null;
+      out = assign(['assign', config.project, config.request], { onStep(name) { step = name; } });
+      if (out.result.status === 'busy') busy++;
+      else if (out.result.status === 'error' && out.result.reason === 'unreadable-control') unreadable++;
+      else break;
+      sleep(5 + Math.floor(Math.random() * 20));
+    }
+  } finally { fs.renameSync = rename; }
+
+  let writeFailure;
+  if (out.result.reason === 'write-failed') {
+    const { generation, lock, journal } = status(['status', config.project]).result;
+    writeFailure = {
+      step, registryAttempts, registryError, generation,
+      owner: lock && (lock.operationId === operationId ? lock.owner : 'other'),
+      journal: journal && (journal.operationId === operationId ? journal.step : 'other'),
+    };
   }
-  process.stdout.write(JSON.stringify({ ...out, busy, unreadable }));
+  process.stdout.write(JSON.stringify({ ...out, busy, unreadable, writeFailure }));
 }
 `;
 
@@ -390,6 +422,13 @@ test('CLI prints one JSON line with exit 0 for ready and 1 for a refused request
 // ---------------------------------------------------------------------------------------------------------------------
 // AC2: 경합과 제안 변경 시 기존 배정을 유지한다
 
+/** 경쟁 실패 로그에는 경로·요청 식별자·승인 자료 대신 두 실행의 경과만 남긴다. */
+function raceReport(results) {
+  return JSON.stringify(results.map(({ exit, result, busy, unreadable, writeFailure }) => ({
+    exit, status: result.status, reason: result.reason, busy, unreadable, writeFailure,
+  })));
+}
+
 /** race 모드 실행기 둘을 같은 신호로 시작하고 결과를 모은다. */
 async function race(project, requests) {
   const go = path.join(fx.requests, `go${++fx.counter}`);
@@ -416,10 +455,11 @@ test('two first registrations started together: exactly one is recorded, the oth
   const two = plan(project, ['A', 'E']);
   const requests = [approve(one, ready(project, one)), approve(two, ready(project, two))];
   const results = await race(project, requests);
+  const report = raceReport(results);
   const statuses = results.map(out => out.result.status).sort();
-  assert.deepEqual(statuses, ['blocked', 'reserved'], JSON.stringify(results));
+  assert.deepEqual(statuses, ['blocked', 'reserved'], report);
   const loser = results.find(out => out.result.status === 'blocked');
-  assert.equal(loser.result.reason, 'root-changed', JSON.stringify(loser));
+  assert.equal(loser.result.reason, 'root-changed', report);
   const winner = results.findIndex(out => out.result.status === 'reserved');
   const registry = registryOf(project);
   assert.equal(registry.rootId, requests[winner].rootId);
@@ -435,10 +475,11 @@ test('two batches claiming the same Task at the root: only one owns it; the othe
   const two = plan(project, ['A', 'F'], { rootId });
   const requests = [approve(one, ready(project, one)), approve(two, ready(project, two))];
   const results = await race(project, requests);
-  assert.deepEqual(results.map(out => out.result.status).sort(), ['blocked', 'reserved'], JSON.stringify(results));
+  const report = raceReport(results);
+  assert.deepEqual(results.map(out => out.result.status).sort(), ['blocked', 'reserved'], report);
   const loser = results.find(out => out.result.status === 'blocked');
   assert.equal(loser.result.reason, 'proposal-changed');
-  assert(loser.result.changes.some(item => item.code === 'held' && item.values.includes('already-assigned')), JSON.stringify(loser.result.changes));
+  assert(loser.result.changes.some(item => item.code === 'held' && item.values.includes('already-assigned')), report);
   const registry = registryOf(project);
   assert.equal(registry.generation, 1);
   const owners = registry.batches.flatMap(batch => batch.spaces.flatMap(space => space.tasks.map(task => task.key)))
@@ -1054,6 +1095,72 @@ for (const [label, kill] of rootKillPoints) {
     assert.equal(registryOf(project).batches.length, 3);
   });
 }
+
+test('a denied registry replacement keeps the prepared assignment until its owner retries', () => {
+  const { project, rootId } = rootProject();
+  const one = plan(project, ['A', 'E'], { rootId });
+  const two = plan(project, ['A', 'F'], { rootId });
+  const file = requestFile(body(approve(one, ready(project, one))));
+  const rival = requestFile(body(approve(two, ready(project, two))));
+  const original = registryOf(project);
+  const ledger = ledgerOf(project);
+
+  // 잠금을 잡은 프로세스가 끝나야 같은 요청으로 복구할 수 있다. 이미 만든 요청 파일을 시작 신호로 쓴다.
+  const config = configFile({ mode: 'race', project, request: file, go: file, denyRegistry: true });
+  const child = spawnSync(process.execPath, [fx.runner, helperUrl, config],
+    { env: fx.env, encoding: 'utf8', windowsHide: true, timeout: 120000 });
+  assert.ifError(child.error);
+  assert.equal(child.status, 0);
+  const first = JSON.parse(child.stdout);
+  assert.deepEqual([first.exit, first.result.status, first.result.reason], [2, 'error', 'write-failed']);
+  assert.deepEqual(JSON.parse(raceReport([first])), [{
+    exit: 2, status: 'error', reason: 'write-failed', busy: 0, unreadable: 0,
+    writeFailure: {
+      step: 'journal-prepared', registryAttempts: 1, registryError: 'EPERM', generation: 0, owner: 'active', journal: 'prepared',
+    },
+  }]);
+  assert.deepEqual(registryOf(project), original);
+  assert.deepEqual(ledgerOf(project), ledger);
+  const pending = name => '.' + name + '.' + one.operationId + '.pending';
+  assert.deepEqual(leftovers(project).sort(), [pending('applied.json'), pending('registry.json'), 'writer.lock']);
+  const held = state(project);
+  const waiting = assign(['assign', project, rival]);
+  assert.deepEqual([waiting.exit, waiting.result.status, waiting.result.reason, waiting.result.operation],
+    [1, 'busy', 'interrupted', one.operationId]);
+  assert.deepEqual(state(project), held);
+
+  // 교체가 계속 거부되면 복구도 실패해야 하며 원래 pending과 잠금은 그대로 남아야 한다.
+  const control = path.join(project, '.memory', 'worktrees');
+  let denied = 0;
+  const again = withFs('renameSync', (rename, from, to) => {
+    if (from === path.join(control, pending('registry.json')) && to === path.join(control, 'registry.json')) {
+      denied++;
+      throw failure('EPERM');
+    }
+    return rename(from, to);
+  }, () => retryAfterCrash(project, file));
+  assert.equal(denied, 1);
+  assert.deepEqual([again.exit, again.result.status, again.result.reason], [2, 'error', 'write-failed']);
+  assert.deepEqual(state(project), held);
+
+  const recovered = retryAfterCrash(project, file);
+  assert.deepEqual([recovered.exit, recovered.result.status, recovered.result.generation], [0, 'reserved', 1]);
+  const registry = registryOf(project);
+  assert.deepEqual(registry.batches.slice(0, -1), original.batches);
+  assert.deepEqual(registry.batches.map(batch => batch.batchId), [original.batches[0].batchId, one.proposal.batchId]);
+  assert.equal(registry.generation, 1);
+  const applied = ledgerOf(project).operations;
+  assert.deepEqual(applied.slice(0, -1), ledger.operations);
+  assert.equal(applied.at(-1).operationId, one.operationId);
+  assert.deepEqual(leftovers(project), []);
+  const settled = state(project);
+  assert.equal(assign(['assign', project, file]).result.status, 'reserved');
+  assert.deepEqual(state(project), settled);
+  const loser = assign(['assign', project, rival]);
+  expectBlocked(loser, 'proposal-changed');
+  assert(loser.result.changes.some(item => item.code === 'held' && item.values.includes('already-assigned')));
+  assert.deepEqual(state(project), settled);
+});
 
 test('a request file changed under the same operation is refused after its interrupted original is finished', () => {
   const { project, rootId } = rootProject();
