@@ -2277,6 +2277,143 @@ test('working files create and remove owned task data, returning broken record l
   assert.equal(read(record), text);
 });
 
+// 정리용 접미사가 붙은 뒤에만 MAX_PATH를 넘긴다. 테스트가 만든 임시 경로 안에서만 실행한다.
+if (process.platform === 'win32') {
+  function longChild(plan) {
+    const name = '작업 [1]'.padEnd(220 - plan.path.length - 1, 'x');
+    const before = path.join(plan.path, name);
+    const after = path.join(plan.newPath, name);
+    assert(before.length < 260 && after.length > 260);
+    return { before, after };
+  }
+
+  test('working files on Windows clean ordinary descendants that cross MAX_PATH after the move', t => {
+    const f = workingFixture(t);
+    const plan = f.prepare(f.create(f.task));
+    const { before, after } = longChild(plan);
+    const file = path.join(before, '하위', 'output.txt');
+    const short = path.join(plan.path, 'short.txt');
+    write(file, 'long');
+    write(short, 'short');
+    assert(file.length < 260);
+    t.diagnostic(`directory ${before.length} -> ${after.length}, file ${file.length} -> ${file.length + after.length - before.length}`);
+    const result = f.call('cleanup-apply', plan);
+    assert.equal(result.code, 0, JSON.stringify(result));
+    assert.equal(result.status, 'ok');
+    assert.deepEqual(result.kept, []);
+    assert.deepEqual(result.removed.toSorted(), [file, path.dirname(file), before, short, path.join(plan.path, ownerMarker), plan.path].toSorted());
+    assert(!fs.existsSync(plan.path) && !fs.existsSync(plan.newPath));
+  });
+
+  test('working files on Windows keep protected long entries and remove only the junction to an outside folder', t => {
+    const f = workingFixture(t);
+    const plan = f.prepare(f.create(f.task));
+    const { before, after } = longChild(plan);
+    const outside = path.join(f.root, 'outside');
+    const sentinel = path.join(outside, 'untouched.txt');
+    write(sentinel, 'outside');
+    const ordinary = path.join(before, 'ordinary.txt');
+    write(ordinary, 'remove');
+    const protectedFiles = [['hidden.txt', '+h'], ['readonly.txt', '+r'], ['system.txt', '+s']];
+    for (const [name, flag] of protectedFiles) {
+      const file = path.join(before, name);
+      assert(file.length < 260);
+      write(file, name);
+      const set = spawnSync(path.join(process.env.SystemRoot, 'System32', 'attrib.exe'), [flag, file],
+        { cwd: f.root, windowsHide: true, timeout: 10000 });
+      assert.ifError(set.error);
+      assert.equal(set.status, 0);
+    }
+    const junction = path.join(before, 'link');
+    const unknown = path.join(before, 'unknown');
+    const held = path.join(after, 'unknown');
+    fs.symlinkSync(outside, junction, 'junction');
+    fs.symlinkSync(outside, unknown, 'junction');
+    assert(fs.lstatSync(junction).isSymbolicLink());
+    // 속성 조회는 실제 junction에 한다. Node만 이 태그를 디렉터리로 보고하는 경우를 모의한다.
+    const hook = path.join(f.root, 'unknown-reparse.mjs');
+    write(hook, `
+import fs from 'node:fs';
+const lstat = fs.lstatSync;
+fs.lstatSync = (file, options) => {
+  const stat = lstat(file, options);
+  if (file === ${JSON.stringify(held)} && stat) {
+    stat.isSymbolicLink = () => false;
+    stat.isDirectory = () => true;
+  }
+  return stat;
+};
+`);
+    const marker = read(path.join(plan.path, ownerMarker));
+    const result = f.call('cleanup-apply', plan, hook);
+    assert.equal(result.code, 0, JSON.stringify(result));
+    assert.deepEqual(result.removed.toSorted(), [ordinary, junction].toSorted());
+    for (const [name] of protectedFiles) {
+      const moved = path.join(after, name);
+      assert(result.kept.some(item => item.path === moved && item.reason === 'protected Windows attributes'));
+      assert.equal(read(moved), name);
+    }
+    assert(result.kept.some(item => item.path === held && item.reason === 'unsupported reparse point'));
+    assert(fs.lstatSync(held).isSymbolicLink());
+    assert.deepEqual(fs.readdirSync(after).sort(), [...protectedFiles.map(([name]) => name), 'unknown'].sort());
+    assert.equal(read(path.join(plan.newPath, ownerMarker)), marker);
+    assert.equal(read(sentinel), 'outside');
+  });
+
+  test('working files on Windows refuse a failed attribute query then resume the recorded long move', t => {
+    const f = workingFixture(t);
+    // 길어진 소유 폴더와 표식의 상위 경로도 읽을 수 있어야 트리 조회에 도달한다.
+    const example = path.join(f.temp, 'prj-memory-' + f.task.plan + '-' + f.task.task + '-XXXXXX');
+    const plan = f.prepare(f.create({ ...f.task, plan: f.task.plan + 'x'.repeat(Math.max(0, 220 - example.length)) }));
+    const marker = path.join(plan.path, ownerMarker);
+    const movedMarker = path.join(plan.newPath, ownerMarker);
+    assert(marker.length < 260 && movedMarker.length > 260);
+    t.diagnostic(`owner marker ${marker.length} -> ${movedMarker.length}`);
+    const kept = read(marker);
+    const file = path.join(plan.path, 'data.txt');
+    write(file, 'original');
+    const hook = path.join(f.root, 'refuse-query.mjs');
+    const observed = path.join(f.root, 'observed.txt');
+    write(hook, `
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+import fs from 'node:fs';
+const run = childProcess.spawnSync;
+childProcess.spawnSync = (cmd, args, options) => {
+  if (options?.input && JSON.parse(options.input).tree) {
+    fs.writeFileSync(${JSON.stringify(observed)}, 'tree', { flag: 'wx' });
+    return { status: 1 };
+  }
+  return run(cmd, args, options);
+};
+syncBuiltinESMExports();
+`);
+    const refused = f.call('cleanup-apply', plan, hook);
+    assert.equal(refused.code, 1, JSON.stringify(refused));
+    assert.equal(refused.status, 'refused');
+    assert.deepEqual(refused.removed, []);
+    assert.deepEqual(refused.kept, [{ path: plan.newPath, reason: 'Windows attributes could not be verified' }]);
+    assert.equal(read(observed), 'tree');
+    assert(!fs.existsSync(plan.path));
+    const stale = f.call('cleanup-apply', { ...plan, fileId: plan.fileId + '1' });
+    assert.equal(stale.code, 1);
+    assert.deepEqual(stale.removed, []);
+    assert.deepEqual(stale.kept, [{ path: plan.newPath, reason: 'file identity mismatch' }]);
+    const mismatch = f.call('cleanup-apply', { ...plan, nonce: crypto.randomUUID() });
+    assert.equal(mismatch.code, 1);
+    assert.deepEqual(mismatch.removed, []);
+    assert.deepEqual(mismatch.kept, [{ path: plan.newPath, reason: 'owner marker mismatch' }]);
+    assert.equal(read(movedMarker), kept);
+    assert.equal(read(path.join(plan.newPath, 'data.txt')), 'original');
+    const resumed = f.call('cleanup-apply', plan);
+    assert.equal(resumed.code, 0, JSON.stringify(resumed));
+    assert.equal(resumed.newPath, plan.newPath);
+    assert.deepEqual(resumed.kept, []);
+    assert.deepEqual(resumed.removed.toSorted(), [file, marker, plan.path].toSorted());
+    assert(!fs.existsSync(plan.path) && !fs.existsSync(plan.newPath));
+  });
+}
+
 test('working files refuse path, marker and owner mismatches without moving or deleting', t => {
   const f = workingFixture(t);
   const identity = f.create(f.task);
