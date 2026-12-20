@@ -1,4 +1,5 @@
 // 커밋할 index의 내용(staged blob)을 마지막 리뷰 차수의 snapshot 파일과 경로별로 대조하는 읽기 전용 검사기다.
+// 실행 전 commit-check.md의 ‘리뷰 snapshot 대조’와 worktrees.md의 ‘Git 조회 전제’를 확인한다.
 // 사용법: node check-review-snapshot.mjs <snapshot 파일> [--generated <파일 또는 /로 끝나는 폴더>...]  (저장소 root에서 실행)
 // exit 0 일치, 1 식별한 불일치, 2 입력 오류. 출력은 코드·경로·줄 번호만 담은 JSON이고 파일 내용은 쓰지 않는다.
 import fs from 'node:fs';
@@ -159,8 +160,12 @@ function findGit() {
 let gitPath;
 
 /**
- * index를 쓰지 않는 읽기 조회만 한다. 저장소 설정의 fsmonitor를 끄고, replace ref를 따르지 않으며,
- * partial clone의 원격 객체 내려받기를 막는다. 외부 diff·textconv·filter는 각 명령의 인자로 막는다.
+ * 선택적 잠금·대체 객체·fsmonitor를 끄고 읽기 명령만 실행한다. 외부 diff·textconv·filter를 사용하지 않는다.
+ * GIT_NO_LAZY_FETCH=1은 이를 지원하는 Git에서만 부분 클론의 지연 받기를 막는다. 미지원 Git은 cat-file 등으로
+ * 누락 객체를 조회할 때 원격에서 받아 로컬에 저장할 수 있다. 검사기는 지원 여부를 자동으로 확인하지 않는다.
+ * 부분 클론이거나 저장소 유형이 불분명하면 실행 담당이 변수 지원 또는 필요한 객체가 모두 로컬에 있음을 먼저 확인한다.
+ * 지연 받기를 배제할 수 없으면 조회와 커밋을 보류한다. 분할 인덱스를 읽을 때 Git이 sharedindex.*의 수정 시각을
+ * 갱신하는 것은 별도 예외다. 인덱스 내용과 항목은 그대로다.
  */
 function git(args, input) {
   gitPath ??= findGit();

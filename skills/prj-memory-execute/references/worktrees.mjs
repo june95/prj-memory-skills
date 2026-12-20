@@ -11,8 +11,9 @@ import { planAppend, readHistoryBody, parseHistoryBody } from './append-history.
 // 사용법: node worktrees.mjs inspect <프로젝트 절대 경로>
 // 출력: JSON 하나 {"mode","rootId","workspaceId","reason"}. 경로와 기록 원문은 옮기지 않는다.
 //   exit 0: single·root·worker·integration, exit 1: 정책상 보류(blocked), exit 2: 판독·사용 오류(blocked)
-// 판별은 파일·Git·history를 바꾸지 않는다(분할 인덱스에서 Git이 하는 공유 인덱스 수정 시각 갱신만 예외). Git은 PATH의 절대 경로에서
-// 찾아 셸 없이 읽기 명령만 실행한다. 관리 공간의 쓰기(write)와 상태 읽기(status)는 아래 쓰기 관문 절에, 읽기 전용 병렬 배정 제안(propose)과
+// 판별 전 실행 담당이 worktrees.md의 ‘Git 조회 전제’를 확인한다. 이 조건에서 판별은 파일·Git·history를 바꾸지 않는다.
+// 분할 인덱스를 읽을 때 Git이 공유 인덱스 파일의 수정 시각을 갱신하는 것만 예외다. 판별은 PATH의 절대 경로에서
+// Git을 찾아 셸 없이 읽기 명령만 실행한다. 관리 공간의 쓰기(write)와 상태 읽기(status)는 아래 쓰기 관문 절에, 병렬 배정 제안(propose)과
 // 영향 확인(impact)은 그 뒤 Proposal 절에, 승인한 배정의 예약(assign)은 Assignment 절에, 예약한 공간의 준비(provision)는 Provision 절에, 재개 판정(readiness)은
 // 마지막 Readiness 절에 있다.
 
@@ -128,8 +129,11 @@ const fixedConfigFile = value => value && !path.isAbsolute(value) ? path.resolve
 const strictText = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 /**
- * 읽기 명령만 실행한다(runGit). 선택적 잠금·대체 객체·원격 가져오기·fsmonitor를 끈다. 원격 가져오기(부분 클론의 지연 받기)는
- * GIT_NO_LAZY_FETCH=1로 끄므로 이 변수를 지원하는 Git에서만 막힌다. 설정 파일의 trace2 대상은 환경 변수가 우선하므로 환경 변수로 끈다.
+ * 읽기 명령용 진입점이다. runGit을 통해 선택적 잠금·대체 객체·fsmonitor를 끄고 환경 변수로 trace2 출력을 끈다.
+ * 쓰기가 없어야 하는 조회는 실행 담당이 worktrees.md의 ‘Git 조회 전제’를 먼저 확인한다. 도우미가 자동으로 확인하지 않는다.
+ * 부분 클론이거나 저장소 유형이 불분명하면 실제 Git이 GIT_NO_LAZY_FETCH=1을 지원하거나 필요한 객체가 모두 로컬에
+ * 있어야 한다. 지연 받기를 배제할 수 없으면 조회와 그 결과에 의존하는 작업을 보류한다.
+ * 분할 인덱스를 읽을 때 Git이 sharedindex.*의 수정 시각을 갱신할 수 있다. 이 예외는 지연 받기와 별개다.
  */
 function git(cwd, args, input) {
   return runGit(cwd, args, input);
@@ -141,6 +145,8 @@ const gitTimeout = 30000;
 /**
  * 셸 없이 Git을 실행하고 spawnSync 결과를 그대로 돌려준다. 시작 실패·시간 제한 초과·출력 한도 초과는 result.error에 있다.
  * Git을 찾지 못하면 git-error다. 시간 제한은 호출부가 정한다(읽기 30초, 준비의 쓰기 명령은 없음).
+ * 조회와 쓰기 모두 GIT_NO_LAZY_FETCH=1을 전달한다. 지원하는 Git에서만 부분 클론의 지연 받기를 막는다.
+ * 지원하지 않는 Git은 누락 객체를 원격에서 받아 로컬에 저장할 수 있다. 이 변수는 준비 중 훅·필터의 원격 접근을 막지 않는다.
  * 외부 Git 변수를 지운 뒤 루트 신규 전환에만 도우미가 만든 전환 문구를 전달한다.
  */
 function spawnGit(cwd, args, input, timeout, reflogAction) {
@@ -555,7 +561,7 @@ function declaresShareException(file, stat, pin) {
 function checkLocalPolicy(pin) {
   const { workspace: project, name: controlFile } = pin;
   // 대소문자만 다른 index 표기(.MEMORY/…)도 같은 기록으로 본다. 분할 인덱스에서는 Git이 index를 읽으며 공유 인덱스 파일의
-  // 수정 시각을 갱신한다(내용은 그대로). 설정으로 막을 수 없어 이 갱신만 무쓰기의 예외로 둔다.
+  // 수정 시각을 갱신할 수 있다. 선택적 잠금을 꺼도 일어나는 이 갱신만 예외다. 파일 내용·인덱스 항목·refs는 그대로다.
   const tracked = git(project, ['ls-files', '-z', '--', ':(icase).memory']);
   if (tracked.status !== 0) throw fail('git-error');
   if (tracked.stdout !== '') throw hold('tracked-memory');
@@ -790,7 +796,7 @@ function rootRegistry(rootPath, location, listed) {
 }
 
 /**
- * 입력 프로젝트의 공간 역할을 판별한다. 아무것도 쓰지 않는다(분할 인덱스에서 Git이 하는 공유 인덱스 수정 시각 갱신만 예외).
+ * 입력 프로젝트의 공간 역할을 판별한다. worktrees.md의 ‘Git 조회 전제’와 분할 인덱스의 수정 시각 예외를 적용한다.
  * @param {string[]} args ['inspect', 프로젝트 절대 경로]
  * @returns {{exit:0|1|2,result:{mode:string,rootId:string|null,workspaceId:string|null,reason:string|null},detail?:{rootPath:string,batchId:string|null}}}
  *   detail은 도우미 안에서만 쓰는 확인한 루트 경로와 batchId다. 출력에는 옮기지 않는다.
@@ -897,7 +903,7 @@ function single() {
 //         node worktrees.mjs status <프로젝트 절대 경로>
 // write 출력: JSON 하나 {"status","reason","operation","record","generation","files"}. 경로와 기록 원문은 옮기지 않는다.
 //   exit 0: applied, exit 1: busy·stale·blocked·invalid, exit 2: error
-// status는 읽기만 한다. 잠금을 만들거나 복구하지 않는다.
+// status는 쓰기 잠금을 만들거나 복구하지 않는다. 관리 공간의 판별에는 inspect의 Git 조회 전제와 예외가 적용된다.
 
 const requestKeys = ['version', 'operationId', 'workspaceId', 'kind', 'generation', 'session', 'replaces', 'task', 'files', 'folders', 'history'];
 const requestFileKeys = ['path', 'before', 'after', 'source'];
@@ -2004,7 +2010,8 @@ export function status(args) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// 병렬 배정 제안과 영향 확인(worktrees.md의 Proposal). 읽기만 한다. 배정·current·registry·Git 브랜치·워크트리를 바꾸지 않는다.
+// 병렬 배정 제안과 영향 확인(worktrees.md의 Proposal). ‘Git 조회 전제’를 확인한 뒤 읽기만 한다.
+// 배정·current·registry·Git 브랜치·워크트리를 바꾸지 않는다. 관리 공간의 판별에는 inspect의 분할 인덱스 예외가 적용된다.
 // 사용법: node worktrees.mjs propose <프로젝트 절대 경로> <요청 파일 절대 경로>
 //         node worktrees.mjs impact <프로젝트 절대 경로> <요청 파일 절대 경로>
 // propose 출력: JSON 하나 {"status","reason","base","batchId","proposalHash","streams","held"}
@@ -3035,7 +3042,8 @@ export function impact(args) {
 // 사용법: node worktrees.mjs assign <프로젝트 절대 경로> <요청 파일 절대 경로>
 // 출력: JSON 하나 {"status","reason","batchId","fingerprint","generation","operation","spaces","changes"}. 기록 원문은 옮기지 않는다.
 //   exit 0: ready·reserved, exit 1: busy·blocked·invalid, exit 2: error
-// approval이 null인 확인은 아무것도 쓰지 않는다. 기록은 쓰기 관문의 잠금·journal(kind assign)·적용 원장으로 registry 끝에 배정 하나를
+// approval이 null이면 git()의 조회 조건 아래에서 확인만 한다.
+// 승인된 배정은 쓰기 관문의 잠금·journal(kind assign)·적용 원장을 사용해 registry 끝에 하나씩
 // 덧붙인다. single의 첫 배정(최초 등록)만 제어 폴더와 공통 저장소의 로컬 설정 prjMemory.repositoryId를 더 쓴다. 브랜치·워크트리·작업 폴더·
 // current·Task 기록은 바꾸지 않는다. 도우미는 사용자가 실제로 승인했는지 알 수 없고, 승인 기록의 지문이 잠금 안에서 다시 계산한 지문과
 // 같은지만 본다. 승인 근거·요청·기록의 의도적 위조, 관문 밖 직접 쓰기, 계약에 선언되지 않은 쓰기는 보장 밖이다.
@@ -3386,7 +3394,8 @@ const reservedResult = (batch, generation) => ({ status: 'reserved', reason: nul
 
 /**
  * 배정 처리 순서 3~7이다. 루트는 registry를, 최초 등록은 추적 메모리 보호를 먼저 본다. 같은 batchId의 같은 배정이 있거나
- * approval이 null이면 { result }(reserved·ready)다. 기록할 수 있으면 { registry, batch, commonDir }다. 아무것도 쓰지 않는다.
+ * approval이 null이면 { result }(reserved·ready)다. 기록할 수 있으면 { registry, batch, commonDir }다.
+ * 이 단계는 배정을 기록하지 않는다. 기준 커밋·추적 경로 등은 git()의 조회 조건을 따른다.
  */
 function checkAssignment(ctx) {
   const { project, request } = ctx;
@@ -3978,7 +3987,8 @@ function abandonFirst(ctx) {
 
 /**
  * 사용자가 승인한 제안의 후보 묶음 전체를 루트 registry에 배정 하나로 예약한다(worktrees.md의 Assignment).
- * approval이 null이면 읽기 전용 확인이다. 예약은 실행 권한이 아니며 브랜치·워크트리·current·Task 기록을 바꾸지 않는다.
+ * approval이 null이면 worktrees.md의 ‘Git 조회 전제’를 확인한 뒤 읽기만 한다.
+ * 예약은 실행 권한이 아니며 브랜치·워크트리·current·Task 기록을 바꾸지 않는다.
  * @param {string[]} args ['assign', 프로젝트 절대 경로, 요청 파일 절대 경로]
  * @param {{onStep?:(name:string, detail?:object)=>void}} [hooks] 테스트가 단계 경계를 관측하거나 중단하려고 넘기는 콜백이다.
  */
@@ -3996,7 +4006,7 @@ export function assign(args, hooks = {}) {
     ctx.request = request;
     const identity = inspect(['inspect', ctx.project]);
     let result;
-    // 승인한 요청은 멈춘 자기 최초 등록 임시 폴더를 먼저 지운다. 그사이 다른 요청이 루트를 만들었어도 같다. 확인(approval null)은 쓰지 않는다.
+    // 승인한 요청은 멈춘 자기 최초 등록 임시 폴더를 먼저 지운다. 그사이 다른 요청이 루트를 만들었어도 같다. 확인(approval null)은 지우지 않는다.
     if (identity.exit === 0 && ['single', 'root'].includes(identity.result.mode) && request.approval !== null) {
       clearOwnInit(initFolder(ctx.memory, request.operationId), request.operationId, step);
     }
@@ -4773,7 +4783,8 @@ export function provision(args, hooks = {}) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// 재개 판정(worktrees.md의 Readiness). 읽기만 한다. 파일·Git·history·제어 기록을 바꾸지 않는다.
+// 재개 판정(worktrees.md의 Readiness). ‘Git 조회 전제’ 아래 파일·Git·history·제어 기록을 바꾸지 않는다.
+// 판별 중 분할 인덱스를 읽을 때 Git이 공유 인덱스 파일의 수정 시각을 갱신하는 것만 예외다.
 // 사용법: node worktrees.mjs readiness <프로젝트 절대 경로> <Plan ID> <Phase ID> <Task ID> <start|stage|review>
 // 출력: JSON 하나 {"status","reasons","affectedKeys"}. 경로와 기록 원문은 옮기지 않는다.
 //   exit 0: ready, exit 1: waiting·stale·정책상 blocked, exit 2: 판독·사용 오류(blocked)
@@ -4987,7 +4998,8 @@ function judgeReadiness(project, key, point) {
 }
 
 /**
- * 승인한 배정의 공간에서 Task를 지금 진행해도 되는지 판정한다(worktrees.md의 Readiness). 아무것도 쓰지 않는다.
+ * 승인한 배정의 공간에서 Task를 지금 진행해도 되는지 판정한다(worktrees.md의 Readiness).
+ * 판별과 커밋 포함 여부 조회 모두 ‘Git 조회 전제’를 따른다. 지연 받기를 차단해도 누락 객체 때문에 조회가 실패할 수 있다.
  * @param {string[]} args ['readiness', 프로젝트 절대 경로, Plan ID, Phase ID, Task ID, 'start'|'stage'|'review']
  */
 export function readiness(args) {
