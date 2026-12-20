@@ -961,6 +961,7 @@ test('standalone task record checker warns by line about dependency declarations
     '- ' + first + ' **실행 후** ' + second,
     '- **' + first + '** -> __' + second + '__',
     '- **[P02-T02][api]** *다음에* __[T04]__',
+    '- ' + first + ' __실행__ **후** ' + last,
     '- ' + first + ' __실행__ **후** ' + second + ' **→** ' + last,
     '- [P02-T02][api] -> [T04]',
     '- **후속 Task**: ' + last,
