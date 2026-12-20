@@ -343,6 +343,93 @@ test('append-history keeps its CLI in unmanaged workspaces and refuses managed o
   assert.deepEqual(snapshot(fx.memory), before);
 });
 
+// 이 관문 fixture의 등록된 루트 브랜치는 main이다. a는 독립 작업, b는 루트, c는 worker의 Task다.
+function reserveRootForWrites() {
+  const registry = JSON.parse(read('worktrees/registry.json'));
+  const [root, worker] = registry.batches[0].spaces;
+  Object.assign(root, { state: 'reserved', tasks: [{ key: tasks.b.key, order: 1 }] });
+  worker.tasks = [{ key: tasks.c.key, order: 1 }];
+  put(memoryFile('worktrees/registry.json'), json(registry));
+}
+
+function beforeRootSwitch(t) {
+  reserveRootForWrites();
+  const git = makeGit(fx.env);
+  git(fx.root, 'switch', '-q', '--detach', 'HEAD');
+  // 테스트가 중간에 실패해도 다음 테스트에서는 원래 브랜치로 시작한다.
+  let switched = false;
+  const switchBack = () => {
+    if (!switched) git(fx.root, 'switch', '-q', 'main');
+    switched = true;
+  };
+  t.after(switchBack);
+  return switchBack;
+}
+
+test('reserved root guard: an open independent session cannot write or be replaced after the switch', t => {
+  const switchToRoot = beforeRootSwitch(t);
+  const session = id();
+  const start = request({ kind: 'session-start', session, task: tasks.a.key });
+  applied(run(start));
+  const prior = request({ session, task: tasks.a.key, files: [change(`${tasks.a.dir}/note.md`, 'before switching\n')] });
+  applied(run(prior));
+  const next = taskWrite(session);
+  const before = snapshot(fx.memory);
+  const denied = run(next, fx.root, { onStep(name) { if (name === 'locked') switchToRoot(); } });
+  assert.deepEqual([denied.exit, denied.result.status, denied.result.reason], [1, 'blocked', 'not-prepared']);
+  assert.deepEqual(snapshot(fx.memory), before);
+
+  const replace = request({ kind: 'session-start', session: id(), replaces: session, task: tasks.a.key });
+  assert.equal(run(replace).result.reason, 'not-prepared');
+  assert.equal(run(taskWrite(session, { generation: 0 })).result.reason, 'generation');
+  assert.equal(run(taskWrite(id())).result.reason, 'session-mismatch');
+  assert.equal(run(request({ kind: 'session-start', session: id(), task: tasks.a.key })).result.reason, 'session-active');
+  assert.deepEqual(snapshot(fx.memory), before);
+
+  // 원장과 완료된 journal의 재실행은 새 쓰기가 아니다. 세션 종료도 허용한다.
+  applied(run(start));
+  applied(run(prior));
+  assert.deepEqual(snapshot(fx.memory), before);
+  applied(run(request({ kind: 'session-end', session })));
+  assert.equal(status().result.session, null);
+  assert.deepEqual(leftovers(), []);
+});
+
+test('reserved root guard: a prepared journal still completes once across a switch', t => {
+  const switchToRoot = beforeRootSwitch(t);
+  const session = startSession();
+  const req = taskWrite(session);
+  crashAt(req, { step: 'journal-prepared' });
+  assert.equal(status().result.journal.step, 'prepared');
+  switchToRoot();
+  assert.equal(applied(retryAfterCrash(req)).record, 6);
+  const settled = snapshot(fx.memory);
+  assert.equal(applied(run(req)).record, 6);
+  assert.deepEqual(records().map(([number]) => number), [4, 5, 6]);
+  assert.equal(generation(), 2);
+  assert.equal(read(`${tasks.a.dir}/report.md`), '# Report\n');
+  // 같은 세션의 새 요청은 완료된 journal의 복구와 다르다.
+  const fresh = request({ session, task: tasks.a.key, files: [change(`${tasks.a.dir}/note.md`, 'after recovery\n')] });
+  assert.equal(run(fresh).result.reason, 'not-prepared');
+  assert.deepEqual(snapshot(fx.memory), settled);
+  assert.deepEqual(leftovers(), []);
+});
+
+test('reserved root guard: a foreign assignment or unreadable membership cannot start a session', () => {
+  reserveRootForWrites();
+  const start = task => run(request({ kind: 'session-start', session: id(), task }));
+  const before = snapshot(fx.memory);
+  assert.equal(start(tasks.c.key).result.reason, 'not-assigned');
+  assert.deepEqual(snapshot(fx.memory), before);
+  const registry = JSON.parse(read('worktrees/registry.json'));
+  delete registry.batches[0].spaces[0].tasks;
+  put(memoryFile('worktrees/registry.json'), json(registry));
+  const malformed = snapshot(fx.memory);
+  const out = start(tasks.a.key);
+  assert.deepEqual([out.exit, out.result.status, out.result.reason], [1, 'blocked', 'assignment-unreadable']);
+  assert.deepEqual(snapshot(fx.memory), malformed);
+});
+
 test('session-start, task write with history, and generation bump in one exclusive step', () => {
   const session = startSession();
   assert.equal(generation(), 1);

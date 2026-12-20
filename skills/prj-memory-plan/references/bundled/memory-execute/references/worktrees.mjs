@@ -514,7 +514,7 @@ function checkRegistry(registry) {
 
 /**
  * 등록된 root 공간이 있으면 루트의 현재 브랜치가 그 branch와 같아야 한다. 그 공간의 state가 글자 그대로 `reserved`일 때만
- * (예약만 하고 루트를 아직 작업 브랜치로 옮기지 않음) 조건을 보지 않는다. state가 없거나 다른 값이면 조건을 적용한다.
+ * 판별에서 이 조건을 보지 않는다. 전환과 등록 사이의 배정 밖 실행은 재개 판정과 쓰기 관문에서 확인한다.
  */
 const rootBranchApplies = rootSpace => Boolean(rootSpace) && !(Object.hasOwn(rootSpace, 'state') && rootSpace.state === 'reserved');
 
@@ -843,7 +843,7 @@ export function inspect(args) {
       // 같은 경로를 다른 저장소가 다시 써도 저장소 ID가 다르면 등록한 저장소가 아니다.
       if (storedRepositoryId(project, location.commonDir) !== registry.repositoryId) throw hold('foreign-repository');
       // 배정에 참여한 루트는 등록한 브랜치에 있어야 한다. 초기 batches: []에는 브랜치 조건이 없다.
-      // 예약만 한(state가 글자 그대로 reserved) root 공간은 루트를 아직 작업 브랜치로 옮기지 않았으므로 조건을 보지 않는다.
+      // reserved인 루트는 준비 중 전환 전후에 모두 판별할 수 있어야 한다.
       if (rootBranchApplies(rootSpace) && rootSpace.branch !== currentBranch(project)) throw hold('registration-mismatch');
       // Git 조회를 모두 마친 뒤 Git을 실행하지 않고 .git 연결·제어 기록·project.md를 마지막으로 확인한다.
       confirmLocation(project, location, listed, 'workspace-not-listed');
@@ -1594,6 +1594,47 @@ function readRegistry(control) {
   return { value, bytes };
 }
 
+/** 판별한 공간의 배정과 나머지 배정을 나눈다. 다른 공간의 파일은 조회하지 않는다. */
+function executionAssignment(registry, identity) {
+  const { mode, rootId, workspaceId } = identity.result;
+  if (registry.rootId !== rootId || !Array.isArray(registry.batches)) throw blocked('assignment-unreadable');
+  let batch = null, space = null;
+  const others = [];
+  for (const item of registry.batches) {
+    if (!plainObject(item) || !Array.isArray(item.spaces)) throw blocked('assignment-unreadable');
+    for (const other of item.spaces) {
+      if (!plainObject(other)) throw blocked('assignment-unreadable');
+      const mine = mode === 'worker' ? item.batchId === identity.detail.batchId && other.workspaceId === workspaceId : other.role === 'root';
+      if (mine) { batch = item; space = other; } else others.push(other);
+    }
+  }
+  return { batch, space, others };
+}
+
+const tasksReadable = space => Array.isArray(space.tasks) &&
+  space.tasks.every(task => plainObject(task) && isTaskKey(task.key) && Number.isSafeInteger(task.order));
+
+/** 루트 배정 밖의 키에만 적용한다. 다른 공간 배정을 먼저 가리고 독립 검토는 브랜치 전환으로 막지 않는다. */
+function outsideRootReason(project, space, others, key, review) {
+  if (others.some(other => !tasksReadable(other))) return 'assignment-unreadable';
+  if (others.some(other => other.tasks.some(task => sameTask(task.key, key)))) return 'not-assigned';
+  if (review || space?.state !== 'reserved') return null;
+  if (!branchName(space.branch)) return 'assignment-unreadable';
+  // Git 전환이 registry 반영보다 먼저 끝날 수 있다. 배정 때처럼 대소문자만 다른 이름도 보호한다.
+  const branch = currentBranch(project);
+  return branch !== null && samePath(branch, space.branch) ? 'not-prepared' : null;
+}
+
+/** 기존 세션을 이어 쓰거나 새 세션을 열 때 루트의 독립 작업인지 확인한다. */
+function checkReservedRootWrite(project, registry, identity, key) {
+  const { space, others } = executionAssignment(registry, identity);
+  if (space?.state !== 'reserved') return;
+  if (!tasksReadable(space)) throw blocked('assignment-unreadable');
+  if (space.tasks.some(task => sameTask(task.key, key))) return;
+  const reason = outsideRootReason(project, space, others, key, false);
+  if (reason) throw blocked(reason);
+}
+
 /** journal을 적용하고 done으로 바꾼 뒤 잠금을 푼다. */
 function applyJournal(ctx, journal) {
   const { memory, control, own, step } = ctx;
@@ -1692,6 +1733,11 @@ function runLocked(ctx) {
     case 'session-end':
       if (!session || session.record.sessionId !== request.session) throw blocked('session-mismatch');
       break;
+  }
+
+  // 이미 끝난 요청과 prepared journal의 복구는 위에서 끝난다. 새 실행 쓰기는 잠금 뒤의 브랜치를 본다.
+  if (ctx.root && (request.kind === 'session-start' || request.kind === 'task')) {
+    checkReservedRootWrite(project, registry.value, identity, request.task);
   }
 
   const paths = request.files.map(item => targetPath(memory, item.path));
@@ -4780,7 +4826,7 @@ function judgeReadiness(project, key, point) {
   if (!controlFolder(project)) return onlyReason('not-managed');
   const identity = inspect(['inspect', project]);
   if (identity.exit !== 0) throw identity.exit === 1 ? blocked(identity.result.reason) : broken(identity.result.reason);
-  const { mode, rootId, workspaceId } = identity.result;
+  const { mode } = identity.result;
   if (mode === 'single') return onlyReason('not-managed');
   if (mode === 'integration') return onlyReason('integration-space');
   const memory = path.join(project, '.memory');
@@ -4789,28 +4835,15 @@ function judgeReadiness(project, key, point) {
   // 2. 공간의 배정을 찾는다. 루트는 root 공간이다(등록 전체에서 경로가 유일하므로 하나뿐이다).
   const registry = readRegistry(path.join(rootMemory, 'worktrees')).value;
   const unreadable = () => onlyReason('assignment-unreadable');
-  if (registry.rootId !== rootId || !Array.isArray(registry.batches)) return unreadable();
-  let batch = null, space = null;
-  const others = [];
-  for (const item of registry.batches) {
-    if (!plainObject(item) || !Array.isArray(item.spaces)) return unreadable();
-    for (const other of item.spaces) {
-      if (!plainObject(other)) return unreadable();
-      const mine = mode === 'worker' ? item.batchId === identity.detail.batchId && other.workspaceId === workspaceId : other.role === 'root';
-      if (mine) { batch = item; space = other; } else others.push(other);
-    }
-  }
-  const tasksReadable = target => Array.isArray(target.tasks) &&
-    target.tasks.every(task => plainObject(task) && isTaskKey(task.key) && Number.isSafeInteger(task.order));
+  const { batch, space, others } = executionAssignment(registry, identity);
   if (!space && mode !== 'root') return unreadable();
   if (space && !tasksReadable(space)) return unreadable();
   // 루트의 독립 작업: root 공간이 없거나, 예약(reserved) 중이거나 검토(review)인데 그 공간에 없는 Task다.
-  // 다른 공간에 배정된 Task면 not-assigned다. 아니면 루트 기록에서 그 Task를 찾고(없는 키·읽을 수 없는 기록은 task-unreadable),
-  // 찾으면 이 판정의 대상이 아니다(ready).
+  // 다른 공간 배정과 예약 루트의 전환 여부를 확인한 뒤 루트 기록에서 해당 Task를 찾는다.
   if (mode === 'root' && (!space || (!space.tasks.some(task => sameTask(task.key, key)) &&
       (space.state === 'reserved' || point === 'review')))) {
-    if (others.some(other => !tasksReadable(other))) return unreadable();
-    if (others.some(other => other.tasks.some(task => sameTask(task.key, key)))) return onlyReason('not-assigned', [key]);
+    const reason = outsideRootReason(project, space, others, key, point === 'review');
+    if (reason) return onlyReason(reason, reason === 'not-assigned' ? [key] : []);
     return locateTask(memory, key, { phases: new Map(), tasks: new Map(), docs: new Map() }).task ? readinessResult(new Map())
       : onlyReason('task-unreadable', [key]);
   }

@@ -4,14 +4,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import childProcess, { spawnSync } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 // 재개 판정(worktrees.md의 Readiness) 회귀. 모든 자료는 OS 임시 폴더의 격리 저장소에서만 만든다.
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const helperSource = path.join(repository, '.agents/skills/memory-execute/references/worktrees.mjs');
 const helperUrl = pathToFileURL(helperSource).href;
-const { assign, propose, provision, readiness, skippableApplicability } = await import(helperUrl);
+const { assign, propose, provision, readiness, skippableApplicability, write } = await import(helperUrl);
 // 커밋 없는 완료의 허용 목록을 대조할 Task 기록 검사의 Applicability 열거다.
 const { applicabilities } = await import(pathToFileURL(path.join(repository, '.agents/skills/memory-execute/references/check-task-record.mjs')).href);
 
@@ -522,14 +523,134 @@ test('the command prints one JSON line with the documented keys and exit codes',
   assert.equal(judgeCli(y, [...keyArgs('Y'), 'start']).exit, 0);
 });
 
-// R01·D33: 예약 중인 루트는 자기 current로 독립 작업을 계속하고, 준비가 끝나면 맡은 Task만 진행한다.
+function independentSession(project, rootId) {
+  return { version: 1, operationId: id(), workspaceId: rootId, kind: 'session-start',
+    generation: registryOf(project).generation, session: id(), replaces: null, task: T.D.key, files: [], folders: [], history: null };
+}
+
+test('reserved root guard: a switch interrupted before registration stops independent execution but allows inspection', () => {
+  const { project, provisionRequest, init } = setup({ root: true, provisionNow: false });
+  expectResult(judge(project, 'D'), 'ready', []);
+  let switched = false;
+  const result = provision(['provision', project, provisionRequest], {
+    onStep(step) {
+      if (step === 'root-switched') {
+        switched = true;
+        throw new Error('interrupt before recording the switch');
+      }
+    },
+  });
+  assert(switched);
+  assert.equal(result.result.spaces.find(s => s.role === 'root').reason, 'create-failed');
+  const root = registryOf(project).batches[0].spaces.find(s => s.role === 'root');
+  assert.equal(root.state, 'reserved');
+  assert.equal(fx.git(project, 'symbolic-ref', '--short', 'HEAD').trim(), root.branch);
+  assert.equal(headOf(project), init);
+
+  const before = snapshot([project]);
+  for (const point of ['start', 'stage']) {
+    expectResult(judge(project, 'D', point), 'blocked', ['not-prepared']);
+    expectResult(judge(project, 'A', point), 'blocked', ['not-prepared']);
+    expectResult(judge(project, 'Y', point), 'blocked', ['not-assigned'], ['Y']);
+  }
+  expectResult(judge(project, 'D', 'review'), 'ready', []);
+  expectResult(judge(project, 'Y', 'review'), 'blocked', ['not-assigned'], ['Y']);
+  assert.deepEqual(snapshot([project]), before);
+
+  // 준비가 끝나면 독립 실행은 여전히 금지되고, 배정된 Task를 실행할 수 있다.
+  assert.equal(provision(['provision', project, provisionRequest]).result.status, 'prepared');
+  expectResult(judge(project, 'A'), 'ready', []);
+  expectResult(judge(project, 'D', 'stage'), 'blocked', ['not-assigned'], ['D']);
+  expectResult(judge(project, 'D', 'review'), 'ready', []);
+});
+
+test('reserved root guard: normal independent work can start and finish before switching', () => {
+  const { project, rootId } = setup({ root: true, provisionNow: false });
+  const start = independentSession(project, rootId);
+  const apply = row => write(['write', project, requestFile(row)]);
+  expectResult(judge(project, 'D'), 'ready', []);
+  const opened = apply(start);
+  assert.equal(opened.result.status, 'applied');
+  const ended = apply({ ...start, kind: 'session-end', task: null, operationId: id(), generation: opened.result.generation });
+  assert.equal(ended.result.status, 'applied');
+  assert.equal(fx.git(project, 'symbolic-ref', '--short', 'HEAD').trim(), 'main');
+  assert.equal(registryOf(project).batches[0].spaces.find(s => s.role === 'root').state, 'reserved');
+});
+
+test('reserved root guard: a branch change after readiness is caught inside the session-start lock', () => {
+  const { project, rootId, init } = setup({ root: true, provisionNow: false });
+  const registry = registryOf(project);
+  const branch = registry.batches[0].spaces.find(s => s.role === 'root').branch;
+  const file = requestFile(independentSession(project, rootId));
+  expectResult(judge(project, 'D', 'stage'), 'ready', []);
+  const before = treeHashes(path.join(project, '.memory'));
+  let locked = false;
+  const result = write(['write', project, file], {
+    onStep(step) {
+      if (step === 'locked') {
+        fx.git(project, 'switch', '-q', '-c', branch, init);
+        locked = true;
+      }
+    },
+  });
+  assert(locked);
+  assert.deepEqual(result, { exit: 1, result: { status: 'blocked', reason: 'not-prepared',
+    operation: null, record: null, generation: null, files: null } });
+  assert.deepEqual(treeHashes(path.join(project, '.memory')), before);
+  assert.equal(fx.git(project, 'symbolic-ref', '--short', 'HEAD').trim(), branch);
+  assert.equal(headOf(project), init);
+});
+
+test('reserved root guard: a detached HEAD and a case-only branch collision are distinct', () => {
+  const { project, init } = setup({ root: true, provisionNow: false });
+  const root = registryOf(project).batches[0].spaces.find(s => s.role === 'root');
+  fx.git(project, 'switch', '--detach', '-q', init);
+  expectResult(judge(project, 'D'), 'ready', []);
+  const alias = root.branch.toUpperCase();
+  assert.notEqual(alias, root.branch);
+  fx.git(project, 'switch', '-q', '-c', alias, init);
+  expectResult(judge(project, 'D', 'stage'), 'blocked', ['not-prepared']);
+});
+
+test('reserved root guard: a failed branch query holds execution and new sessions without changing review or assignment priority', () => {
+  const { project, rootId } = setup({ root: true, provisionNow: false });
+  const file = requestFile(independentSession(project, rootId));
+  const before = snapshot([project]);
+  const original = childProcess.spawnSync;
+  let calls = 0;
+  childProcess.spawnSync = (cmd, args, options) => {
+    if (options?.cwd === project && args.slice(-3).join(' ') === 'symbolic-ref -q HEAD') {
+      calls++;
+      return { status: 128, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+    }
+    return original(cmd, args, options);
+  };
+  syncBuiltinESMExports();
+  try {
+    expectResult(judge(project, 'D', 'review'), 'ready', []);
+    expectResult(judge(project, 'Y'), 'blocked', ['not-assigned'], ['Y']);
+    expectResult(judge(project, 'A'), 'blocked', ['not-prepared']);
+    assert.equal(calls, 0);
+    assert.deepEqual(judge(project, 'D'), { exit: 2, result: { status: 'blocked', reasons: ['git-error'], affectedKeys: [] } });
+    assert.equal(calls, 1);
+    const out = write(['write', project, file]);
+    assert.deepEqual([out.exit, out.result.status, out.result.reason], [2, 'error', 'git-error']);
+    assert.equal(calls, 2);
+  } finally {
+    childProcess.spawnSync = original;
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(snapshot([project]), before);
+});
+
+// R01·D33: 전환 전에는 자기 current로 독립 작업을 계속하고, 준비가 끝나면 맡은 Task만 진행한다.
 test('a root keeps its own work while its space is reserved and runs only its assigned tasks once prepared', () => {
   const fixture = setup({ root: true, provisionNow: false });
   const { project, y, batchId, fingerprint } = fixture;
   // 예약만 한 동안 루트가 맡은 Task는 준비를 기다린다(검토 범위도 같다).
   expectResult(judge(project, 'A'), 'blocked', ['not-prepared']);
   expectResult(judge(project, 'A', 'review'), 'blocked', ['not-prepared']);
-  // 루트의 독립 Task(D)는 판정 대상이 아니고, 작업 공간에 배정된 Task(Y)는 루트에서 시작하지 않는다.
+  // 전환 전 독립 Task(D)는 계속하고 작업 공간에 배정된 Task(Y)는 루트에서 시작하지 않는다.
   expectResult(judge(project, 'D'), 'ready', []);
   expectResult(judge(project, 'D', 'stage'), 'ready', []);
   expectResult(judge(project, 'Y'), 'blocked', ['not-assigned'], ['Y']);
@@ -639,7 +760,7 @@ test('readiness follow-up: a root outside the assignment looks its own task up i
 test('readiness follow-up: a reserved root and a prepared root under review hold keys their records do not have', () => {
   const fixture = setup({ root: true, provisionNow: false });
   const { project, y } = fixture;
-  // 예약 중인 루트: 시점과 관계없이 독립 작업 경로다.
+  // 승인 브랜치로 옮기기 전인 루트에서는 세 시점 모두 독립 작업을 확인한다.
   let before = snapshot([project]);
   expectStray(project, ['start', 'stage', 'review']);
   for (const point of ['start', 'stage', 'review']) {

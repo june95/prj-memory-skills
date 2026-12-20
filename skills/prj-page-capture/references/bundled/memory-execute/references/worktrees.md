@@ -163,6 +163,7 @@ node "<이 문서가 있는 디렉터리>/worktrees.mjs" inspect "<프로젝트 
   - 사용자가 그 세션이 끝났다고 확인해 준 경우에만 `replaces`에 그 sessionId를 넣어 바꾼다.
   - 세션 ID는 실행 담당이 보관한다. 다른 세션의 기록에서 가져오지 않는다.
 - `task` 쓰기는 세션 기록의 sessionId·Task 키와 같아야 한다.
+- 루트 공간이 `reserved`이면 배정 밖 Task의 새 `session-start`(교체 포함)와 `task` 요청은 [잠금 뒤](#처리-순서)에 배정과 현재 브랜치를 확인한다. [재개 판정](#판정-순서)의 `ready`로 이 확인을 대신할 수 없다. 기존 세션의 종료(`session-end`)는 이 제한을 받지 않는다.
 - 실행 중인 세션이 있어도 다른 Task의 결과 쓰기(`result`)·계획·Wiki·캡처·history·정리는 막지 않는다. 다만 세션이 있는 동안 current는 그 세션만 쓰고, 정리는 그 세션 Task 폴더 안을 대상으로 하지 않는다.
 - 쓰기 잠금은 관문 한 번의 실행 안에서만 잡는다. 테스트·리뷰·사용자 답변을 기다리는 동안 잡지 않으며, 한 실행이 두 공간의 잠금을 함께 잡지 않는다.
 
@@ -222,6 +223,7 @@ files 항목의 규칙은 다음과 같다.
    - 잠금이 이미 있으면 아무것도 쓰지 않는다. 다른 요청의 잠금이면 `busy`다. 같은 요청의 잠금이면 아래 복구로 간다.
    - 있는 잠금을 확인한 뒤 읽기 전에 그 잠금이 풀렸으면 없는 것으로 보고 다시 배타 생성을 시도한다. 읽는 사이 다른 잠금으로 바뀌었으면 다시 읽는다. 정해진 시도 횟수 안에 잡지 못하면 `busy`(`held`)다. 둘 다 정상 경합이라 `owner-unknown`이 아니다. 기다리거나 경과 시간으로 판정하지 않는다.
 3. 잠금을 잡은 뒤 [판별](#identity)을 다시 한다. 이 요청이 아래 적용 원장에 있으면 아무것도 쓰지 않는다. 요청 지문이 같으면 `applied`(같은 record)를, 다르면 `request-mismatch`를 돌려준다. 원장에 없으면 역할·workspaceId, 루트의 generation, 세션, Task 폴더·Plan 파일, 대상의 before 지문, 지울 폴더, source의 after 지문을 확인한다. 지울 폴더는 없거나, 링크가 아닌 폴더이면서 안의 항목이 이 요청에서 지울 파일과 앞에 적은 안쪽 폴더뿐이어야 한다. 항목 이름은 글자 그대로 대조하므로, 대소문자를 구분하는 파일시스템에서 대소문자만 다른 항목도 요청 밖이다. `cleanup`은 Task 폴더 바로 아래의 md와 실행 세션의 Task 폴더 안을 대상으로 두지 않았는지도 본다. 다르면 자기 잠금만 풀고 `stale`이나 보류를 돌려준다.
+   - 루트가 `reserved`이면 새 `session-start`·`task` 요청은 generation과 세션 검사 뒤, 대상 적용 전에 추가로 확인한다. 루트의 배정 밖 키가 다른 공간에 있으면 `not-assigned`, 독립 Task인데 현재 브랜치가 승인 브랜치이면 `not-prepared`다([판정 순서](#판정-순서) 2와 같은 비교). 이때 진행 기록·세션·generation을 바꾸지 않는다. 이미 적용한 요청의 반환과 `prepared` journal을 이어 마치는 복구가 먼저다. `preparing`을 정리하고 처음부터 하는 요청은 새 쓰기로 확인한다.
 4. 관문이 만들 내용을 정한다.
    - history 본문이 있으면 [History](conventions.md#history)의 도우미 규칙으로 번호(전체 최대 + 1)를 정하고, 오늘 파일 끝에 덧붙인 내용을 만든다.
    - 루트는 registry의 generation을 1 올린 내용을 만든다.
@@ -266,6 +268,9 @@ files 항목의 규칙은 다음과 같다.
 | `session-active` | 다른 세션이 실행 중이라 실행 세션이나 current를 쓰거나 그 세션 Task 폴더 안을 정리할 수 없음 |
 | `session-mismatch` | 세션 기록이 없거나 sessionId·Task 키가 다름 |
 | `task-mismatch` | Task 폴더·Plan 파일·history 제목이 요청의 Task 키와 맞지 않음 |
+| `assignment-unreadable` | 예약된 루트의 실행 쓰기에서 배정을 확인할 수 없는 형식이다. 현재 브랜치 조회 자체가 실패하면 exit 2의 `error`(`git-error`)다 |
+| `not-assigned` | 예약된 루트의 실행 쓰기 대상이 다른 공간에 배정됐다 |
+| `not-prepared` | 루트가 승인 브랜치에 있으나 아직 `reserved`다. 배정 밖 실행 쓰기를 멈추고 [전환 결과](#루트-전환-중단-확인)를 확인한다 |
 | `owner-unknown` | 잠금이나 이양 기록을 읽을 수 없거나 형식이 다름, 이양 기록 사슬이 맞지 않음, 또는 대상을 바꾸기 직전이나 적용을 마치고 잠금을 풀 때 이 실행이 잡은 잠금이 사라지거나 바뀜. 이 실행이 잡지 않은 잠금·이양 기록(다른 요청의 것이든, 살아 있든 끝났든 같은 요청의 다른 실행의 것이든)이 읽는 사이 풀리거나 바뀐 것은 해당하지 않는다(처리 순서 2의 정상 경합, 중단과 복구의 이양 경합) |
 | `request-mismatch` | 같은 operationId인데 journal의 종류·대상·지문이나 적용 원장의 요청 지문과 다름 |
 | `external-change` | 교체(7)나 복구 중 대상이 요청의 전·후 지문 어느 것과도 다름 |
@@ -725,7 +730,7 @@ node "<이 문서가 있는 디렉터리>/worktrees.mjs" provision "<프로젝�
 | `preparing` | worker 공간을 이 배정의 준비가 만들기 시작했다. 중단되면 같은 배정의 준비가 이어 간다 |
 | `prepared` | 준비를 마쳤다. 그 공간에서 세션을 시작할 수 있다 |
 
-- root 공간은 `preparing`을 쓰지 않는다. 루트를 작업 브랜치로 옮긴 뒤 `reserved`에서 바로 `prepared`로 바꾼다. Git 전환(처리 순서 8)과 registry 반영(9)은 별개다. 전환이 중단됐거나 결과가 불명확하면 [실제 상태를 확인한다](#루트-전환-중단-확인). 판별은 root 공간이 `reserved`일 때만 루트 브랜치 조건을 보지 않으므로, 옮기기 전에 다른 값을 쓰면 루트와 참여 공간이 보류된다.
+- root 공간은 `preparing`을 쓰지 않는다. 루트를 작업 브랜치로 옮긴 뒤 `reserved`에서 바로 `prepared`로 바꾼다. Git 전환(처리 순서 8)과 registry 반영(9)은 별개다. 그 사이의 배정 밖 실행은 [재개 판정](#판정-순서)과 [실행 세션·쓰기](#실행-세션)에서 각각 확인한다. 전환이 중단됐거나 결과가 불명확하면 [실제 상태를 확인한다](#루트-전환-중단-확인). 판별은 root 공간이 `reserved`일 때만 루트 브랜치 조건을 보지 않으므로, 옮기기 전에 다른 값을 쓰면 루트와 참여 공간이 보류된다.
 - 통합 공간은 `reserved`로 둔다.
 - state가 없거나 위 값이 아니면 그 공간을 바꾸지 않고 `state-unknown`으로 보류한다.
 
@@ -877,7 +882,7 @@ worker 공간의 `.memory`는 새 워크트리 바로 아래의 `.memory.<operat
 
 #### 루트 전환 중단 확인
 
-루트가 배정에 참여할 때는 첫 준비 전부터 공간 상태와 실제 브랜치를 함께 본다. 예약 뒤 승인 브랜치가 이미 있으면 이름과 커밋만으로 이 준비가 만든 것이라고 판단하지 않는다. 전환이 진행 중이거나, 결과를 확인할 수 없거나, 승인 브랜치로 옮겼는데 루트가 아직 `reserved`이면 **배정 밖 작업을 시작하거나 이어 가지 않는다**. [재개 판정](#판정-순서)이 `ready`여도 실행 담당이 직접 보류한다. 준비를 마치지 않은 루트에서 판정만으로 세션을 열거나 사후 단계 기록을 쓰지 않는다.
+루트가 배정에 참여할 때는 첫 준비 전부터 공간 상태와 실제 브랜치를 함께 본다. 예약 뒤 승인 브랜치가 이미 있으면 이름과 커밋만으로 이 준비가 만든 것이라고 판단하지 않는다. 전환이 진행 중이거나, 결과를 확인할 수 없거나, 승인 브랜치로 옮겼는데 루트가 아직 `reserved`이면 **배정 밖 작업을 시작하거나 이어 가지 않는다**. 승인 브랜치에 있는 예약 루트에서는 독립 Task의 `start`·`stage`와 새 `session-start`·`task` 요청이 `not-prepared`로 보류된다. `review`의 `ready`는 세션이나 사후 기록 쓰기를 허용하지 않는다. 전환 도중이거나 이전 판정 뒤 상태가 바뀌었을 수 있으므로 실행 담당도 아래 절차로 직접 확인한다.
 
 1. 준비 실행과 Git·훅·필터가 끝났는지 확인한다. 진행 중이거나 종료가 불명확하면 기다린다. [Git 조회 전제](#git-조회-전제)를 먼저 확인하고 [관문 상태](#읽기와-관문-밖-쓰기)의 `status`에서 잠금 소유자·operationId·journal·세션을 본다. 소유자 `ended`, 잠금 없음, journal `done`만으로 전환 완료나 복구 가능 여부를 판단하지 않는다. journal의 `prepared`도 공간의 state와 다르다.
 2. `status`는 공간의 state를 보여 주지 않는다. 루트 registry의 해당 배정과 원래 승인 내역에서 경로·작업 브랜치·baseOid를 대조하고, `root` 공간의 state를 읽는다. 실제 루트의 현재 브랜치(분리된 HEAD 포함), HEAD 커밋, 승인 브랜치 존재와 가리키는 커밋, index·추적 파일 변경과 충돌을 확인한다. 같은 커밋이어도 현재 브랜치는 다를 수 있다.
@@ -898,7 +903,7 @@ worker 공간의 `.memory`는 새 워크트리 바로 아래의 `.memory.<operat
 
 - 제어 폴더가 있는 공간에서 쓴다. 제어 폴더가 없으면 `not-managed`로 보류하며, 기존 단일 흐름([Resume Preflight](resume.md#resume-preflight))이 그대로다.
 - 대상은 작업 공간(`worker`)의 Task와, 배정에 참여한 루트(어느 배정에 `root` 공간이 있는 루트)가 맡은 Task다. 통합 공간(`integration`)에서는 개발 Task를 판정하지 않고 `integration-space`로 보류한다.
-- 루트의 [독립 작업](#역할과-기록-소유)은 이 판정의 대상이 아니다. 배정에 참여하지 않은 루트의 Task, 그리고 `root` 공간이 아직 `reserved`인 루트에서 그 공간에 없는 Task가 이에 든다(루트 전환 전에는 자기 current로 작업한다. 중단 뒤에는 [전환 여부를 먼저 확인한다](#루트-전환-중단-확인)). 다만 예약 중 독립 작업을 커밋하면 루트 HEAD가 baseOid에서 벗어나 그 배정의 root 공간 준비가 `root-moved`로 보류된다. 다른 공간의 준비는 막지 않는다([공간별 판정](#공간별-판정), [준비 뒤 안내](#준비-뒤-안내)). 판정은 그 Task가 registry의 다른 공간에 배정돼 있으면 `not-assigned`로 막는다. 아니면 루트 기록에서 그 Task를 찾아, 찾지 못하거나 읽을 수 없으면 `task-unreadable`, 찾으면 사유 없이 `ready`를 돌려준다. 선행 확인은 기존 흐름의 [Resume Preflight](resume.md#resume-preflight)를 따른다. 루트 공간이 `prepared`인 참여 루트의 배정 밖 Task도 `review` 시점에는 이 경로로 판정하며, 그 `ready`는 읽기 전용 검토에만 쓴다([판정 순서](#판정-순서) 2).
+- 루트의 [독립 작업](#역할과-기록-소유)은 [판정 순서](#판정-순서) 2에서 다른 공간 배정과 루트 기록을 확인한다. 예약된 루트의 `start`·`stage`는 현재 브랜치도 확인한다. 선행은 기존 [Resume Preflight](resume.md#resume-preflight)로 확인한다. 루트가 참여하지 않거나 아직 전환 전이면 자기 current로 독립 작업을 할 수 있다. 예약 뒤 독립 작업을 커밋하면 HEAD가 baseOid에서 벗어나 루트 준비가 `root-moved`로 보류된다. 다른 공간의 준비는 막지 않는다([공간별 판정](#공간별-판정), [준비 뒤 안내](#준비-뒤-안내)). 중단 뒤에는 [전환 여부를 먼저 확인한다](#루트-전환-중단-확인).
 - 결과 수집·통합 직전에는 그 절차를 정하는 절이 같은 계약 대조를 부른다. 그 시점 값은 그 절이 더한다.
 
 ### 판정 보장
@@ -938,14 +943,15 @@ Task 키 세 값은 [Task 키](#제어-경로와-형식) 형식이며 각각 개
 ### 판정 순서
 
 1. 인자를 확인한다(`usage`). 제어 폴더가 없으면 `not-managed`다. [판별](#identity)을 하고 보류·오류면 그 사유로 멈춘다. `integration`이면 `integration-space`다.
-2. 공간의 배정을 찾는다. worker는 판별한 batchId·workspaceId의 공간, 루트는 배정의 `root` 공간이다(등록 전체에서 하나뿐이다). 읽는 값은 배정의 baseRef와 공간의 state·tasks(각 원소의 key·order)뿐이고, 형식이 다르면 `assignment-unreadable`이다.
-   - 루트에 `root` 공간이 없거나, Task 키가 그 공간 tasks에 없으면서 그 공간이 `reserved`이거나 시점이 `review`이면 루트의 독립 작업이다. registry의 다른 공간 tasks에 그 키가 있으면 `not-assigned`다. 없으면 루트의 `.memory`에서 Task를 찾는다(4와 같은 방법). 찾지 못하거나 읽을 수 없으면 `task-unreadable`이고(번호 오타, `T03` 같은 짧은 형식, 대소문자만 다른 키도 같다), 찾으면 `ready`로 끝낸다.
-   - **루트가 `reserved`일 때.** 위 독립 작업 경로는 `start`·`stage`·`review` 모두에 적용된다. Git이 이미 전환됐어도 이 판정은 그 사실을 확인하지 않는다. 이때 `stage`의 `ready`로 배정 여부를 가리지 않는다. 실행 담당은 [루트 전환 중단 확인](#루트-전환-중단-확인)을 따른다.
+2. 공간의 배정을 찾는다. worker는 판별한 batchId·workspaceId의 공간, 루트는 배정의 `root` 공간이다(등록 전체에서 하나뿐이다). 배정의 baseRef와 공간의 state·tasks(각 원소의 key·order), 예약 루트의 전환을 확인할 때는 그 공간의 branch를 읽는다. 확인할 값의 형식이 다르면 `assignment-unreadable`이다.
+   - 루트에 `root` 공간이 없으면 아래 독립 작업 절차를 따른다. 공간이 있으면 그 공간의 배정 밖 Task에 한해, 공간이 `reserved`이거나 시점이 `review`일 때 같은 절차를 따른다. 먼저 다른 공간에 배정된 키이면 `not-assigned`로 멈춘다.
+   - **루트가 `reserved`일 때.** 독립 Task의 `start`·`stage`는 현재 로컬 브랜치를 조회한다. 승인한 루트 작업 브랜치와 이름이 같으면([배정](#배정-처리-순서)처럼 대소문자 차이만 있는 이름 포함) `not-prepared`다. 공간 사유라 affectedKeys는 빈 배열이다. 브랜치 판독 실패는 `git-error`다. 분리된 HEAD는 승인 브랜치가 아니다. 이 확인은 [신원 판별](#identity)의 예약 예외를 바꾸지 않는다.
+   - 위에서 멈추지 않았으면 루트의 `.memory`에서 Task를 찾는다(4와 같은 방법). 찾지 못하거나 읽을 수 없으면 `task-unreadable`이고(번호 오타, `T03` 같은 짧은 형식, 대소문자만 다른 키도 같다), 찾으면 `ready`로 끝낸다. 이 절차에서 `review` 시점에는 예약 루트의 전환 여부를 조회하지 않는다. 전환된 예약 루트에서는 그 결과로 배정 밖 작업이나 사후 기록 쓰기를 진행하지 않고 [루트 전환 중단 확인](#루트-전환-중단-확인)을 따른다.
    - **루트가 `prepared`일 때.** 자기 배정 밖 Task는 `start`·`stage`에서 순서 3까지 도달하면 `not-assigned`로 막히지만, `review` 시점에는 위 경로로 판정한다. 이 `ready`는 읽기 전용 검토(독립 검토, review·commit-check처럼 제품·테스트·공유 문서와 Git을 바꾸지 않는 사후 단계)에만 쓴다. 판정은 사후 단계의 종류를 구분하지 않는다. 그래서 제품·테스트·공유 문서나 Git을 바꾸는 사후 단계(implementation·review-action·refactor·test·guide-update·commit 등)는 실행 담당이 진행하지 않고 사용자에게 알린다. 준비된 루트에서 해당 Task가 배정된 Task인지는 같은 Task를 `stage` 시점으로 다시 판정해 확인한다. 그 결과가 `ready`·`task-done`이거나 이 순서 4 이후의 사유일 때만 배정된 Task다. 그 밖의 결과(이 순서 1~3의 사유)와 exit 2인 결과(판독·사용 오류. `git-error`처럼 어느 순서에서 났는지 결과로 알 수 없다)는 배정 밖으로 보고 읽기 전용 검토만 한다. 배정 밖 Task는 `not-assigned`이고, 배정의 baseRef를 읽을 수 없으면 `assignment-unreadable`이 배정과 관계없이 나온다(이때 배정된 Task는 `review`도 같은 사유라 `ready`가 아니다). 그 변경이 필요하면 사용자는 그 일을 새 Task로 등록해 새 배정의 작업 공간에서 진행한다(`not-assigned`의 다음 행동과 같다).
    - **읽기 전용 검토의 기록 범위.** 독립 검토와 위임 리뷰어는 결과만 반환하며, 사전 점검과 재개 판정 자체도 기록을 쓰지 않는다. 위 사후 검토의 실행 담당만 해당 Task의 [실행 세션](#실행-세션)과 [쓰기 관문](#writes)의 `task` 요청을 통해 다음 기록을 남긴다.
      - review는 같은 Task의 `review.md`와 `task.md`의 Workflow를 갱신한다. 최초 검토와 재리뷰 때마다 [차수 기록](review.md#review-round-history)에 따라 그 Task의 `evidence/`에 해당 차수의 전체 후보 지문 파일 하나를 새로 만든다. 이전 차수의 지문은 덮어쓰지 않는다. 다른 증거를 쓰는 권한은 없다.
      - 단독 commit-check는 [리뷰 지문 대조](commit-check.md#리뷰-snapshot-대조) 규칙에 따라 기존 지문과 현재 index를 읽고 같은 `task.md`의 Workflow·Completion Check에만 판정을 남긴다. 지문을 만들거나 바꾸지 않고 staging·commit도 하지 않는다.
-3. 공간 state가 `prepared`가 아니면 `not-prepared`다(루트 공간이 `reserved`이면 2에 따라 그 공간의 Task만 해당한다). Task 키가 공간 tasks에 없으면 `not-assigned`다. 키는 Plan ID·Phase ID·Task ID 세 값을 모두 비교한다.
+3. 여기까지 온 공간의 state가 `prepared`가 아니면 `not-prepared`다(예약 루트에서는 그 공간에 배정된 Task가 여기로 온다). Task 키가 공간 tasks에 없으면 `not-assigned`다. 키는 Plan ID·Phase ID·Task ID 세 값을 모두 비교한다.
 4. 이 공간의 `.memory`에서 Task를 찾는다([분석 순서](#분석-순서) 2와 같은 방법). 찾지 못하거나 읽을 수 없으면 `task-unreadable`이다. 시점이 `start`·`stage`이고 상태가 done이면 `task-done`이다.
    - 1~4에 걸리면 그 사유 하나로 멈춘다. 5부터는 사유를 모두 모은다.
 5. 계약을 대조한다(worker만). 대상은 판정할 Task와, 그 Task에서 선행을 거슬러 이어지는 이 공간의 Task 가운데 이 공간 기록에서 done인 것이다(선행의 선행 포함. done이 아닌 선행 너머는 보지 않는다). Task마다 이 공간의 기록과 루트의 기록으로 [계약 지문](#계약-지문)의 값을 각각 계산해 항목별로 비교한다.
@@ -984,7 +990,7 @@ Task 키 세 값은 [Task 키](#제어-경로와-형식) 형식이며 각각 개
 | `not-managed` | `blocked` | 제어 폴더가 없다. 기존 흐름이다 |
 | `integration-space` | `blocked` | 통합 공간이다. 개발 Task를 실행하지 않는다 |
 | `assignment-unreadable` | `blocked` | 판정이 쓰는 배정 값의 형식이 다르다 |
-| `not-prepared` | `blocked` | 공간이 `prepared`가 아니다(예약 중인 루트에서는 그 공간의 Task만). 루트에서 [준비](#provision)를 마친 뒤 다시 판정한다 |
+| `not-prepared` | `blocked` | 공간이 `prepared`가 아니다. 승인 브랜치로 전환된 예약 루트에서는 독립 Task의 `start`·`stage`도 보류한다. [전환 결과](#루트-전환-중단-확인)와 [준비](#provision)를 확인한 뒤 다시 판정한다 |
 | `not-assigned` | `blocked` | 이 공간에 배정되지 않은 Task다. 그 Task를 맡은 공간에서 실행하거나 루트에서 새로 배정한다. 루트에서 다른 공간에 배정된 Task와, 준비를 마친 루트의 배정 밖 Task(`start`·`stage`)도 여기에 든다 |
 | `task-unreadable` | `blocked` | 판정할 Task를 찾지 못했거나 기록을 읽을 수 없다. 같은 Phase의 다른 task.md도 같은 키일 수 있어 하나라도 읽지 못하거나 같은 키가 여럿이면 막힌다. 루트의 독립 작업은 루트 기록에서 찾는다. 요청한 키의 번호·형식·대소문자를 확인하고 같은 Phase의 기록도 점검한다. Phase 폴더까지의 상위 경로와 각 Task 폴더에 링크·junction이나 별칭(대소문자·짧은 이름 등)이 없는지, Phase 바로 아래에 링크가 없는지 본다. task.md는 링크가 아닌 2 MiB 이하의 일반 파일이고 엄격한 UTF-8로 읽을 수 있어야 한다. `## Metadata` 절과 그 안의 Plan ID·Phase ID·Task ID·Blueprint Revision 줄, `## Status:` 제목이 각각 하나인지, 닫히지 않은 코드 펜스나 HTML 주석이 없는지 확인한다. Metadata 값은 앞뒤 공백을 제거한 뒤 검사한다. 세 ID는 각각 1~200개 UTF-16 코드 단위이며 제어 문자·줄 구분 문자·문단 구분 문자를 포함할 수 없다. Blueprint Revision은 첫 자리가 0이 아닌 1~9자리 정수다 |
 | `task-done` | `blocked` | 시작·단계 진입인데 이미 done이다. 완료 기록·current 갱신이 끊겼으면 [done 뒤 완료 처리 중단](resume.md#done-뒤-완료-처리-중단)으로 남은 처리만 하고, 명시 사후 단계는 `review` 시점으로 판정한다(루트 공간이 `prepared`인 참여 루트의 배정 밖 Task는 읽기 전용 검토만. [판정 순서](#판정-순서) 2). 아니면 [다음 Task](#다음-task)로 간다 |
@@ -1016,5 +1022,5 @@ Task 키 세 값은 [Task 키](#제어-경로와-형식) 형식이며 각각 개
 - 작업 공간의 다음 Task는 배정에 적힌 그 공간 Task의 order에서 이 공간 기록이 done이 아닌 첫 Task다. `worktrees/seed.json`의 tasks와 current의 Next Step도 같은 순서다. 배정에 참여한 루트는 registry `root` 공간 tasks의 order를 따른다.
 - 판정이 `ready`여도 실제 실행은 사용자가 요청한 범위에서만 한다. 기본은 Task 하나이며, 단독 단계 요청은 포인터를 전진하지 않는다([Stage Isolation](conventions.md#stage-isolation)).
 - 작업 공간이 Task를 마치면 current를 그 공간의 다음 Task로 옮긴다. 마지막 Task 뒤에는 Active Task·Stage를 없음으로 둔다. 작업 공간은 Phase·Plan 사본의 진행률을 고치지 않는다. 전체 진행률은 루트가 관리한다([역할과 기록 소유](#역할과-기록-소유)).
-- 루트 공간이 `reserved`이면 루트에 배정된 Task는 [판정 순서](#판정-순서) 3에서 `not-prepared`다. 전환 전에는 자기 current로 독립 작업을 계속할 수 있다. 그 작업을 커밋하면 루트 준비가 `root-moved`로 보류된다([준비 뒤 안내](#준비-뒤-안내)). 전환이 진행 중이거나 결과가 불명확하거나 이미 승인 브랜치로 옮겼으면 [루트 전환 중단 확인](#루트-전환-중단-확인)을 따른다.
+- 루트 공간이 `reserved`이면 루트에 배정된 Task는 [판정 순서](#판정-순서) 3에서 `not-prepared`다. 전환 전에는 자기 current로 독립 작업을 계속할 수 있다. 승인 브랜치에 있으면 독립 작업의 시작과 단계 진입도 `not-prepared`다. 전환 전의 독립 작업을 커밋하면 루트 준비가 `root-moved`로 보류된다([준비 뒤 안내](#준비-뒤-안내)). 전환이 진행 중이거나 결과가 불명확하거나 이미 승인 브랜치로 옮겼으면 [루트 전환 중단 확인](#루트-전환-중단-확인)을 따른다.
 - 루트 공간이 `prepared`이면 루트 작업 브랜치에 섞이지 않도록 배정 밖 Task를 시작하거나 이어 가지 않는다(`start`·`stage`의 판정 순서 3에서 `not-assigned`). `review` 시점의 `ready`는 [판정 순서](#판정-순서) 2의 읽기 전용 검토에만 쓴다.
