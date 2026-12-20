@@ -1139,7 +1139,7 @@ function acquire(memory, control, request, nonce) {
   for (let attempt = 0; attempt < 8; attempt++) {
     const record = { version: 1, operationId: request.operationId, workspaceId: request.workspaceId, ownerNonce: nonce,
       createdAt: stampOf(new Date()), expectedGeneration: request.generation, pid: process.pid, host: os.hostname() };
-    if (publish(memory, lockFile, record)) return { control, lockNonce: nonce, nonce, markers: [], mine: null, takeover: false };
+    if (publish(memory, lockFile, record)) return { control, lock: record, lockNonce: nonce, nonce, markers: [], mine: null, takeover: false };
     const held = readContended(lockFile, lockKeys);
     if (!held || held === changedOwner) continue;
     const state = ownerState(held);
@@ -1172,7 +1172,7 @@ function takeover(memory, control, held, request, nonce) {
         unlinkIfPresent(markerFile);
         return null;
       }
-      return { control, lockNonce: held.ownerNonce, nonce, markers: [...chain, markerFile], mine: markerFile, takeover: true };
+      return { control, lock: held, lockNonce: held.ownerNonce, nonce, markers: [...chain, markerFile], mine: markerFile, takeover: true };
     }
     const existing = readContended(markerFile, markerKeys);
     if (!existing || existing === changedOwner) return null;
@@ -1188,6 +1188,7 @@ function takeover(memory, control, held, request, nonce) {
 function checkOwn(own) {
   const record = readOwner(path.join(own.control, 'writer.lock'), lockKeys);
   if (!record || record.ownerNonce !== own.lockNonce) throw blocked('owner-unknown');
+  return record;
 }
 
 /** 자기 nonce(넘겨받은 경우 넘겨받은 잠금의 nonce)가 적힌 잠금을 지우고, 이어 이양 기록을 지운다. */
@@ -1387,8 +1388,8 @@ function targetPath(memory, relative, bad = () => invalid('target')) {
 }
 
 /** 대상 파일의 지금 지문이다. 없으면 null이다. 링크·일반 파일 아님·상한 초과·판독 실패는 bad()를 던진다. */
-function contentDigest(file, bad) {
-  const bytes = readPlain(file, contentLimit, bad);
+function contentDigest(file, bad, limit = contentLimit) {
+  const bytes = readPlain(file, limit, bad);
   return bytes === null ? null : digest(bytes);
 }
 
@@ -1573,7 +1574,7 @@ function dropPendings(memory, operationId, targets) {
  * journal 대상 하나를 적용한다. 지문이 after면 건너뛰고, before면 pending으로 교체(지우기는 지움)한다. 지울 폴더는 없으면 건너뛰고
  * 비어 있으면 지운다. 둘 다 아니면 external-change, 교체할 pending이 없거나 지문이 다르면 recovery-data-missing이다.
  */
-function applyTarget(memory, operationId, target) {
+function applyTarget(memory, operationId, target, replaceRegistry) {
   const file = targetPath(memory, target.path, () => blocked('external-change'));
   if (target.before === 'folder') {
     const stat = lstat(file);
@@ -1596,6 +1597,7 @@ function applyTarget(memory, operationId, target) {
   }
   const pending = pendingPath(file, operationId);
   if (contentDigest(pending, () => blocked('recovery-data-missing')) !== target.after) throw blocked('recovery-data-missing');
+  if (replaceRegistry) return replaceRegistry(pending, file);
   try { fs.renameSync(pending, file); }
   catch { throw broken('write-failed'); }
 }
@@ -1657,7 +1659,11 @@ function applyJournal(ctx, journal) {
   ctx.phase = 'prepared';
   checkOwn(own);
   journal.targets.forEach((target, index) => {
-    applyTarget(memory, journal.operationId, target);
+    const guarded = process.platform === 'win32' && journal.kind === 'assign' && ctx.first === false &&
+      target.path === assignTargets[0] && target.before !== null;
+    applyTarget(memory, journal.operationId, target, guarded
+      ? (pending, file) => replaceAssignmentRegistry(ctx, journal, pending, file)
+      : undefined);
     step('applied', { index, path: target.path });
   });
   writeJournal(control, { ...journal, step: 'done' });
@@ -1885,6 +1891,10 @@ function abandon(ctx) {
   const { own } = ctx;
   if (!own) return true;
   if (ctx.phase === 'prepared') {
+    // 배정 교체 대기 중 바뀐 이양 기록은 이 실행의 실패 정리에서도 지우지 않는다.
+    if (ctx.checkAssignmentMarker && own.mine) {
+      try { checkAssignmentOwner(ctx); } catch { return true; }
+    }
     leave(own);
     return true;
   }
@@ -3509,6 +3519,64 @@ function reservedAfter(ctx, applied, expected, reason) {
   return reservedResult(found[0], applied.generation ?? registry.generation);
 }
 
+/** 최초 잠금에서 현재 실행으로 이어지는 이양 기록을 포함해 배정 교체 권한을 확인한다. */
+function checkAssignmentOwner(ctx) {
+  const { own, request } = ctx;
+  const lock = checkOwn(own);
+  const unknown = () => blocked('owner-unknown');
+  if (lock.operationId !== request.operationId || lock.workspaceId !== request.rootId ||
+      lock.expectedGeneration === null || hashOf(lock) !== hashOf(own.lock)) throw unknown();
+  let owner = lock;
+  for (const file of own.markers) {
+    if (file !== path.join(own.control, 'takeover-' + owner.ownerNonce + '.json')) throw unknown();
+    const marker = readOwner(file, markerKeys);
+    if (!marker || marker.operationId !== request.operationId || marker.previousNonce !== owner.ownerNonce) throw unknown();
+    owner = marker;
+  }
+  if (owner.ownerNonce !== own.nonce || owner.pid !== process.pid || owner.host !== os.hostname()) throw unknown();
+}
+
+/**
+ * 같은 실행에서 거부된 교체는 아직 적용되지 않았어야 한다. registry 전체 지문에는 generation도 들어 있다.
+ * 이미 반영한 대상을 건너뛰는 것은 별도 복구 진입의 applyTarget이 맡는다. 원장도 교체 전에 함께 확인한다.
+ */
+function checkAssignmentReplacement(ctx, journal) {
+  const { memory, control, request } = ctx;
+  if (hashOf(readAssignRequest(ctx.requestFile)) !== hashOf(request)) throw blocked('request-mismatch');
+  if (hashOf(readJournal(control)) !== hashOf(journal)) throw blocked('journal-conflict');
+  for (const target of journal.targets) {
+    const file = targetPath(memory, target.path, () => blocked('external-change'));
+    if (contentDigest(file, () => blocked('external-change'), recordLimit) !== target.before) throw blocked('external-change');
+    const pending = pendingPath(file, request.operationId);
+    if (contentDigest(pending, () => blocked('recovery-data-missing'), recordLimit) !== target.after) throw blocked('recovery-data-missing');
+  }
+  checkAssignmentOwner(ctx);
+}
+
+/** Windows에서 기존 배정의 registry 이름 변경이 일시적으로 거부될 때만 같은 잠금 안에서 짧게 기다린다. */
+function replaceAssignmentRegistry(ctx, journal, pending, file) {
+  ctx.checkAssignmentMarker = true;
+  const waits = [10, 25, 50];
+  let deadline = Infinity;
+  let failure;
+  for (let attempt = 0; ; attempt++) {
+    checkAssignmentReplacement(ctx, journal);
+    if (performance.now() >= deadline) throw failure;
+    try {
+      fs.renameSync(pending, file);
+      return;
+    } catch (error) {
+      // 최초 쓰기 오류는 내부에만 남긴다. 파일명·에러 원문은 공개 결과로 내보내지 않는다.
+      failure ??= Object.assign(broken('write-failed'), { cause: error });
+      if (error.code !== 'EPERM' || attempt === waits.length) throw failure;
+      if (attempt === 0) deadline = performance.now() + 250;
+    }
+    if (performance.now() + waits[attempt] >= deadline) throw failure;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, waits[attempt]);
+    if (performance.now() >= deadline) throw failure;
+  }
+}
+
 /** registry와 적용 원장을 관문의 처리 순서 5~7로 쓴다. 쓸 registry는 판별과 같은 기준으로 먼저 확인한다. */
 function recordAssignment(ctx, value, before, ledger, fingerprint, batch) {
   const { memory, control, request, step } = ctx;
@@ -4009,7 +4077,8 @@ export function assign(args, hooks = {}) {
     if (analysisUsage(args, 'assign')) throw broken('usage');
     ctx.project = projectPath(args[1]);
     ctx.memory = path.join(ctx.project, '.memory');
-    const request = readAssignRequest(args[2]);
+    ctx.requestFile = args[2];
+    const request = readAssignRequest(ctx.requestFile);
     checkAssignRequest(request, ctx.project);
     batchId = request.proposal.batchId;
     ctx.request = request;

@@ -92,7 +92,7 @@ if (config.mode === 'once') {
       if (config.denyRegistry) throw Object.assign(new Error('denied'), { code: 'EPERM' });
       return rename(from, to);
     } catch (error) {
-      registryError = error.code ?? 'unknown';
+      registryError ??= error.code ?? 'unknown';
       throw error;
     }
   };
@@ -1096,6 +1096,142 @@ for (const [label, kill] of rootKillPoints) {
   });
 }
 
+// Windows 기존 배정의 registry 교체만 재시도한다. 새 루트와 원장에는 대기를 적용하지 않는다.
+function assignmentReplacement(recover = false) {
+  const { project, rootId } = rootProject();
+  const planA = plan(project, ['A', 'E'], { rootId });
+  const file = requestFile(body(approve(planA, ready(project, planA))));
+  const control = path.join(project, '.memory', 'worktrees');
+  const target = path.join(control, 'registry.json');
+  const pending = name => path.join(control, '.' + name + '.' + planA.operationId + '.pending');
+  if (recover) crashAt(project, file, { step: 'journal-prepared' });
+  let attempts = 0;
+  const run = intercept => withFs('renameSync', (rename, from, to) => {
+    if (from !== pending('registry.json') || to !== target) return rename(from, to);
+    attempts++;
+    intercept(attempts);
+    return rename(from, to);
+  }, () => retryAfterCrash(project, file));
+  return { project, file, control, target, pending, planA, run, count: () => attempts };
+}
+
+const deniedAttempts = process.platform === 'win32' ? 4 : 1;
+
+if (process.platform === 'win32') {
+  for (const recover of [false, true]) {
+    test('assignment retry: transient EPERM commits once during ' + (recover ? 'recovery' : 'a new assignment'), () => {
+      const { project, file, planA, run, count } = assignmentReplacement(recover);
+      const old = registryOf(project);
+      const prior = ledgerOf(project).operations;
+      const result = run(attempt => { if (attempt === 1) throw failure('EPERM'); });
+      assert.equal(count(), 2);
+      assert.deepEqual([result.exit, result.result.status, result.result.generation], [0, 'reserved', old.generation + 1]);
+      const latest = registryOf(project);
+      assert.deepEqual(latest.batches.slice(0, -1), old.batches);
+      assert.equal(latest.batches.at(-1).batchId, planA.proposal.batchId);
+      assert.equal(latest.generation, old.generation + 1);
+      const ledger = ledgerOf(project).operations;
+      assert.deepEqual(ledger.slice(0, -1), prior);
+      assert.equal(ledger.at(-1).operationId, planA.operationId);
+      assert.deepEqual(leftovers(project), []);
+      const saved = state(project);
+      assert.equal(assign(['assign', project, file]).result.status, 'reserved');
+      assert.deepEqual(state(project), saved);
+    });
+  }
+
+  for (const [change, reason] of [
+    ['owner', 'owner-unknown'], ['lock generation', 'owner-unknown'], ['takeover', 'owner-unknown'],
+    ['request', 'request-mismatch'], ['journal', 'journal-conflict'], ['generation', 'external-change'],
+    ['target bytes', 'external-change'], ['target now matches after', 'external-change'], ['ledger', 'external-change'],
+    ['registry pending', 'recovery-data-missing'], ['ledger pending', 'recovery-data-missing'],
+  ]) {
+    test('assignment retry: a change before the next attempt is preserved: ' + change, () => {
+      const { project, control, target, pending, file, run, count } = assignmentReplacement(change === 'takeover');
+      const lock = path.join(control, 'writer.lock');
+      const journal = path.join(control, 'journal.json');
+      const ledger = path.join(control, 'applied.json');
+      const proposed = pending('registry.json');
+      const files = [lock, journal, target, ledger, proposed, pending('applied.json'), file];
+      const bytes = () => files.map(name => hash(fs.readFileSync(name)));
+      let expected;
+      const result = run(attempt => {
+        if (attempt !== 1) return;
+        const edit = (name, mutate) => {
+          const obj = JSON.parse(fs.readFileSync(name));
+          mutate(obj);
+          put(name, JSON.stringify(obj, null, 2) + '\n');
+        };
+        if (change === 'owner') edit(lock, row => { row.ownerNonce = id(); });
+        if (change === 'lock generation') edit(lock, row => { row.expectedGeneration++; });
+        if (change === 'takeover') {
+          const marker = path.join(control, 'takeover-' + JSON.parse(fs.readFileSync(lock)).ownerNonce + '.json');
+          files.push(marker);
+          edit(marker, row => { row.ownerNonce = id(); });
+        }
+        if (change === 'request') edit(file, row => { row.approval.evidence = '다른 승인 기록'; });
+        if (change === 'journal') edit(journal, row => { row.targets[0].after = '0'.repeat(64); });
+        if (change === 'generation') edit(target, row => { row.generation++; });
+        if (change === 'target bytes') fs.appendFileSync(target, ' ');
+        if (change === 'target now matches after') put(target, fs.readFileSync(proposed));
+        if (change === 'ledger') fs.appendFileSync(ledger, ' ');
+        if (change === 'registry pending') fs.appendFileSync(proposed, ' ');
+        if (change === 'ledger pending') fs.appendFileSync(pending('applied.json'), ' ');
+        expected = bytes();
+        throw failure('EPERM');
+      });
+      assert.equal(count(), 1);
+      expectBlocked(result, reason);
+      assert.deepEqual(bytes(), expected);
+    });
+  }
+
+  test('assignment retry: no new rename after the deadline expires during verification', () => {
+    const { project, target, run, count } = assignmentReplacement();
+    let refused = false, delayed = false;
+    const out = withFs('openSync', (open, file, ...args) => {
+      if (refused && !delayed && file === target) {
+        delayed = true;
+        sleep(280);
+      }
+      return open(file, ...args);
+    }, () => run(() => { refused = true; throw failure('EPERM'); }));
+    assert.ok(delayed);
+    assert.equal(count(), 1);
+    assert.deepEqual([out.exit, out.result.reason], [2, 'write-failed']);
+    assert.equal(registryOf(project).generation, 0);
+    assert.equal(ledgerOf(project).operations.length, 1);
+    assert.equal(leftovers(project).length, 3);
+  });
+
+  test('assignment retry: a non-EPERM after the first refusal stops the loop', () => {
+    const { project, run, count } = assignmentReplacement();
+    const out = run(n => { throw failure(n === 1 ? 'EPERM' : 'EIO'); });
+    assert.deepEqual([count(), out.exit, out.result.reason], [2, 2, 'write-failed']);
+    assert.equal(registryOf(project).generation, 0);
+    assert.equal(ledgerOf(project).operations.length, 1);
+  });
+}
+
+test('assignment retry: other errors, first registration and the ledger are attempted once', () => {
+  for (const [first, name, code] of [[false, 'registry.json', 'EACCES'], [false, 'registry.json', 'EIO'],
+    [true, 'registry.json', 'EPERM'], [false, 'applied.json', 'EPERM']]) {
+    const { project, rootId } = first ? { project: newProject(), rootId: id() } : rootProject();
+    const planA = plan(project, ['A', 'E'], { rootId });
+    const input = approve(planA, ready(project, planA));
+    const control = path.join(project, '.memory', 'worktrees');
+    const pending = path.join(control, '.' + name + '.' + input.operationId + '.pending');
+    let attempts = 0;
+    const out = withFs('renameSync', (rename, from, to) => {
+      if (from === pending && to === path.join(control, name)) { attempts++; throw failure(code); }
+      return rename(from, to);
+    }, () => runAssign(project, input));
+    assert.deepEqual([attempts, out.exit, out.result.reason], [1, 2, 'write-failed']);
+    assert.ok(fs.existsSync(pending));
+    assert.ok(fs.existsSync(path.join(control, 'writer.lock')));
+  }
+});
+
 test('a denied registry replacement keeps the prepared assignment until its owner retries', () => {
   const { project, rootId } = rootProject();
   const one = plan(project, ['A', 'E'], { rootId });
@@ -1116,7 +1252,7 @@ test('a denied registry replacement keeps the prepared assignment until its owne
   assert.deepEqual(JSON.parse(raceReport([first])), [{
     exit: 2, status: 'error', reason: 'write-failed', busy: 0, unreadable: 0,
     writeFailure: {
-      step: 'journal-prepared', registryAttempts: 1, registryError: 'EPERM', generation: 0, owner: 'active', journal: 'prepared',
+      step: 'journal-prepared', registryAttempts: deniedAttempts, registryError: 'EPERM', generation: 0, owner: 'active', journal: 'prepared',
     },
   }]);
   assert.deepEqual(registryOf(project), original);
@@ -1139,7 +1275,7 @@ test('a denied registry replacement keeps the prepared assignment until its owne
     }
     return rename(from, to);
   }, () => retryAfterCrash(project, file));
-  assert.equal(denied, 1);
+  assert.equal(denied, deniedAttempts);
   assert.deepEqual([again.exit, again.result.status, again.result.reason], [2, 'error', 'write-failed']);
   assert.deepEqual(state(project), held);
 
