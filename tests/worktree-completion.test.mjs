@@ -1,0 +1,743 @@
+import test, { before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import crypto from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+// 완료 결과 기록(worktrees.md의 Result) 회귀. 모든 자료는 OS 임시 폴더의 격리 저장소에서만 만든다.
+const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const references = path.join(repository, '.agents/skills/memory-execute/references');
+const helperSource = path.join(references, 'worktrees.mjs');
+const { assign, propose, provision, result, resultStatus, write } = await import(pathToFileURL(helperSource).href);
+
+const id = () => crypto.randomBytes(16).toString('hex');
+const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+const put = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
+const integrationIdOf = batchId => hash(Buffer.from(`${batchId}\0integration`, 'utf8')).slice(0, 32);
+
+const planX = '2026-01-01-demo';
+const phaseId = 'P01-core';
+const key = taskId => ({ planId: planX, phaseId, taskId });
+// A·B·C는 서로 독립이라 각각 다른 공간에 배정된다. D는 배정하지 않는다.
+const T = {
+  A: { key: key('P01-T01'), slug: 'alpha', writes: ['src/a.js'] },
+  B: { key: key('P01-T02'), slug: 'beta', writes: ['src/b.js'] },
+  C: { key: key('P01-T03'), slug: 'gamma', writes: ['src/c.js'] },
+  D: { key: key('P01-T04'), slug: 'delta', writes: ['src/d.js'] },
+};
+const folderOf = name => `phases/${planX}/${phaseId}/T${T[name].key.taskId.slice(-2)}-${T[name].slug}`;
+const taskDir = (space, name) => path.join(space, '.memory', ...folderOf(name).split('/'));
+const declare = name => ({ key: T[name].key, writes: T[name].writes, reads: [], contracts: [], integrationRequired: true });
+
+/** 등록 때의 짧은 Task 기록이다(제안이 읽는 pending 상태). */
+const pendingDoc = name => [
+  `# Task: ${T[name].key.taskId} demo`, '', '## Metadata', '',
+  `- Plan ID: ${planX}`, `- Phase ID: ${phaseId}`, `- Task ID: ${T[name].key.taskId}`, '- Blueprint Revision: 1', '- Commit Policy: auto', '',
+  '## Status: pending', '', '## Goal', '', '결과를 만든다.', '', '## Dependencies', '', '- []', '',
+  '## Workflow', '', '| Stage | Applicability | Reason / Trigger | Status | Evidence |', '| :--- | :--- | :--- | :--- | :--- |',
+  '| implementation | 필수 | 구현한다. | pending | 없음 |', '',
+].join('\n');
+
+/** 바꿀 글이 꼭 있어야 한다. 템플릿이 바뀌면 fixture가 조용히 어긋나지 않게 한다. */
+function swap(text, from, to) {
+  assert(typeof from === 'string' ? text.includes(from) : text.search(from) >= 0, 'fixture text not found: ' + from);
+  return text.replace(from, to);
+}
+
+const templateBlock = (() => {
+  const templates = fs.readFileSync(path.join(references, 'templates.md'), 'utf8');
+  const block = templates.match(/^## Task\n[\s\S]*?^```markdown\n([\s\S]*?)^```$/m)?.[1];
+  assert(block, 'Task template block');
+  return block;
+})();
+const judgment = '판정: 2026-12-10T10:00:01+09:00 · 규약: references/review.md#review-applicability · sha256: 0123456789ab' +
+  ' · 통제·경로: 해당 없음(문서 변경) · 전담: 불필요 · 계획: 같음';
+
+/**
+ * 템플릿 형식으로 모든 단계를 마친 done 기록이다. commit이 있으면 그 커밋으로 committed, null이면 커밋 없는 완료(skipped)다.
+ * status·verdict·policy·revision·goal로 상태와 계약을 바꾼다.
+ */
+function doneDoc(name, { commit = null, status = 'done', verdict = 'ready', policy = 'auto', revision = 1, goal = '결과를 만든다.', extra = {} } = {}) {
+  const k = T[name].key;
+  let text = templateBlock;
+  text = swap(text, '# Task: T01 {작업명}', `# Task: ${k.taskId} demo`);
+  text = swap(text, '- Plan ID: YYYY-MM-DD-feature', `- Plan ID: ${k.planId}`);
+  text = swap(text, '- Phase ID: P01-phase', `- Phase ID: ${k.phaseId}`);
+  text = swap(text, '- Task ID: P01-T01', `- Task ID: ${k.taskId}`);
+  text = swap(text, '- Blueprint Revision: 1', `- Blueprint Revision: ${revision}`);
+  text = swap(text, '- Commit Policy: auto', `- Commit Policy: ${policy}`);
+  text = swap(text, '## Status: pending', `## Status: ${status}`);
+  text = swap(text, /^## Goal\n\n.*$/m, `## Goal\n\n${goal}`);
+  text = swap(text, /^## Dependencies\n\n.*$/m, '## Dependencies\n\n- []');
+  const rows = [
+    '| reference | 해당 없음 | 조사 근거가 이미 있음 | skipped | 없음 |',
+    '| design-guide-update | 필수 | 정본 계약 반영 | passed | [설계 반영](./design-guide-update.md) |',
+    '| implementation | 필수 | 구현 | passed | [구현](./implementation.md)' + (extra.implementation ?? '') + ' |',
+    '| review | 필수 | 판정 기준이 바뀐다. ' + judgment + ' | passed | [리뷰](./review.md)' + (extra.review ?? '') + ' |',
+    '| review-action | 필요 시 | actionable finding 발생 | skipped | finding 없음 |',
+    '| test | 필수 | 완료 조건 검증 | passed | [테스트](./test.md) |',
+    '| guide-update | 필요 시 | 공유 안내 영향 | skipped | 영향 없음 |',
+    '| refactor | 해당 없음 | 정리 요청 없음 | skipped | 없음 |',
+    '| commit-check | 필수 | Git 변경 | passed | [Completion Check](#completion-check). ready |',
+    commit ? '| commit | 필요 시 | auto 정책과 실제 변경 | passed | [커밋](./commit.md) |'
+      : '| commit | 필요 시 | 바꿀 파일이 없어 커밋하지 않았다. | skipped | 없음 |',
+  ];
+  text = swap(text, /(\| Stage \| Applicability \| Reason \/ Trigger \| Status \| Evidence \|\n\|[^\n]*\n)(?:\|[^\n]*\n)+/,
+    (match, head) => head + rows.join('\n') + '\n');
+  text = swap(text, /^\| \{완료 조건\(예: AC1\)\} \|.*$/m, '| AC1 | 명령 | 저장소 root | 통과 |\n| AC2 | 명령 | 저장소 root | 통과 |');
+  text = swap(text, '- Verdict: pending', `- Verdict: ${verdict}`);
+  text = swap(text, '- Staging: 아직 수행하지 않음', commit ? '- Staging: 명시 후보 1개' : '- Staging: 해당 없음(커밋 없음)');
+  if (!commit) text = swap(text, /^- Working File Cleanup: .*$/m, '- Working File Cleanup: 지운 것 없음. 남긴 것 없음. 끊긴 링크 없음.');
+  text = swap(text, /^- Commit Status: pending .*$/m, `- Commit Status: ${commit ? 'committed' : 'skipped'}`);
+  text = swap(text, '- Commit Hash: 없음', `- Commit Hash: ${commit ?? '없음'}`);
+  return swap(text, '- Resume Stage: {첫 적용 단계}', '- Resume Stage: 없음');
+}
+
+/** 기록 md와 증거다. null인 항목은 만들지 않는다. */
+const reportFiles = (commit, changes = {}) => ({
+  'design-guide-update.md': '# 설계 반영\n\n실행 결과를 확인했다.\n',
+  'implementation.md': '# 구현\n\n실행 결과를 확인했다. [요약](./evidence/summary.json)\n',
+  'test.md': '# 테스트\n\n실행 결과는 `evidence/results.txt`에 있다. ![화면](./captures/shot.png)\n다른 Task의 [보고](../T09-other/test.md)와 `../T09-other/evidence/x.txt`는 그 Task가 다룬다.\n',
+  'review.md': '# 리뷰\n\n## Review Inputs\n\n1단계 요청: 2026-12-10T10:00:05+09:00 · 보류: 없음\n최초 대상: Revision 1\n',
+  ...(commit ? { 'commit.md': '# 커밋\n\n## Working File Cleanup\n\n- 지운 것: work/commit-intent.json\n' } : {}),
+  'evidence/summary.json': '{"passed":3}\n',
+  'evidence/results.txt': 'pass 3\n',
+  'evidence/uncited.txt': '인용하지 않은 파일\n',
+  'captures/shot.png': Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 1, 2, 3]),
+  'work/note.txt': '재개 메모\n',
+  ...changes,
+});
+
+let fx;
+
+function isolatedEnv(globalConfig) {
+  const env = { ...process.env };
+  for (const name of Object.keys(env)) if (/^GIT_/i.test(name)) delete env[name];
+  return { ...env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: globalConfig };
+}
+
+function makeGit(env) {
+  return (cwd, ...args) => {
+    const out = spawnSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'init.defaultBranch=main', ...args],
+      { cwd, env, encoding: 'utf8', windowsHide: true, timeout: 30000 });
+    assert.ifError(out.error);
+    assert.equal(out.status, 0, args.join(' ') + ': ' + out.stderr);
+    return out.stdout;
+  };
+}
+
+before(() => {
+  const parent = fs.realpathSync.native(os.tmpdir());
+  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(parent, 'grill-worktree-completion-')));
+  const globalConfig = path.join(base, 'global.gitconfig');
+  put(globalConfig, '');
+  const env = isolatedEnv(globalConfig);
+  // 같은 프로세스에서 부르는 도우미도 사용자 Git 설정을 읽지 않게 한다(이 테스트 프로세스 전용).
+  for (const name of Object.keys(process.env)) if (/^GIT_/i.test(name)) delete process.env[name];
+  Object.assign(process.env, { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: globalConfig });
+  fx = { base, env, git: makeGit(env), requests: path.join(base, 'requests'), counter: 0 };
+  fs.mkdirSync(fx.requests);
+});
+
+after(() => {
+  if (!fx?.base) return;
+  assert.equal(path.dirname(fx.base), fs.realpathSync.native(os.tmpdir()));
+  fs.rmSync(fx.base, { recursive: true, force: true });
+});
+
+function requestFile(value) {
+  const file = path.join(fx.requests, `r${++fx.counter}.json`);
+  put(file, JSON.stringify(value));
+  return file;
+}
+
+const headOf = cwd => fx.git(cwd, 'rev-parse', 'HEAD').trim();
+
+/** 제어 폴더가 없는 새 저장소와 pending Task 기록이다. baseTask가 있으면 그 Task의 trailer를 단 커밋을 기준에 미리 둔다. */
+function newProject(baseTask = null) {
+  const dir = path.join(fx.base, `repo${++fx.counter}`);
+  fs.mkdirSync(dir);
+  fx.git(dir, 'init', '-q');
+  put(path.join(dir, '.gitignore'), '/.memory/\n');
+  put(path.join(dir, 'README.md'), 'fixture\n');
+  fx.git(dir, 'add', '.gitignore', 'README.md');
+  fx.git(dir, 'commit', '-q', '-m', 'init');
+  if (baseTask) commitTask(dir, baseTask);
+  const memory = path.join(dir, '.memory');
+  put(path.join(memory, 'current.md'), '# Current Context\n\n## Active Task\n\n없음\n');
+  put(path.join(memory, 'plans', `${planX}.md`), `# Plan\n\n- Plan ID: ${planX}\n`);
+  put(path.join(memory, 'phases', planX, phaseId, 'phase.md'), '# Phase: P01 core\n');
+  for (const name of Object.keys(T)) put(path.join(taskDir(dir, name), 'task.md'), pendingDoc(name));
+  return dir;
+}
+
+/** 제안 → 승인한 배정 → 준비까지 한다. root면 첫 공간을 루트가 맡는다. */
+function setup({ root = false, baseTask = null } = {}) {
+  const project = newProject(baseTask);
+  const batchId = id();
+  const rootId = id();
+  const proposal = { batchId, base: 'main', generated: [], tasks: ['A', 'B', 'C'].map(declare) };
+  const out = propose(['propose', project, requestFile({ version: 1, ...proposal })]);
+  assert.equal(out.result.status, 'proposed', JSON.stringify(out.result));
+  const spaces = out.result.streams.filter(stream => stream.state === 'candidate').map(stream => ({
+    role: 'worker', path: stream.space.path, branch: stream.space.branch,
+    tasks: stream.tasks.map(task => ({ key: task.key, revision: task.revision, contractHash: task.contractHash })),
+    disposable: false, autoRemove: false, cleanupApproval: null,
+  }));
+  if (root) spaces[0] = { ...spaces[0], role: 'root', path: project, branch: `prj/root/${batchId}` };
+  spaces.push({ role: 'integration', path: path.join(path.dirname(project), `${path.basename(project)}.worktrees`, batchId, integrationIdOf(batchId)),
+    branch: `prj/integration/${batchId}`, tasks: [], disposable: false, autoRemove: false, cleanupApproval: null });
+  const request = { version: 1, operationId: id(), rootId, proposal, baseOid: out.result.base.oid, proposalHash: out.result.proposalHash, spaces, approval: null };
+  const checked = assign(['assign', project, requestFile(request)]);
+  assert.equal(checked.result.status, 'ready', JSON.stringify(checked.result));
+  const approved = { ...request, approval: { evidence: '사용자: 전체 표와 지문을 보고 승인함', fingerprint: checked.result.fingerprint,
+    checkedAt: '2026-12-18T09:00:00+09:00' } };
+  assert.equal(assign(['assign', project, requestFile(approved)]).result.status, 'reserved');
+  const prepared = provision(['provision', project, requestFile({ version: 1, operationId: id(), batchId, fingerprint: checked.result.fingerprint })]);
+  assert.equal(prepared.result.status, 'prepared', JSON.stringify(prepared.result));
+  const registry = JSON.parse(fs.readFileSync(path.join(project, '.memory', 'worktrees', 'registry.json'), 'utf8'));
+  const stored = registry.batches.find(batch => batch.batchId === batchId);
+  const spaceOf = name => stored.spaces.find(space => space.tasks.some(task => sameKey(task.key, T[name].key)));
+  return { project, batchId, rootId, spaceOf, integration: stored.spaces.at(-1).path };
+}
+
+const sameKey = (a, b) => a.planId === b.planId && a.phaseId === b.phaseId && a.taskId === b.taskId;
+
+/** Task 커밋이다. 마지막 trailer 블록에 Plan·Phase·Task를 둔다. trailers로 바꿀 수 있다. */
+function commitTask(space, name, trailers) {
+  const file = T[name].writes[0];
+  put(path.join(space, ...file.split('/')), `// ${name} ${id()}\n`);
+  fx.git(space, 'add', '--', file);
+  const k = T[name].key;
+  fx.git(space, 'commit', '-q', '-m', `feat: ${name}`, '-m', trailers ?? `Plan: ${k.planId}\nPhase: ${k.phaseId}\nTask: ${k.taskId}`);
+  return headOf(space);
+}
+
+/** history 기록 하나다. 링크는 history 폴더에서 이 Task 기록을 가리킨다. */
+const historyRecord = (number, kind, name, link = `../${folderOf(name)}/task.md`) =>
+  `## [기록 ${number}] task-${kind}-${planX}-${T[name].key.taskId}\n\n- Checked At: 2026-01-02T10:00:00+09:00\n` +
+  `- Task: [${T[name].key.taskId}](${link})\n- Result: 기록\n- Evidence: 없음\n- Status: 완료\n`;
+
+/**
+ * 공간에서 Task를 완료 처리까지 마친 상태로 만든다: 커밋(또는 커밋 없음), done 기록과 보고·증거, history, current.
+ * 공간의 history·current는 이 함수가 새로 쓴다.
+ */
+function complete(space, name, { commit = true, policy = 'auto', files = {}, history, current, doc = {} } = {}) {
+  const oid = commit ? commitTask(space, name) : null;
+  const dir = taskDir(space, name);
+  put(path.join(dir, 'task.md'), doneDoc(name, { commit: oid, policy, ...doc }));
+  for (const [name2, content] of Object.entries(reportFiles(oid, files))) if (content !== null) put(path.join(dir, ...name2.split('/')), content);
+  const memory = path.join(space, '.memory');
+  put(path.join(memory, 'history', '2026-01-02.md'),
+    history ?? `# 2026-01-02\n\n${historyRecord(1, 'registered', name)}\n${historyRecord(2, 'done', name)}`);
+  put(path.join(memory, 'current.md'), current ?? '# Current Context\n\n## Active Task\n\n없음\n');
+  return { oid, dir };
+}
+
+const run = (space, name) => result(['result', space, ...Object.values(T[name].key)]);
+const outboxOf = space => {
+  const folder = path.join(space, '.memory', 'worktrees', 'outbox');
+  return fs.existsSync(folder) ? fs.readdirSync(folder).sort() : [];
+};
+const recordOf = (space, resultId) => fs.readFileSync(path.join(space, '.memory', 'worktrees', 'outbox', `${resultId}.json`));
+const controlEntries = space => fs.readdirSync(path.join(space, '.memory', 'worktrees')).sort();
+
+function expectBlocked(out, reasons, issues = []) {
+  assert.deepEqual(out.result, { status: 'blocked', reasons, resultId: null, operation: null, issues }, JSON.stringify(out.result));
+  assert.equal(out.exit, 1);
+}
+
+/** 실행 파일로 부른다. 출력은 JSON 한 줄이어야 한다. */
+function cli(...args) {
+  const out = spawnSync(process.execPath, [helperSource, ...args], { cwd: fx.base, env: fx.env, encoding: 'utf8', windowsHide: true, timeout: 120000 });
+  assert.ifError(out.error);
+  const lines = out.stdout.split('\n');
+  assert.equal(lines.length, 2, 'one JSON line: ' + out.stdout + out.stderr);
+  return { exit: out.status, result: JSON.parse(lines[0]) };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+
+test('without a control folder, with bad arguments or outside the assignment nothing is recorded', () => {
+  const plain = newProject();
+  for (const out of [result(['result', plain, planX, phaseId, 'P01-T01']), cli('result', plain, planX, phaseId, 'P01-T01')]) {
+    expectBlocked(out, ['not-managed']);
+  }
+  assert.deepEqual(resultStatus(['result-status', plain]).result, { status: 'blocked', reasons: ['not-managed'], results: [] });
+  for (const args of [['result', plain, planX, phaseId], ['result', 'relative', planX, phaseId, 'P01-T01'], ['result', plain, planX, phaseId, ' P01-T01'],
+    ['result', plain, planX, phaseId, ''], ['inspect', plain, planX, phaseId, 'P01-T01']]) {
+    const out = result(args);
+    assert.deepEqual([out.exit, out.result.status, out.result.reasons], [2, 'error', ['usage']], JSON.stringify(args));
+  }
+  assert.equal(fs.existsSync(path.join(plain, '.memory', 'worktrees')), false);
+
+  const fx1 = setup();
+  const a = fx1.spaceOf('A').path;
+  // 다른 공간의 Task와 배정하지 않은 Task. 통합 공간은 준비 단계가 만들지 않아 여기서는 판별 분기(integration-space)를 실행하지 않는다.
+  expectBlocked(run(a, 'B'), ['not-assigned']);
+  expectBlocked(run(a, 'D'), ['not-assigned']);
+  // 루트가 참여하지 않으면 루트의 Task는 배정 밖이다.
+  expectBlocked(run(fx1.project, 'A'), ['not-assigned']);
+  assert.deepEqual(outboxOf(a), []);
+  assert.equal(fs.existsSync(path.join(a, '.memory', 'worktrees', 'writer.lock')), false);
+});
+
+test('only a fully completed task is recorded: unfinished results and pending completion steps are held', () => {
+  const { spaceOf } = setup();
+  const a = spaceOf('A').path;
+  // pending과 ready만 있는 Task는 done이 아니다.
+  expectBlocked(run(a, 'A'), ['not-done']);
+  put(path.join(taskDir(a, 'A'), 'task.md'), doneDoc('A', { status: 'in_progress' }));
+  expectBlocked(run(a, 'A'), ['not-done']);
+
+  const { dir } = complete(a, 'A');
+  const intent = path.join(dir, 'work', 'commit-intent.json');
+  put(intent, '{}\n');
+  expectBlocked(run(a, 'A'), ['intent-open']);
+  fs.rmSync(intent);
+  // done인데 Verdict가 ready가 아니면 완료 근거와 Task 기록 검사가 모두 걸린다.
+  const doneText = fs.readFileSync(path.join(dir, 'task.md'), 'utf8');
+  put(path.join(dir, 'task.md'), doneText.replace('- Verdict: ready', '- Verdict: pending'));
+  expectBlocked(run(a, 'A'), ['evidence-missing', 'record-check']);
+  // 끝나지 않은 단계가 있으면 Task 기록 검사가 막는다.
+  put(path.join(dir, 'task.md'), doneText.replace('| test | 필수 | 완료 조건 검증 | passed |', '| test | 필수 | 완료 조건 검증 | running |'));
+  expectBlocked(run(a, 'A'), ['record-check']);
+  put(path.join(dir, 'task.md'), doneText);
+  // 완료 기록이 없거나 다른 Task를 가리키면 history-missing, current가 아직 이 Task면 pointer-pending.
+  const memory = path.join(a, '.memory');
+  put(path.join(memory, 'history', '2026-01-02.md'), `# 2026-01-02\n\n${historyRecord(1, 'done', 'A', `../${folderOf('B')}/task.md`)}`);
+  put(path.join(memory, 'current.md'), `# Current Context\n\n## Active Task\n\n- [A](./${folderOf('A')}/task.md)\n`);
+  expectBlocked(run(a, 'A'), ['history-missing', 'pointer-pending']);
+  put(path.join(memory, 'history', '2026-01-02.md'), `# 2026-01-02\n\n${historyRecord(1, 'done', 'A')}\n${historyRecord(2, 'done', 'A')}`);
+  put(path.join(memory, 'current.md'), '# Current Context\n\n## Active Task\n\n- [끊긴 링크](./%E0%A4%A.md)\n');
+  expectBlocked(run(a, 'A'), ['history-missing', 'pointer-pending']);
+  assert.deepEqual(outboxOf(a), []);
+});
+
+test('commit evidence must name the task in its trailers, have one parent and be on the space HEAD', () => {
+  const { spaceOf } = setup();
+  const a = spaceOf('A').path;
+  const k = T.A.key;
+  const wrong = commitTask(a, 'A', `Plan: ${k.planId}\nPhase: ${k.phaseId}\nTask: P01-T09`);
+  const { dir } = complete(a, 'A', { commit: false });
+  const asCommitted = oid => put(path.join(dir, 'task.md'), doneDoc('A', { commit: oid }));
+  asCommitted(wrong);
+  put(path.join(dir, 'commit.md'), reportFiles(true)['commit.md']);
+  expectBlocked(run(a, 'A'), ['commit-mismatch']);
+  const doubled = commitTask(a, 'A', `Plan: ${k.planId}\nPhase: ${k.phaseId}\nTask: ${k.taskId}\nTask: ${k.taskId}`);
+  asCommitted(doubled);
+  expectBlocked(run(a, 'A'), ['commit-mismatch']);
+  // HEAD에서 떨어진 커밋(브랜치를 되돌린 경우)은 head-missing이다.
+  const good = commitTask(a, 'A');
+  fx.git(a, 'reset', '-q', '--hard', 'HEAD~1');
+  asCommitted(good);
+  expectBlocked(run(a, 'A'), ['head-missing']);
+  // 병합 커밋은 부모가 둘이라 기록하지 않는다.
+  const branch = fx.git(a, 'symbolic-ref', '--short', 'HEAD').trim();
+  fx.git(a, 'checkout', '-q', '-b', 'side', 'HEAD~1');
+  put(path.join(a, 'src', 'side.js'), '// side\n');
+  fx.git(a, 'add', '--', 'src/side.js');
+  fx.git(a, 'commit', '-q', '-m', 'side');
+  fx.git(a, 'checkout', '-q', branch);
+  fx.git(a, 'merge', '-q', '--no-ff', '--no-commit', 'side');
+  fx.git(a, 'commit', '-q', '-m', 'merge', '-m', `Plan: ${k.planId}\nPhase: ${k.phaseId}\nTask: ${k.taskId}`);
+  assert.equal(fx.git(a, 'show', '-s', '--format=%P', 'HEAD').trim().split(' ').length, 2);
+  asCommitted(headOf(a));
+  expectBlocked(run(a, 'A'), ['commit-unsupported']);
+  assert.deepEqual(outboxOf(a), []);
+});
+
+test('a completed code task is recorded once with its verified commit, base and evidence list', () => {
+  const { spaceOf, rootId, batchId } = setup();
+  const space = spaceOf('A');
+  const a = space.path;
+  const { oid, dir } = complete(a, 'A');
+  const parent = fx.git(a, 'rev-parse', `${oid}^`).trim();
+  const before = controlEntries(a);
+  const out = cli('result', a, ...Object.values(T.A.key));
+  assert.equal(out.exit, 0, JSON.stringify(out.result));
+  assert.equal(out.result.status, 'recorded');
+  assert.match(out.result.resultId, /^[0-9a-f]{64}$/);
+  assert.deepEqual(controlEntries(a), [...before, 'outbox'].sort(), 'only the outbox folder is added');
+  assert.deepEqual(outboxOf(a), [`${out.result.resultId}.json`]);
+  const bytes = recordOf(a, out.result.resultId);
+  const record = JSON.parse(bytes);
+  assert.deepEqual(Object.keys(record), ['version', 'resultId', 'rootId', 'batchId', 'workspaceId', 'task', 'revision', 'contractHash',
+    'integrationRequired', 'commitOid', 'fromOid', 'noCommitReason', 'files', 'events']);
+  assert.equal(bytes.toString('utf8'), JSON.stringify(record, null, 2) + '\n');
+  assert.equal(record.resultId, hash(Buffer.from(JSON.stringify(['prj-memory-result', 1, rootId, batchId, space.workspaceId,
+    planX, phaseId, 'P01-T01', 1, oid, null]), 'utf8')));
+  assert.deepEqual([record.version, record.rootId, record.batchId, record.workspaceId, record.task, record.revision],
+    [1, rootId, batchId, space.workspaceId, T.A.key, 1]);
+  assert.match(record.contractHash, /^[0-9a-f]{64}$/);
+  assert.deepEqual([record.integrationRequired, record.commitOid, record.fromOid, record.noCommitReason], [true, oid, parent, null]);
+  // 기록 md와 인용한 증거만 든다. work/, 인용하지 않은 파일, 다른 Task의 보고는 넣지 않는다.
+  const fileOf = relative => fs.readFileSync(path.join(dir, ...relative.split('/')));
+  const expected = [['captures/shot.png', 'capture'], ['commit.md', 'report'], ['design-guide-update.md', 'report'],
+    ['evidence/results.txt', 'evidence'], ['evidence/summary.json', 'evidence'], ['implementation.md', 'report'], ['review.md', 'report'],
+    ['task.md', 'task'], ['test.md', 'report']].map(([relative, purpose]) =>
+    ({ path: relative, purpose, bytes: fileOf(relative).length, sha256: hash(fileOf(relative)) }));
+  assert.deepEqual(record.files, expected);
+  const historyText = fs.readFileSync(path.join(a, '.memory', 'history', '2026-01-02.md'), 'utf8');
+  const blocks = historyText.split(/(?=^## \[기록 )/m).slice(1).map(block => block.replace(/\n+$/, ''));
+  assert.deepEqual(record.events, [
+    { record: 1, date: '2026-01-02', title: `task-registered-${planX}-P01-T01`, sha256: hash(Buffer.from(blocks[0], 'utf8')) },
+    { record: 2, date: '2026-01-02', title: `task-done-${planX}-P01-T01`, sha256: hash(Buffer.from(blocks[1], 'utf8')) },
+  ]);
+  // 기록은 Task 기록·history·current와 Git을 바꾸지 않는다.
+  assert.equal(fs.readFileSync(path.join(a, '.memory', 'history', '2026-01-02.md'), 'utf8'), historyText);
+  assert.equal(headOf(a), oid);
+});
+
+test('a retry gives the same record, and the status report finds unrecorded and changed results', () => {
+  const { spaceOf } = setup();
+  const a = spaceOf('A').path;
+  const listed = () => resultStatus(['result-status', a]);
+  assert.deepEqual(listed().result.results.map(item => item.state), ['pending']);
+  const { dir } = complete(a, 'A');
+  const unrecorded = listed();
+  assert.equal(unrecorded.exit, 0);
+  assert.equal(unrecorded.result.status, 'listed');
+  assert.deepEqual(unrecorded.result.results.map(item => [item.state, item.key]), [['unrecorded', T.A.key]]);
+  const first = run(a, 'A');
+  assert.equal(first.result.status, 'recorded');
+  assert.equal(unrecorded.result.results[0].resultId, first.result.resultId, 'the status report names the same result ID');
+  const bytes = recordOf(a, first.result.resultId);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const again = run(a, 'A');
+    assert.deepEqual([again.exit, again.result.status, again.result.resultId], [0, 'exists', first.result.resultId]);
+  }
+  assert.deepEqual(recordOf(a, first.result.resultId), bytes);
+  assert.deepEqual(listed().result.results.map(item => item.state), ['recorded']);
+
+  // 기록한 뒤 인용 증거가 바뀌면 같은 ID의 다른 내용이다. 기록을 바꾸지 않는다.
+  put(path.join(dir, 'evidence', 'summary.json'), '{"passed":4}\n');
+  const changed = run(a, 'A');
+  assert.deepEqual([changed.exit, changed.result.status, changed.result.reasons, changed.result.resultId],
+    [1, 'conflict', ['conflict'], first.result.resultId]);
+  assert.deepEqual(recordOf(a, first.result.resultId), bytes);
+  assert.deepEqual(listed().result.results.map(item => item.state), ['changed']);
+  put(path.join(dir, 'evidence', 'summary.json'), '{"passed":3}\n');
+  assert.deepEqual(listed().result.results.map(item => item.state), ['recorded']);
+
+  // 같은 커밋인데 Revision이 다르면 같은 Task·커밋의 다른 결과다. 다시 연 Task의 새 커밋은 새 기록이다.
+  const text = fs.readFileSync(path.join(dir, 'task.md'), 'utf8');
+  put(path.join(dir, 'task.md'), text.replace('- Blueprint Revision: 1', '- Blueprint Revision: 2'));
+  const clash = run(a, 'A');
+  assert.deepEqual([clash.result.status, clash.result.reasons], ['conflict', ['conflict']]);
+  assert.notEqual(clash.result.resultId, first.result.resultId);
+  assert.deepEqual(listed().result.results.map(item => item.state), ['conflict']);
+  const reopened = commitTask(a, 'A');
+  put(path.join(dir, 'task.md'), doneDoc('A', { commit: reopened, revision: 2 }));
+  const next = run(a, 'A');
+  assert.equal(next.result.status, 'recorded');
+  assert.deepEqual(outboxOf(a), [`${first.result.resultId}.json`, `${next.result.resultId}.json`].sort());
+  assert.deepEqual(recordOf(a, first.result.resultId), bytes, 'the earlier record is kept');
+});
+
+test('a no-commit completion records its reason and whether code remains to integrate', () => {
+  const { spaceOf } = setup();
+  const a = spaceOf('A').path;
+  complete(a, 'A', { commit: false });
+  const out = run(a, 'A');
+  assert.equal(out.result.status, 'recorded', JSON.stringify(out.result));
+  const record = JSON.parse(recordOf(a, out.result.resultId));
+  assert.deepEqual([record.integrationRequired, record.commitOid, record.fromOid, record.noCommitReason],
+    [false, null, null, '바꿀 파일이 없어 커밋하지 않았다.']);
+  assert.equal(record.files.some(item => item.path === 'commit.md'), false);
+
+  // 사용자 지시로 커밋하지 않고 변경을 남긴 완료(none)는 통합할 코드가 남는다.
+  const b = spaceOf('B').path;
+  complete(b, 'B', { commit: false, policy: 'none' });
+  const kept = run(b, 'B');
+  assert.equal(kept.result.status, 'recorded', JSON.stringify(kept.result));
+  assert.equal(JSON.parse(recordOf(b, kept.result.resultId)).integrationRequired, true);
+  // check_only는 완료 정책이 아니다.
+  const c = spaceOf('C').path;
+  complete(c, 'C', { commit: false, policy: 'check_only' });
+  assert.deepEqual(run(c, 'C').result.reasons, ['evidence-missing']);
+});
+
+test('the evidence list is held for missing, aliased, linked, over-budget or secret-looking evidence', t => {
+  const { spaceOf } = setup();
+  const a = spaceOf('A').path;
+  const { dir } = complete(a, 'A');
+  const files = issues => ({ status: 'blocked', reasons: ['files'], resultId: null, operation: null, issues });
+  const test = path.join(dir, 'test.md');
+  const base = fs.readFileSync(test, 'utf8');
+  const withTest = (text, expected) => {
+    put(test, base + text);
+    const out = run(a, 'A');
+    assert.deepEqual(out.result, files(expected), JSON.stringify(out.result));
+    put(test, base);
+  };
+  // 링크로 인용한 증거가 없으면 missing. 경로 언급만 있고 파일이 없으면 인용이 아니다.
+  withTest('[없음](./evidence/gone.txt)\n', [{ reason: 'missing', path: 'evidence/gone.txt' }]);
+  put(test, base + '`evidence/gone.txt`는 지웠다.\n');
+  { const out = run(a, 'A'); assert.equal(out.result.status, 'recorded', JSON.stringify(out.result)); }
+  fs.rmSync(path.join(a, '.memory', 'worktrees', 'outbox'), { recursive: true });
+  put(test, base);
+  // 대소문자만 다른 경로와 백슬래시 경로.
+  withTest('[별칭](./Evidence/summary.json)\n', [{ reason: 'path-alias', path: 'Evidence/summary.json' }]);
+  withTest('[별칭](./evidence/SUMMARY.json)\n', [{ reason: 'path-alias', path: 'evidence/SUMMARY.json' }]);
+  withTest('[역슬래시](./evidence\\results.txt)\n', [{ reason: 'path-escape', path: 'evidence/results.txt' }]);
+  // 하드 링크.
+  const linked = path.join(dir, 'evidence', 'linked.txt');
+  fs.linkSync(path.join(dir, 'evidence', 'uncited.txt'), linked);
+  withTest('[링크](./evidence/linked.txt)\n', [{ reason: 'link', path: 'evidence/linked.txt' }]);
+  fs.rmSync(linked);
+  // 형식이 틀린 링크는 원문 대신 그 링크를 담은 기록 md를 보고한다.
+  const raw = 'evidence/API_KEY%3Dzz9secret9value.txt';
+  put(test, base + `[이상](./${raw})\n`);
+  const escaped = run(a, 'A');
+  assert.deepEqual(escaped.result, files([{ reason: 'path-escape', path: 'test.md' }]));
+  assert.equal(JSON.stringify(escaped.result).includes('zz9secret9value'), false);
+  put(test, base);
+  // 링크가 아닌 언급: 파일이 있으면 뒤에 붙은 조사·구두점을 떼고 인용한다. 없거나 형식이 틀리면 건너뛴다.
+  const recordedWith = (text, check) => {
+    put(test, base + text);
+    const out = run(a, 'A');
+    assert.equal(out.result.status, 'recorded', JSON.stringify(out.result));
+    check?.(JSON.parse(recordOf(a, out.result.resultId)));
+    fs.rmSync(path.join(a, '.memory', 'worktrees', 'outbox'), { recursive: true });
+    put(test, base);
+  };
+  put(path.join(dir, 'evidence', 'plain.txt'), 'plain\n');
+  recordedWith('평문 evidence/plain.txt에 남겼다.\n' +
+    'evidence/와 captures/에 둔다. `evidence/…` 생략, evidence/AC·설정 묶음, evidence/env:DB_PASSWORD 설명, evidence/con 장치.\n', record => {
+    assert(record.files.some(item => item.path === 'evidence/plain.txt'), JSON.stringify(record.files));
+  });
+  fs.rmSync(path.join(dir, 'evidence', 'plain.txt'));
+  // 관리 공간 경로 형식(ASCII)에 맞지 않는 이름의 파일을 언급하면 옮길 수 없으므로 그 기록 md를 path-escape로 둔다.
+  put(path.join(dir, 'evidence', '사용자자료.txt'), 'named\n');
+  withTest('한글 이름 `evidence/사용자자료.txt` 참고.\n', [{ reason: 'path-escape', path: 'test.md' }]);
+  fs.rmSync(path.join(dir, 'evidence', '사용자자료.txt'));
+  // 비밀 형태 값. 출력에는 경로와 사유만 있다.
+  const secret = 'ghp_' + 'A'.repeat(36);
+  put(path.join(dir, 'evidence', 'env.txt'), `GITHUB_TOKEN=${secret}\n`);
+  withTest('[환경](./evidence/env.txt)\n', [{ reason: 'secret', path: 'evidence/env.txt' }]);
+  put(test, base + '[환경](./evidence/env.txt)\n');
+  const shown = cli('result', a, ...Object.values(T.A.key));
+  assert.deepEqual([shown.exit, shown.result.issues], [1, [{ reason: 'secret', path: 'evidence/env.txt' }]]);
+  assert.equal(JSON.stringify(shown.result).includes(secret), false);
+  put(test, base);
+  // 이름 앞뒤에 글자가 붙은 비밀 이름, JWT와 다른 접두어, UTF-8이 아닌 캡처.
+  const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJlLXZhbHVl';
+  const forms = {
+    'db.env': 'DB_PASSWORD=Zq8xLm2Pw7rT\n',
+    'aws.ini': 'aws_secret_access_key = wJalrXUtnFEMIK7MDENGbPxRfiCYEXAMPLEKEY\n',
+    'oauth.json': `{"access_token": "${jwt}"}\n`,
+    'client.txt': 'client_secret=6f1e2d3c4b5a69788796\n',
+    'npmrc.txt': `//registry.npmjs.org/:_authToken=npm_${'b'.repeat(36)}\n`,
+    'gitlab.txt': `token ${'glpat-' + 'c'.repeat(20)}\n`,
+    'camel.txt': 'secretKey: Kq9ZmW3xVb7N\n',
+  };
+  for (const [name, content] of Object.entries(forms)) {
+    put(path.join(dir, 'evidence', name), content);
+    withTest(`[값](./evidence/${name})\n`, [{ reason: 'secret', path: `evidence/${name}` }]);
+    fs.rmSync(path.join(dir, 'evidence', name));
+  }
+  const wide = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(`token ${secret}\r\n`, 'utf16le')]);
+  fs.writeFileSync(path.join(dir, 'evidence', 'wide.log'), wide);
+  withTest('[로그](./evidence/wide.log)\n', [{ reason: 'secret', path: 'evidence/wide.log' }]);
+  fs.rmSync(path.join(dir, 'evidence', 'wide.log'));
+  fs.writeFileSync(path.join(dir, 'evidence', 'legacy.log'), Buffer.concat([Buffer.from([0xb0, 0xe1, 0xb0, 0xfa, 0x20]),
+    Buffer.from('AKIAIOSFODNN7EXAMPLE\n', 'latin1')]));
+  withTest('[로그](./evidence/legacy.log)\n', [{ reason: 'secret', path: 'evidence/legacy.log' }]);
+  fs.rmSync(path.join(dir, 'evidence', 'legacy.log'));
+  fs.rmSync(path.join(dir, 'evidence', 'env.txt'));
+  put(path.join(dir, 'review.md'), fs.readFileSync(path.join(dir, 'review.md'), 'utf8') + 'password = "hunter2hunter2"\n');
+  const out = run(a, 'A');
+  assert.deepEqual(out.result.issues, [{ reason: 'secret', path: 'review.md' }]);
+  assert.equal(JSON.stringify(out).includes('hunter2'), false);
+  put(path.join(dir, 'review.md'), reportFiles(true)['review.md']);
+  // 보고서의 일반 문구는 비밀로 보지 않는다.
+  recordedWith('Secret Check: 0건. token: 없음. api_key=${API_KEY}. password: ********. 토큰 336798(누적). ' +
+    'secret_check: passed. credential: <없음>\n');
+  // 기록 md가 UTF-8로 읽히지 않으면 unreadable이다.
+  fs.writeFileSync(test, Buffer.concat([Buffer.from(base, 'utf8'), Buffer.from([0xb0, 0xe1, 0x0a])]));
+  { const out = run(a, 'A'); assert(out.result.issues.some(item => item.reason === 'unreadable' && item.path === 'test.md'), JSON.stringify(out.result)); }
+  put(test, base);
+  // 증거 예산: 인용 여부와 관계없이 evidence/·captures/의 파일 수와 바이트(20MB = 20,000,000)를 센다.
+  const counted = () => {
+    let count = 0, bytes = 0;
+    const walk = folder => {
+      for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+        const file = path.join(folder, entry.name);
+        if (entry.isDirectory()) walk(file);
+        else { count++; bytes += fs.statSync(file).size; }
+      }
+    };
+    for (const name of ['evidence', 'captures']) if (fs.existsSync(path.join(dir, name))) walk(path.join(dir, name));
+    return { count, bytes };
+  };
+  for (let index = counted().count; index < 100; index++) put(path.join(dir, 'evidence', 'bulk', `f${index}.txt`), 'x\n');
+  assert.equal(counted().count, 100);
+  recordedWith('');
+  put(path.join(dir, 'evidence', 'bulk', 'over.txt'), 'x\n');
+  assert.deepEqual(run(a, 'A').result, files([{ reason: 'budget', path: null }]));
+  fs.rmSync(path.join(dir, 'evidence', 'bulk'), { recursive: true });
+  const pad = path.join(dir, 'captures', 'pad.bin');
+  fs.writeFileSync(pad, '');
+  fs.truncateSync(pad, 20_000_000 - counted().bytes);
+  assert.equal(counted().bytes, 20_000_000);
+  recordedWith('');
+  fs.truncateSync(pad, fs.statSync(pad).size + 1);
+  assert.deepEqual(run(a, 'A').result, files([{ reason: 'budget', path: null }]));
+  fs.rmSync(pad);
+  // 링크·junction 폴더. 만들 수 없는 환경이면 이 확인만 건너뛴다.
+  const outside = path.join(fx.base, `outside${++fx.counter}`);
+  put(path.join(outside, 'leak.txt'), 'outside\n');
+  try { fs.symlinkSync(outside, path.join(dir, 'evidence', 'ext'), 'junction'); }
+  catch (error) { t.diagnostic('symlink unavailable: ' + error.code); return; }
+  withTest('[밖](./evidence/ext/leak.txt)\n', [{ reason: 'link', path: 'evidence/ext/leak.txt' }]);
+  assert.deepEqual(outboxOf(a), []);
+});
+
+test('the root records its own assigned task, and an interrupted or concurrent run converges', () => {
+  const { project, spaceOf } = setup({ root: true });
+  const rootTask = ['A', 'B', 'C'].find(name => spaceOf(name).role === 'root');
+  const done = complete(project, rootTask);
+  assert.equal(run(project, rootTask).result.status, 'recorded');
+  const [name] = outboxOf(project);
+  const bytes = recordOf(project, name.slice(0, 64));
+  // 같은 Task의 기록이 끝난 뒤 잠금 해제 전에 멈춘 경우: 다시 실행하면 같은 결과다.
+  fs.rmSync(path.join(project, '.memory', 'worktrees', 'outbox'), { recursive: true });
+  const stopped = result(['result', project, ...Object.values(T[rootTask].key)], { onStep(step) { if (step === 'written') throw new Error('stop'); } });
+  assert.deepEqual([stopped.exit, stopped.result.status], [2, 'error']);
+  assert.equal(fs.existsSync(path.join(project, '.memory', 'worktrees', 'writer.lock')), false);
+  assert.deepEqual(recordOf(project, name.slice(0, 64)), bytes);
+  assert.equal(run(project, rootTask).result.status, 'exists');
+  // 소유자가 끝난 이 Task의 잠금은 이어받고, 다른 요청이 잡고 있으면 busy다.
+  const control = path.join(project, '.memory', 'worktrees');
+  const registry = JSON.parse(fs.readFileSync(path.join(control, 'registry.json'), 'utf8'));
+  const k = T[rootTask].key;
+  const operationId = hash(Buffer.from(JSON.stringify(['result', registry.rootId, k.planId, k.phaseId, k.taskId]), 'utf8')).slice(0, 32);
+  const ended = spawnSync(process.execPath, ['-e', ''], { windowsHide: true }).pid;
+  const lock = owner => ({ version: 1, operationId: owner, workspaceId: registry.rootId, ownerNonce: id(), createdAt: '2026-01-02T10:00:00+09:00',
+    expectedGeneration: registry.generation, pid: ended, host: os.hostname() });
+  put(path.join(control, 'writer.lock'), JSON.stringify(lock(operationId)));
+  assert.equal(run(project, rootTask).result.status, 'exists');
+  assert.equal(fs.existsSync(path.join(control, 'writer.lock')), false);
+  const other = id();
+  put(path.join(control, 'writer.lock'), JSON.stringify({ ...lock(other), pid: process.pid }));
+  const busy = run(project, rootTask);
+  assert.deepEqual([busy.exit, busy.result.status, busy.result.reasons, busy.result.operation], [1, 'busy', ['held'], operationId]);
+  fs.rmSync(path.join(control, 'writer.lock'));
+  // 끝나지 않은 다른 쓰기의 journal이 있으면 기록하지 않는다.
+  put(path.join(control, 'journal.json'), JSON.stringify({ version: 1, operationId: other, kind: 'task', workspaceId: registry.rootId,
+    step: 'prepared', targets: [], history: null }));
+  expectBlocked(run(project, rootTask), ['journal-conflict']);
+  fs.rmSync(path.join(control, 'journal.json'));
+  // 결과 기록은 쓰기 관문의 대상이 아니다(task·cleanup으로 바꾸거나 지울 수 없다).
+  const source = path.join(fx.requests, `body${++fx.counter}.json`);
+  put(source, '{}\n');
+  const outboxTarget = `worktrees/outbox/${name}`;
+  for (const kind of ['task', 'cleanup']) {
+    const denied = write(['write', project, requestFile({ version: 1, operationId: id(), workspaceId: registry.rootId, kind,
+      generation: registry.generation, session: kind === 'task' ? id() : null, replaces: null, task: kind === 'task' ? k : null,
+      files: [{ path: outboxTarget, before: hash(bytes), after: kind === 'task' ? hash(fs.readFileSync(source)) : null,
+        source: kind === 'task' ? source : null }], folders: [], history: null })]);
+    assert.deepEqual([denied.result.status, denied.result.reason], ['invalid', 'target'], kind);
+  }
+  assert.deepEqual(recordOf(project, name.slice(0, 64)), bytes);
+  assert.equal(done.dir.startsWith(project), true);
+});
+
+test('a later commit in the same space does not change the recorded commit, and custom stage reports are listed', () => {
+  const { spaceOf } = setup();
+  const a = spaceOf('A').path;
+  const extra = {
+    implementation: ' · [조사](./investigation.md) · [작업 메모](./work/x.md)',
+    review: ' · [재차수](./review-r2.md)',
+  };
+  const { oid, dir } = complete(a, 'A', { doc: { extra }, files: {
+    'investigation.md': '# 조사\n\n[원본](./evidence/source.txt)\n',
+    'review-r2.md': '# 재리뷰\n\n![두 번째](./captures/round2.png)\n',
+    'work/x.md': '# 메모\n',
+    'evidence/source.txt': 'source\n',
+    'captures/round2.png': Buffer.from([0x89, 0x50, 0x4e, 0x47, 9]),
+  } });
+  // 같은 공간에서 다음 일이 커밋을 더 쌓았다. 기록할 커밋은 Task 기록의 커밋이고 HEAD가 아니다.
+  put(path.join(a, 'src', 'later.js'), '// later\n');
+  fx.git(a, 'add', '--', 'src/later.js');
+  fx.git(a, 'commit', '-q', '-m', 'later work');
+  const head = headOf(a);
+  assert.notEqual(head, oid);
+  const out = run(a, 'A');
+  assert.equal(out.result.status, 'recorded', JSON.stringify(out.result));
+  const record = JSON.parse(recordOf(a, out.result.resultId));
+  assert.deepEqual([record.commitOid, record.fromOid], [oid, fx.git(a, 'rev-parse', `${oid}^`).trim()]);
+  assert.notEqual(record.fromOid, fx.git(a, 'rev-parse', 'HEAD~1').trim());
+  const listed = record.files.map(item => [item.path, item.purpose]);
+  for (const entry of [['investigation.md', 'report'], ['review-r2.md', 'report'], ['evidence/source.txt', 'evidence'],
+    ['captures/round2.png', 'capture']]) assert(listed.some(item => item[0] === entry[0] && item[1] === entry[1]), JSON.stringify(listed));
+  assert.equal(listed.some(item => item[0].startsWith('work/')), false);
+  assert.deepEqual(resultStatus(['result-status', a]).result.results.map(item => item.state), ['recorded']);
+  fs.rmSync(path.join(a, '.memory', 'worktrees', 'outbox'), { recursive: true });
+  // 커스텀 보고가 없으면 missing, 비밀이 있으면 secret이다.
+  const investigation = path.join(dir, 'investigation.md');
+  const kept = fs.readFileSync(investigation);
+  fs.rmSync(investigation);
+  const missing = run(a, 'A');
+  assert(missing.result.issues.some(item => item.reason === 'missing' && item.path === 'investigation.md'), JSON.stringify(missing.result));
+  put(investigation, kept.toString('utf8') + 'API_TOKEN=Rk3Vq9Lm2Xp7\n');
+  const secret = run(a, 'A');
+  assert.deepEqual(secret.result.issues, [{ reason: 'secret', path: 'investigation.md' }]);
+  assert.equal(JSON.stringify(secret.result).includes('Rk3Vq9Lm2Xp7'), false);
+});
+
+test('a commit already in the assignment base is not this space result, and history digests ignore line endings', () => {
+  const { spaceOf } = setup({ baseTask: 'A' });
+  const a = spaceOf('A').path;
+  const base = headOf(a);
+  const { dir } = complete(a, 'A', { commit: false });
+  put(path.join(dir, 'task.md'), doneDoc('A', { commit: base }));
+  put(path.join(dir, 'commit.md'), reportFiles(true)['commit.md']);
+  expectBlocked(run(a, 'A'), ['commit-mismatch']);
+  // CRLF로 저장된 history도 같은 지문이다.
+  const oid = commitTask(a, 'A');
+  put(path.join(dir, 'task.md'), doneDoc('A', { commit: oid }));
+  const lf = `# 2026-01-02\n\n${historyRecord(1, 'registered', 'A')}\n${historyRecord(2, 'done', 'A')}`;
+  put(path.join(a, '.memory', 'history', '2026-01-02.md'), lf.replaceAll('\n', '\r\n'));
+  const out = run(a, 'A');
+  assert.equal(out.result.status, 'recorded', JSON.stringify(out.result));
+  const blocks = lf.split(/(?=^## \[기록 )/m).slice(1).map(block => block.replace(/\n+$/, ''));
+  assert.deepEqual(JSON.parse(recordOf(a, out.result.resultId)).events.map(event => event.sha256),
+    blocks.map(block => hash(Buffer.from(block, 'utf8'))));
+});
+
+test('another request that meets an interrupted result lock can find the task to rerun from the status report', () => {
+  const { project, spaceOf } = setup({ root: true });
+  const rootTask = ['A', 'B', 'C'].find(name => spaceOf(name).role === 'root');
+  const { dir } = complete(project, rootTask);
+  const control = path.join(project, '.memory', 'worktrees');
+  const memoryFiles = ['history/2026-01-02.md', 'current.md'].map(name => path.join(project, '.memory', ...name.split('/')));
+  const before = [path.join(dir, 'task.md'), ...memoryFiles].map(file => fs.readFileSync(file));
+  const registry = JSON.parse(fs.readFileSync(path.join(control, 'registry.json'), 'utf8'));
+  const status = resultStatus(['result-status', project]).result.results;
+  const entry = status.find(item => sameKey(item.key, T[rootTask].key));
+  assert.equal(entry.state, 'unrecorded');
+  assert.match(entry.operation, /^[0-9a-f]{32}$/);
+  // 그 operation으로 남은 잠금(소유자 종료)을 다른 관문 요청이 만나면 interrupted이고 같은 operation을 알려 준다.
+  const ended = spawnSync(process.execPath, ['-e', ''], { windowsHide: true }).pid;
+  put(path.join(control, 'writer.lock'), JSON.stringify({ version: 1, operationId: entry.operation, workspaceId: registry.rootId, ownerNonce: id(),
+    createdAt: '2026-01-02T10:00:00+09:00', expectedGeneration: registry.generation, pid: ended, host: os.hostname() }));
+  const source = path.join(fx.requests, `plan${++fx.counter}.md`);
+  put(source, '# Plan\n');
+  const request = requestFile({ version: 1, operationId: id(), workspaceId: registry.rootId, kind: 'plan', generation: registry.generation,
+    session: null, replaces: null, task: null, files: [{ path: 'plans/extra.md', before: null, after: hash(fs.readFileSync(source)), source }],
+    folders: [], history: null });
+  const blockedWrite = write(['write', project, request]);
+  assert.deepEqual([blockedWrite.result.status, blockedWrite.result.reason, blockedWrite.result.operation], ['busy', 'interrupted', entry.operation],
+    JSON.stringify(blockedWrite.result));
+  // 상태 목록의 그 Task를 다시 기록하면 잠금을 이어받아 풀고, 관문 요청은 다시 진행된다.
+  assert.equal(run(project, rootTask).result.status, 'recorded');
+  assert.equal(fs.existsSync(path.join(control, 'writer.lock')), false);
+  assert.equal(write(['write', project, request]).result.status, 'applied');
+  // 루트 자신의 기록도 Task 기록·history·current를 바꾸지 않는다.
+  assert.deepEqual([path.join(dir, 'task.md'), ...memoryFiles].map(file => fs.readFileSync(file)), before);
+});

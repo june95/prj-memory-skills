@@ -262,6 +262,7 @@ Task를 완료 처리할 때 확인된 소유 작업 항목과 이 Task의 OS �
   - 응답할 사용자가 없는 실행에서도 같은 정리를 한다.
   - 어떤 항목도 정리하기 전에 `work/commit-intent.json`과 이동 전 기록이 가리키는 정확한 의도 항목을 확인한다. 의도가 남아 있으면 하나만 확인되어야 하며, 같은 Task·committed 상태·실제 커밋 SHA와 성공 보고가 일치해야 한다. 남은 의도가 prepared·failed, 읽을 수 없음, 다른 Task·SHA, 두 경로 동시 존재 또는 대조 불가이면 미해결로 남긴다. [Recovery](resume.md#recovery)를 먼저 적용하고 정리·done·집계·current 전환을 보류한다.
 - 제어 폴더가 있는 공간에서는 Task 폴더 항목 삭제를 [쓰기 관문](worktrees.md#writes)의 `task`로 한다. 관문이 지문을 대조해 지우므로 이름을 옮기는 단계는 없다. 빈 `work/`는 같은 요청의 folders로 지운다.
+  - 정리는 [결과 기록](worktrees.md#result)보다 먼저 하므로 `work/`는 결과에 들어가지 않는다. 결과 기록(`.memory/worktrees/outbox/`)은 정리 대상이 아니다. 기록 md와 인용 증거는 원래처럼 남긴다.
 - Task 내부 `work/` 등 완료 정리의 대상도 [추적 메모리 보호](conventions.md#tracked-memory-guard)를 따른다. 실행 시작에 확인한 보호 경로나 그 파일을 담은 폴더는 보존한다. 대상·범위가 바뀌었거나 기존 점검이 최신이 아니면 이동·삭제 전에 다시 대조한다.
 ### Task 폴더의 소유 확인
 

@@ -9,7 +9,7 @@ Project Memory의 인터뷰, 등록, 계획, 실행이 공유하는 계약이다
 | 공통 규칙 | 상세 소유자 | 소비자가 남길 요약 |
 | :--- | :--- | :--- |
 | ID·로컬 경로·상태·활성 위치 | [Paths](#paths), [Task Fields](#task-fields), [State Ownership](#state-ownership) | 실제 대상과 현재/마지막 완료를 구분, 사용자 위치 보존 |
-| 병렬 작업 공간 신원·제어 기록·쓰기 | [Parallel Worktrees](worktrees.md#identity)·[Writes](worktrees.md#writes) | 제어 폴더가 없으면 단일 흐름. 있으면 판별 뒤 모든 `.memory` 쓰기를 쓰기 관문으로 하고, 판별이 막히면 쓰지 않음 |
+| 병렬 작업 공간 신원·제어 기록·쓰기·완료 결과 기록 | [Parallel Worktrees](worktrees.md#identity)·[Writes](worktrees.md#writes)·[Result](worktrees.md#result) | 제어 폴더가 없으면 단일 흐름. 있으면 판별 뒤 모든 `.memory` 쓰기를 쓰기 관문으로 하고, 판별이 막히면 쓰지 않음. 배정 Task는 완료 처리 뒤 결과 기록 |
 | 작업 파일·증거 예산·완료 시 정리 | [Working Files](#working-files), [Working File Cleanup](commit-check.md#working-file-cleanup) | 작업 파일은 `.memory` 밖 OS 임시 폴더, 재개 상태만 `work/`, 인용 증거는 `evidence/`·`captures/`와 그 합계 예산, `.memory` 안 코드 실행·링크·인증 정보 금지, 완료 때 소유 확인된 작업 항목만 정리, 기록·인용 증거·미확인 항목 보존, 링크 미추적 |
 | 등록·분할·확정 선택 | [Registration and Planning](#registration-and-planning), [Change Boundaries](#change-boundaries) | 계획/등록 구현 금지, 미결정만 질문, 충돌 선택은 한 번 지적 |
 | 단계 선택·단독 실행 경계 | [Workflow](#workflow), [Stage Isolation](#stage-isolation) | 요청한 단계만 수행, 자동 완료/전진 금지 |
@@ -49,7 +49,7 @@ Project Memory의 인터뷰, 등록, 계획, 실행이 공유하는 계약이다
 | 명시 수집한 로컬 문서 지식 | `.memory/wiki/` — 상세 형식은 memory-wiki 소유 |
 | 단독 실행한 UI 캡처 | `.memory/captures/` — 위치·형식은 prj-page-capture 계약 소유 |
 | 세션을 넘겨 이어야 하는 Task 재개 상태 | 해당 Task 폴더의 `work/` — [Working Files](#working-files) |
-| 승인된 병렬 작업의 공간 신원·등록, 쓰기 잠금·journal·적용 원장·실행 세션 | `.memory/worktrees/` — 등록한 작업 공간에만. 형식은 [Parallel Worktrees](worktrees.md#identity)·[Writes](worktrees.md#writes) 소유 |
+| 승인된 병렬 작업의 공간 신원·등록, 쓰기 잠금·journal·적용 원장·실행 세션, 완료 결과 기록 | `.memory/worktrees/` — 등록한 작업 공간에만. 형식은 [Parallel Worktrees](worktrees.md#identity)·[Writes](worktrees.md#writes)·[Result](worktrees.md#result) 소유 |
 
 - `.memory` 루트에는 위 표의 항목만 둔다. 임시 스크립트·원본 출력·사본 같은 작업 파일은 [Working Files](#working-files)를 따른다.
 - 옛 Plan state(`.memory/state/{plan-id}.md`)는 이전 규칙의 기록이다.
@@ -134,8 +134,9 @@ Project Memory의 인터뷰, 등록, 계획, 실행이 공유하는 계약이다
   - 재개 상태: `work/`에 둔다.
   - commit-check 결과: `task.md`의 Completion Check에 적는다.
 - Task 완료 때 [작업 파일 정리](commit-check.md#working-file-cleanup)에 따라 소유가 확인된 작업 항목만 정리한다. 기록 md·인용 증거·미해결 의도·사용자 파일·소유 미확인·Git 보호 대상은 남긴다. 정식 증거는 `evidence/`·`captures/`에 둔다. 기록이 Task 폴더 안에서 그 밖의 파일을 인용하면 위치가 어긋난 증거로 보고 완료 정리에서는 보존한다. 위치와 보존 이유를 값 없이 적고 tidy 점검으로 연결한다.
+- 관리 공간의 [결과 기록](worktrees.md#result)과 그 기록이 가리키는 task.md·기록 md·인용 증거는 작업 파일이 아니다. 루트가 수집해 수신을 확인하기 전에는 정리하지 않는다. 기록한 뒤 근거를 바꾸면 [결과 상태](worktrees.md#결과-상태)가 `changed`로 보여 옮기지 않는다.
 - 증거 예산:
-  - `evidence/`와 `captures/`의 파일은 합계 100개·20MB 안에 둔다.
+  - `evidence/`와 `captures/`의 파일은 합계 100개·20MB(20,000,000바이트) 안에 둔다.
   - 넘을 것 같으면 요약으로 바꾸거나, 원본을 보관할 위치를 사용자에게 묻는다.
 - 대량 결과(항목별 결과 파일, 반복 실행 출력, 로그 등)는 건수·지표·SHA256·대표 표본으로 요약해 보고서에 남기고, 원본은 작업 파일로 다룬다. 원 근거·실패 증거를 보존하라는 규칙은 이 요약과 표본으로 지킨다.
   - 대표 표본은 원본 하나당 5줄 이하다. 보고서와 `evidence/` 요약에 남긴 것을 합쳐 센다.
@@ -594,6 +595,7 @@ memory-execute 실행 시작(재개 포함)에 한 번, 그리고 tidy 삭제·c
 | 제품 변경 | `activity-change-<짧은 이름>` | 에이전트가 Task 없이 제품 변경·커밋·배포·운영 작업을 한 뒤. 사용자가 직접 한 커밋은 남기지 않는다 |
 
 - 에이전트가 Task 밖에서 승인된 제품 변경·커밋·배포·운영 작업을 했다면 실제 조치와 확인 결과를 확보한 시점에 `activity-change`로 기록한다. 일부 실행 뒤 차단됐다면 관측된 결과와 차단 범위를 남긴다. 관련 Task가 동시에 활성 상태여도 그 밖의 변경은 별도 활동으로 취급한다. 에이전트의 Task 밖 변경을 커밋할 때는 [Staging](commit-check.md#staging)의 별도 후보만 쓰며 사용자가 직접 만든 커밋은 이력 추가의 대상에서 제외한다.
+- 관리 공간의 [결과 기록](worktrees.md#result)은 history를 더하지 않는다. 결과의 events에는 위 Task 기록의 번호·날짜·제목·지문만 옮기며, 기존 기록을 고치거나 지우지 않는다.
 - `<plan-id>`·`<task-id>`는 Plan ID와 metadata Task ID(`P01-T01`)다. 짧은 이름은 영문 소문자·숫자·하이픈이다. 제목 문자열만으로 대상을 식별하지 않으며 본문의 실제 링크·ID가 식별 근거다. Task가 없는 활동에 Task ID를 만들지 않는다.
 - 필드는 [History Record](templates.md#history-record) 양식을 따른다. Task 이벤트는 Task·Result·Evidence·Status, 활동은 Target·Result·Status가 필수이고, Task 차단 기록에는 Blocker / Next Action도 필수다. 활동 기록은 남은 조건이나 다음 행동이 있을 때 그 필드를 둔다. 제품 변경은 무엇·왜, 커밋 SHA, 환경, 검증 결과, 요청·승인 근거, 관련 Plan·Task 링크를 남긴다.
 - Status는 `완료` 또는 `차단`이다. Task 차단 기록과, 활동이 끝나지 못하고 멈춘 기록(예: push 거절)이 `차단`이다. 정리 기록만 tidy 스킬의 순서대로 Status 없이 시작하고, 끝날 때 `완료`·`중단`·`실패`를 덧붙인다.

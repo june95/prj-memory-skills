@@ -1066,3 +1066,156 @@ Task 키 세 값은 [Task 키](#제어-경로와-형식) 형식이며 각각 개
 - 작업 공간이 Task를 마치면 current를 그 공간의 다음 Task로 옮긴다. 마지막 Task 뒤에는 Active Task·Stage를 없음으로 둔다. 작업 공간은 Phase·Plan 사본의 진행률을 고치지 않는다. 전체 진행률은 루트가 관리한다([역할과 기록 소유](#역할과-기록-소유)).
 - 루트 공간이 `reserved`이면 루트에 배정된 Task는 [판정 순서](#판정-순서) 3에서 `not-prepared`다. 전환 전에는 자기 current로 독립 작업을 계속할 수 있다. 승인 브랜치에 있으면 독립 작업의 시작과 단계 진입도 `not-prepared`다. 전환 전의 독립 작업을 커밋하면 루트 준비가 `root-moved`로 보류된다([준비 뒤 안내](#준비-뒤-안내)). 전환이 진행 중이거나 결과가 불명확하거나 이미 승인 브랜치로 옮겼으면 [루트 전환 중단 확인](#루트-전환-중단-확인)을 따른다.
 - 루트 공간이 `prepared`이면 루트 작업 브랜치에 섞이지 않도록 배정 밖 Task를 시작하거나 이어 가지 않는다(`start`·`stage`의 판정 순서 3에서 `not-assigned`). `review` 시점의 `ready`는 [판정 순서](#판정-순서) 2의 읽기 전용 검토에만 쓴다.
+- Task를 마치면 [결과 기록](#result)을 한다.
+
+## Result
+
+완료한 배정 Task의 근거 목록을 그 공간의 제어 폴더에 남긴다(결과 기록). 루트가 나중에 같은 근거를 다시 찾아 옮길 수 있게 하는 목록이며, 경로·크기·지문만 담고 Task 기록·보고·증거의 본문은 복사하지 않는다. 루트의 수집과 수신 확인, 코드 통합은 그 절차를 정하는 절이 맡는다. 그 절이 생기기 전에는 기록과 상태 확인만 한다.
+
+- 대상은 [재개 판정](#판정-순서)이 배정 Task로 보는 Task다. 작업 공간(`worker`)의 Task와, 배정에 참여한 루트의 `root` 공간 Task가 해당한다. 루트도 자기 Task를 같은 형식으로 자기 제어 폴더에 기록한다. 그 Task·history는 이미 루트에 있으므로 수집할 때 다시 만들지 않는다.
+- 루트의 배정 밖 독립 작업(`not-assigned`)과 통합 공간(`integration-space`)은 기록하지 않는다. 제어 폴더가 없으면 `not-managed`다.
+- 시점은 [Completion](resume.md#completion)의 완료 처리를 모두 마친 뒤다(done → 재검사 → history → 루트의 Phase·Plan → current). 기록이 보류되거나 실패해도 done과 완료 기록을 되돌리지 않는다. 원인을 고친 뒤 같은 명령을 다시 실행한다. 기록을 놓친 Task는 [결과 상태](#결과-상태)가 배정 키와 로컬 done으로 다시 찾는다.
+- 결과 기록과 그 근거 파일은 [작업 파일](conventions.md#working-files)이 아니다. 완료 정리와 tidy 정리의 대상이 아니다. 기록을 옮기거나 지우는 일은 수집·통합 절차가 정한다.
+
+### 기록 보장
+
+- 막는 대상:
+  - 끝나지 않은 결과: done이 아닌 Task, ready만 있는 Task, 끝나지 않은 단계, 확인되지 않은 커밋, 남은 커밋 의도, 끝나지 않은 완료 처리(history·current).
+  - 범위 밖 자료: `work/`, 인용하지 않은 파일, Task 폴더 밖의 파일과 사용자 작업 트리.
+  - 링크·junction·하드 링크, 경로 이탈과 대소문자·짧은 이름 별칭, 증거 예산 초과, 아래 [근거 목록](#근거-목록)의 비밀 형태 값.
+  - 같은 결과의 중복 기록과, 같은 Task·커밋의 다른 내용.
+- 막지 않는 대상(보장 밖):
+  - 기록·Git을 일부러 위조·조작하는 행위자.
+  - 기록한 뒤의 변경. 옮기기 직전에 [결과 상태](#결과-상태)로 다시 확인한다.
+  - 검사 형태 밖의 비밀 값과, ASCII로 드러나지 않는 값(압축·암호화된 파일, ASCII가 아닌 인코딩의 값 등).
+  - 결과 내용의 정확성. 기록은 완료 근거와 지문만 확인한다.
+- 보장:
+  1. [Git 조회 전제](#git-조회-전제)를 먼저 확인한다. 기록이 끝난 뒤 남는 파일은 제어 폴더 `outbox/` 아래의 새 파일 하나(필요하면 그 폴더)뿐이다. 잠금·이양 기록과 `.memory` 바로 아래의 임시 파일은 [쓰기 관문](#처리-순서)과 같이 잠시 생겼다가 지워진다. Task 기록·history·current·Git을 바꾸지 않는다.
+  2. 확인과 기록은 [쓰기 잠금](#처리-순서) `writer.lock`을 잡은 채 한다. 관문을 거친 다른 쓰기가 그 사이에 근거를 바꾸지 못한다. journal과 적용 원장은 쓰지 않는다.
+  3. 같은 기록·Git 상태이면 같은 결과 ID와 같은 바이트의 기록을 만든다. 시각·시도 횟수는 넣지 않는다. 중단 뒤 같은 명령을 다시 실행하면 같은 결과로 모인다.
+  4. 있는 기록을 덮어쓰거나 지우지 않는다.
+
+### 기록 요청
+
+```text
+node "<이 문서가 있는 디렉터리>/worktrees.mjs" result "<프로젝트 절대 경로>" "<Plan ID>" "<Phase ID>" "<Task ID>"
+node "<이 문서가 있는 디렉터리>/worktrees.mjs" result-status "<프로젝트 절대 경로>"
+```
+
+Task 키 세 값은 [재개 판정](#판정-요청)과 같이 각각 개별 인자로 넘긴다. `result`는 결과 하나를 기록한다. `result-status`는 아무것도 쓰지 않고 이 공간의 배정 Task를 모두 확인한다. 이 `result` 명령은 쓰기 관문의 [쓰기 종류](#요청) `result`(세션의 Task가 아닌 Task 폴더에 결과를 쓰는 관문 요청)와 이름만 같고 별개다. 결과 기록은 관문 요청을 만들지 않고, 관문은 `outbox/`를 대상으로 받지 않는다.
+
+### 기록 순서
+
+1. 인자를 확인한다(`usage`). 제어 폴더가 없으면 `not-managed`다. [판별](#identity)을 하고 보류·오류면 그 사유로 멈춘다. `integration`이면 `integration-space`다.
+2. 배정을 찾는다. 공간은 [판정 순서](#판정-순서) 2와 같다(worker는 자기 공간, 루트는 `root` 공간). 읽을 값의 형식이 다르면 `assignment-unreadable`이고, 루트에 `root` 공간이 없으면 `not-assigned`다. 그다음 판정 순서 3과 같이 공간이 `prepared`가 아니면 `not-prepared`, Task 키가 공간 tasks에 없으면 `not-assigned`다.
+3. 쓰기 잠금을 잡는다. operationId는 `["result",workspaceId,planId,phaseId,taskId]`를 JSON으로 적은 UTF-8 바이트의 SHA-256 앞 32자다. 요청 파일이 없으므로, 같은 Task를 다시 실행하면 중단된 자기 잠금을 [중단과 복구](#중단과-복구)의 이양 규칙으로 이어받는다. 다른 요청이 잡고 있으면 `busy`다.
+   - 다른 요청(관문 쓰기 등)이 `busy`(`interrupted`)로 받은 operation이 [결과 상태](#결과-상태)의 어느 항목 operation과 같으면, 그 Task의 `result`를 다시 실행해 잠금을 푼다. 잡은 뒤 판별과 배정(1·2)을 다시 확인한다. 끝나지 않은(`done`이 아닌) journal이 있으면 `journal-conflict`다.
+4. Task를 찾는다([분석 순서](#분석-순서) 2와 같은 방법). 찾지 못하거나 읽을 수 없으면 `task-unreadable`, done이 아니면 `not-done`이다.
+   - 1~4에 걸리면 그 사유 하나로 멈춘다. 5부터는 사유를 모두 모은다.
+5. 완료를 확인한다.
+   - [완료 근거](#판정-순서)가 있어야 한다(`evidence-missing`). 커밋 없는 완료는 Commit Policy가 `auto`나 `none`이어야 한다.
+   - [Task 기록 검사](commit-check.md#task-기록-검사)의 completion 모드가 exit 0이어야 한다(`record-check`).
+   - Task 폴더에 `work/commit-intent.json`이 없어야 한다(`intent-open`). 성공한 의도는 완료 정리가 지우므로, 남아 있으면 완료 처리가 끝나지 않은 것이다.
+   - history에 이 Task의 `task-done` 기록이 정확히 하나 있고, 그 기록의 링크가 이 task.md를 가리켜야 한다(`history-missing`).
+   - current의 Active Task가 이 task.md를 가리키지 않아야 한다(`pointer-pending`). current를 읽거나 링크를 풀 수 없어도 같다.
+   - 커밋한 Task는 그 커밋 메시지의 마지막 trailer 블록에 `Plan`·`Phase`·`Task`가 각각 하나이고 Task 키와 같아야 한다. 또 배정 기준 커밋(baseOid)에 이미 들어 있는 커밋이 아니어야 한다(둘 다 `commit-mismatch`. 형식은 [Commit Message Identity](resume.md#commit-message-identity)의 신규 형식). 부모 커밋이 정확히 하나여야 하고(`commit-unsupported`), 실행 HEAD에 포함돼야 한다(`head-missing`). commitOid는 Task 기록의 Commit Hash이고 HEAD가 아니다. 같은 공간의 뒤 Task 커밋이 쌓여도 그대로다.
+6. 이 공간의 기록으로 [계약 지문](#계약-지문)을 계산한다(`contract-unreadable`). 루트 기록과의 대조는 수집 절차가 한다.
+7. [근거 목록](#근거-목록)을 만든다. 걸린 파일이 있으면 `files`이고, 파일마다 사유와 Task 기준 상대 경로를 issues에 둔다. 예산 초과와 폴더 판독 실패처럼 파일 하나에 묶이지 않는 사유는 path가 null이다.
+8. 이 Task의 history 기록으로 events를 만든다.
+9. 사유가 있으면 기록하지 않고 `blocked`로 멈춘다. 없으면 [결과 ID](#결과-기록)를 정하고 `outbox/`를 대조한다.
+   - 같은 이름의 기록이 있으면 바이트가 같을 때 `exists`, 다를 때 `conflict`다.
+   - 같은 Task 키의 다른 기록이 같은 커밋(커밋 없는 완료는 같은 Revision의 커밋 없는 기록)이면 `conflict`다.
+   - 둘 다 아니면 새 기록을 배타 생성한다(`recorded`). 내용은 `.memory` 바로 아래의 임시 파일에 다 쓴 뒤 하드 링크로 만든다(잠금과 같은 방법).
+10. 잠금을 푼다.
+
+### 결과 기록
+
+`outbox/{resultId}.json`은 BOM 없는 UTF-8 JSON 객체다. 형식 규칙은 [신원 파일](#제어-경로와-형식)과 같다. 키 순서와 들여쓰기·줄바꿈까지 도우미가 정한다.
+
+| 키 | 값 |
+| :--- | :--- |
+| version | 정수 `1` |
+| resultId | 아래 결과 ID |
+| rootId·batchId·workspaceId | 판별한 루트와 이 공간의 배정 |
+| task | [Task 키](#제어-경로와-형식) |
+| revision | Task의 Blueprint Revision(정수) |
+| contractHash | 순서 6의 계약 지문 |
+| integrationRequired | 커밋했으면 true다. 커밋 없는 완료는 Commit Policy `auto`(Task 변경 없음)면 false, `none`(사용자 지시로 변경을 남김)이면 true다. true인 결과는 수집해도 코드를 통합할 때까지 정리를 보류한다 |
+| commitOid·fromOid | 커밋한 Task의 전체 커밋 ID와 그 부모 커밋 ID다. 커밋 없는 완료는 둘 다 null이다 |
+| noCommitReason | 커밋 없는 완료의 Workflow `commit` 행 Reason / Trigger(앞뒤 공백 제거)다. 커밋했으면 null이다 |
+| files | 아래 [근거 목록](#근거-목록) |
+| events | `{record,date,title,sha256}` 배열(record 순)이다. 제목이 이 Task의 Task 기록(`task-registered`·`task-revision`·`task-blocked`·`task-unblocked`·`task-done`과 `-<Plan ID>-<Task ID>`)이고 기록 안의 링크가 이 task.md를 가리키는 history 기록이다. record는 기록 번호, date는 그 history 파일의 날짜, sha256은 제목 줄부터 다음 기록 제목 전까지(끝의 빈 줄 제외, 줄 끝 LF)의 지문이다 |
+
+- 결과 ID: `["prj-memory-result",1,rootId,batchId,workspaceId,planId,phaseId,taskId,revision,commitOid,noCommit]`을 JSON으로 적은 UTF-8 바이트의 SHA-256이다. noCommit은 커밋 없는 완료면 noCommitReason UTF-8 바이트의 SHA-256, 커밋했으면 null이다.
+  - files·events·시각은 넣지 않는다. 같은 출처·Task·Revision·커밋이면 근거 파일이 바뀌어도 ID가 같다. 바뀐 내용은 같은 ID의 다른 바이트(`conflict`)로 드러난다.
+  - 다른 공간의 같은 Task 키는 batchId·workspaceId가 달라 ID가 다르다. 기록은 공간마다 따로 있어 여기서는 대조하지 않는다. 수집 절차는 이를 별도 완료로 더하지 않고 충돌로 분류한다.
+  - Task를 다시 열어 새 Revision·커밋으로 마치면 새 ID의 기록이 더해진다. 이전 기록은 지우지 않는다.
+
+### 근거 목록
+
+files는 `{path,purpose,bytes,sha256}` 배열이다. path는 Task 폴더 기준 `/` 구분 상대 경로이며, 그 글자 순서로 정렬한다. purpose는 `task`·`report`·`evidence`·`capture`다.
+
+- 넣는 파일:
+  - `task.md`(`task`).
+  - Task 폴더 바로 아래에 있는 [기록 md](conventions.md#working-files)(`report`): 표준 단계 보고 이름의 파일과, Workflow Evidence 열이 상대 링크로 가리키는 md다.
+  - 위 파일들이 [인용](conventions.md#working-files)한 `evidence/`·`captures/` 아래의 파일(`evidence`·`capture`)이다. 상대 링크와 참조 정의, Task 기준 경로(`evidence/…`·`captures/…`) 언급을 본다.
+    - 링크가 아닌 언급은 파일이 있을 때만 인용이다. 경로 후보는 공백·괄호·따옴표 전까지의 글과, 그 안에서 ASCII 경로 글자(`A-Z`·`a-z`·`0-9`·`.`·`_`·`/`·`-`)가 끝나는 곳까지의 글 둘이다. 앞에서부터 형식이 맞고 파일이 있는 첫 후보를 쓴다. 그래서 `evidence/results.txt에`의 조사는 경로가 아니다. 형식이 맞지 않는 후보가 폴더 목록의 실제 이름과 글자 그대로 같으면(예: 한글 이름 파일) 옮길 수 없는 인용이므로 그 언급을 담은 기록 md를 `path-escape`로 둔다. 그 밖에 맞는 후보가 없으면 언급을 건너뛰고 issues에 두지 않는다.
+- 넣지 않는 파일: `work/`, 인용하지 않은 파일, Task 폴더 밖의 파일(다른 Task의 보고 포함)과 저장소 파일. 다른 Task를 가리키는 링크는 그 Task의 결과가 다룬다.
+  - Task 폴더 안이지만 근거 폴더 밖에 있는 인용(Task 바로 아래의 비기록 파일, `work/` 아래 파일 등)도 넣지 않는다. files는 옮길 근거의 목록일 뿐이다. 여기에 없다는 이유로 Task 폴더의 다른 파일을 지워도 된다는 뜻이 아니다. 수집과 정리는 [작업 파일 정리](commit-check.md#working-file-cleanup)의 보존 규칙을 따로 적용한다.
+- 걸린 파일의 사유(issues):
+
+| 사유 | 뜻 |
+| :--- | :--- |
+| `missing` | 링크로 인용한 증거 파일이 없다. 링크가 아닌 경로 언급은 파일이 있을 때만 인용으로 본다 |
+| `link` | 경로 구성 요소가 링크·junction이거나, 파일이 일반 파일이 아니거나, 하드 링크가 둘 이상이다 |
+| `path-escape` | 근거 폴더를 가리키는 링크 경로가 [요청](#요청)의 path 형식이 아니다(`\` 구분자, 허용 밖 글자, 장치 이름 등). `\`를 `/`로 바꿔 형식이 맞으면 그 경로를, 아니면 그 링크를 담은 기록 md의 경로를 path로 둔다(링크 원문은 옮기지 않는다). Workflow Evidence 링크의 이름이 형식에 맞지 않으면 path는 `task.md`다. 형식에 맞지 않는 이름의 실제 파일을 언급만 한 경우도 같은 사유이고 path는 그 기록 md다. 근거 폴더 밖을 가리키는 인용과 폴더 인용은 목록에 넣지 않는다 |
+| `path-alias` | 인용 경로가 실제 항목 이름과 글자 그대로 같지 않다(대소문자·짧은 이름 등) |
+| `unreadable` | 파일을 읽을 수 없거나 32 MiB를 넘는다. 기록 md가 UTF-8로 읽히지 않아도 같다 |
+| `budget` | `evidence/`·`captures/`의 파일이 합계 100개 또는 20MB(20,000,000바이트, [prj-memory-tidy](../../memory-tidy/guide.md)와 같은 10진수)를 넘는다([증거 예산](conventions.md#working-files)). 인용 여부와 관계없이 센다 |
+| `secret` | 비밀 형태 값이 있다: 개인 키 블록, 알려진 토큰 접두어(`ghp_`·`github_pat_`·`glpat-`·`npm_`·`xox?-`·`AKIA`·`ASIA`·`AIza`·`sk-` 등), JWT(`eyJ…`), 사용자 정보가 든 URL, `Authorization: Bearer`·`Basic` 값, 비밀 이름(password·passwd·secret·token·api key·private key·credential. `DB_PASSWORD`·`client_secret`·`access_token`·`secretKey`처럼 앞뒤에 이름 글자가 붙어도 같다)에 `=`·`:`로 붙은 공백 없는 ASCII 8자 이상의 값(placeholder `<…>`·`*…`·`${…}` 등으로 시작하면 제외). UTF-8로 읽히지 않는 파일은 latin1로 풀고 NUL을 지운 글에서 찾는다 |
+
+- issues와 출력에는 Task 기준 경로와 사유만 둔다. 파일 내용·줄·값과 기록 md의 인용 원문은 옮기지 않는다.
+
+### 결과 상태
+
+`result-status`는 이 공간의 배정 Task마다(배정 order 순) `result`의 순서 4~9를 쓰기 없이 실행한 결과를 돌려준다. 잠금을 잡지 않으므로 그 순간의 관측이다. 순서 1·2의 사유와 공간이 `prepared`가 아닌 경우(`not-prepared`)는 전체를 멈춘다. 루트의 수집은 결과를 옮기기 직전에 이 확인을 다시 한다.
+
+| state | 뜻 |
+| :--- | :--- |
+| `pending` | Task가 아직 done이 아니다 |
+| `held` | done이지만 기록 조건이 맞지 않는다. reasons·issues를 본다 |
+| `unrecorded` | 기록할 수 있는데 기록이 없다. `result`를 실행한다 |
+| `recorded` | 같은 ID의 기록이 지금 근거와 바이트까지 같다 |
+| `changed` | 같은 ID의 기록이 지금 근거와 다르다. 옮기지 않고 사용자가 원인을 확인한다 |
+| `conflict` | 같은 Task·커밋의 다른 기록이 있다 |
+
+### 기록 결과
+
+`result`의 출력은 JSON 하나 `{"status","reasons","resultId","operation","issues"}`다. `result-status`는 `{"status","reasons","results"}`이고, results는 배정 order 순의 `{key,state,resultId,operation,reasons,issues}` 배열이다. operation은 그 Task의 `result`가 잡는 잠금의 operationId([기록 순서](#기록-순서) 3)다. 경로는 Task 기준 상대 경로만 옮기고 기록 원문은 옮기지 않는다.
+
+| exit | status | 뜻 |
+| :--- | :--- | :--- |
+| 0 | `recorded` | 새 기록을 만들었다 |
+| 0 | `exists` | 같은 기록이 이미 있다(재시도·중복 실행) |
+| 0 | `listed` | `result-status`가 확인을 마쳤다. Task별 state를 본다 |
+| 1 | `busy` | 다른 요청이 쓰는 중이다. 사유는 [쓰기 결과](#결과)의 `held`·`interrupted`·`running`과 같고, operation은 그 표의 규칙대로 다시 실행할 요청이다. 기다렸다가 같은 명령을 다시 실행한다 |
+| 1 | `conflict` | 같은 결과 ID나 같은 Task·커밋의 다른 내용이 있다. 기록을 바꾸지 않고 사용자가 확인한다 |
+| 1 | `blocked` | 아래 사유로 기록하지 않았다 |
+| 2 | `error` | 사용·판독 오류(`usage`, 판별의 판독 오류, `git-error`, `unreadable-control`, `outbox-unreadable`, `history-unreadable`, `internal`)나 쓰기 실패(`write-failed`. 같은 명령으로 다시 실행한다) |
+
+| 사유 | 뜻과 다음 행동 |
+| :--- | :--- |
+| 판별·배정 사유 | [판정 결과](#판정-결과)의 같은 코드와 같다(`not-managed`·`integration-space`·`assignment-unreadable`·`not-assigned`·`not-prepared`·`task-unreadable`) |
+| `owner-unknown` | 잠금이나 이양 기록의 소유를 확인할 수 없다. [쓰기 결과](#결과)의 같은 사유와 같다 |
+| `journal-conflict` | 끝나지 않은 쓰기가 있다. [중단과 복구](#중단과-복구)로 그 요청을 마친 뒤 다시 실행한다 |
+| `not-done` | Task가 done이 아니다. 완료한 뒤 기록한다 |
+| `evidence-missing` | 완료 근거가 없거나 커밋을 찾을 수 없다. 커밋 없는 완료의 Commit Policy가 `auto`·`none`이 아니어도 같다 |
+| `record-check` | Task 기록 검사의 completion 모드가 통과하지 않는다. [완료 직후 재검사](commit-check.md#완료-직후-task-기록-재검사)로 원인을 확인한다 |
+| `intent-open` | `work/commit-intent.json`이 남아 있다. [Recovery](resume.md#recovery)와 [작업 파일 정리](commit-check.md#working-file-cleanup)를 마친다 |
+| `history-missing` | 이 Task의 `task-done` 기록이 없거나 여럿이다. [done 뒤 완료 처리 중단](resume.md#done-뒤-완료-처리-중단)으로 남은 처리를 한다 |
+| `pointer-pending` | current가 아직 이 Task를 가리키거나 확인할 수 없다. 완료 처리의 current 갱신을 마친다 |
+| `commit-mismatch` | 커밋 메시지의 Task 식별자가 없거나 다르다. 커밋이 배정 기준 커밋에 이미 들어 있어도 같다(배정 전 커밋은 이 공간의 결과가 아니다) |
+| `commit-unsupported` | 커밋의 부모가 하나가 아니다(병합 커밋·첫 커밋). 기록하지 않는다 |
+| `head-missing` | 커밋이 실행 HEAD에 없다. 사용자가 브랜치와 기록을 확인한다 |
+| `contract-unreadable` | 이 공간의 기록으로 계약 지문을 계산할 수 없다 |
+| `files` | [근거 목록](#근거-목록)에 걸린 파일이 있다. issues를 고친 뒤 다시 실행한다 |

@@ -15,7 +15,7 @@ import { planAppend, readHistoryBody, parseHistoryBody } from './append-history.
 // 분할 인덱스를 읽을 때 Git이 공유 인덱스 파일의 수정 시각을 갱신하는 것만 예외다. 판별은 PATH의 절대 경로에서
 // Git을 찾아 셸 없이 읽기 명령만 실행한다. 관리 공간의 쓰기(write)와 상태 읽기(status)는 아래 쓰기 관문 절에, 병렬 배정 제안(propose)과
 // 영향 확인(impact)은 그 뒤 Proposal 절에, 승인한 배정의 예약(assign)은 Assignment 절에, 예약한 공간의 준비(provision)는 Provision 절에, 재개 판정(readiness)은
-// 마지막 Readiness 절에 있다.
+// Readiness 절에, 완료 결과의 기록(result)과 상태 확인(result-status)은 마지막 Result 절에 있다.
 
 const recordLimit = 1024 * 1024;
 const hex32 = /^[0-9a-f]{32}$/;
@@ -5142,6 +5142,555 @@ export function readiness(args) {
   }
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// 결과 기록(worktrees.md의 Result). 완료한 배정 Task의 근거 목록을 제어 폴더 `outbox/`에 새 파일 하나로 남긴다.
+// 사용법: node worktrees.mjs result <프로젝트 절대 경로> <Plan ID> <Phase ID> <Task ID>
+//         node worktrees.mjs result-status <프로젝트 절대 경로>
+// result 출력: JSON 하나 {"status","reasons","resultId","operation","issues"}. result-status: {"status","reasons","results"}.
+//   exit 0: recorded·exists·listed, exit 1: busy·conflict·blocked, exit 2: error
+// 기록은 쓰기 잠금을 잡은 채 확인하고 outbox 파일 하나만 만든다. journal·적용 원장·Task 기록·history·Git은 바꾸지 않는다.
+// Task 기록 검사(check-task-record.mjs)는 같은 폴더에 함께 배포되며(scripts/build-skills.mjs의 checkerImports) 별도 프로세스로 실행한다.
+
+const resultKeys = ['version', 'resultId', 'rootId', 'batchId', 'workspaceId', 'task', 'revision', 'contractHash', 'integrationRequired',
+  'commitOid', 'fromOid', 'noCommitReason', 'files', 'events'];
+// 5부터 모으는 사유의 순서다. 1~4의 사유는 하나로 멈춘다.
+const resultReasonOrder = ['evidence-missing', 'record-check', 'intent-open', 'history-missing', 'pointer-pending', 'commit-mismatch',
+  'commit-unsupported', 'head-missing', 'contract-unreadable', 'files'];
+const reportNames = ['reference.md', 'design-guide-update.md', 'implementation.md', 'review.md', 'review-action.md', 'test.md',
+  'guide-update.md', 'final-review.md', 'commit.md'];
+const evidenceFolders = { evidence: 'evidence', captures: 'capture' };
+// 기존 증거 예산(conventions.md의 합계 100개·20MB)이다. MB는 memory-tidy와 같이 10진수(20,000,000바이트)다.
+const evidenceBudget = { files: 100, bytes: 20_000_000 };
+const taskEventKindsInOrder = ['registered', 'revision', 'blocked', 'unblocked', 'done'];
+const historyFileName = /^\d{4}-\d{2}-\d{2}\.md$/;
+const historyRecordTitle = /^## \[기록 (\d+)\] (.*)$/;
+// 링크가 아닌 Task 기준 경로 언급이다. 다른 경로의 일부(`../T01/evidence/…`)는 앞 글자로 거른다.
+// 후보는 공백·괄호·따옴표 전까지(한글 파일 이름 포함)와, 그 안에서 ASCII 경로 글자가 끝나는 곳까지(뒤에 붙은 조사·구두점 제외) 둘이다.
+const evidenceMention = /(?<![A-Za-z0-9_.\/\\-])(?:\.\/)?((?:evidence|captures)\/[^\s`'"()<>[\]{}|,;*]+)/g;
+const mentionCandidates = raw => {
+  const whole = raw.replace(/[.:!?]+$/, '');
+  const ascii = /^[A-Za-z0-9._\/-]+/.exec(raw)[0].replace(/[.]+$/, '');
+  return whole === ascii ? [whole] : [whole, ascii];
+};
+// 비밀 형태 값이다. 기존 Secret Check의 이름 키워드는 보고서 문구(예: Secret Check 결과)에도 걸리므로 값의 형태로 한정한다.
+// 이름 규칙은 앞뒤에 이름 글자가 붙은 형태(DB_PASSWORD, client_secret, access_token, aws_secret_access_key, secretKey)도 본다.
+// 값은 placeholder(<…>·*…·${…}·(…)·{…}·[…])로 시작하지 않는 공백 없는 ASCII 8자 이상이다. 그래서 "Secret Check: 0건"·"토큰 336798(누적)" 같은 보고 문구는 걸리지 않는다.
+const secretPatterns = [
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
+  /(?<![A-Za-z0-9])(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,}/,
+  /(?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]{22,}/,
+  /(?<![A-Za-z0-9])glpat-[A-Za-z0-9_-]{20,}/,
+  /(?<![A-Za-z0-9])npm_[A-Za-z0-9]{36,}/,
+  /(?<![A-Za-z0-9])xox[abposr]-[A-Za-z0-9-]{10,}/,
+  /(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![0-9A-Za-z])/,
+  /(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{35}/,
+  /(?<![A-Za-z0-9])sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}/,
+  /(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\./,
+  /\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@"'<>]+:[^\s/@"'<>]+@/i,
+  /\bAuthorization\s*:\s*(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/i,
+  /(?:password|passwd|secret|token|api[_-]?key|private[_-]?key|credential)[A-Za-z0-9_-]*["']?\s*[:=]\s*["']?(?![<*$({[])(?:(?!["'`<>])[\x21-\x7e]){8,}/i,
+];
+/** 비밀 검사에 쓸 글이다. UTF-8로 읽히지 않으면(UTF-16·CP949 캡처 등) latin1로 풀고 NUL을 지워 ASCII 값을 본다. */
+const secretText = (bytes, text) => text ?? bytes.toString('latin1').replaceAll('\0', '');
+const recordChecker = path.join(path.dirname(fileURLToPath(import.meta.url)), 'check-task-record.mjs');
+const resultExit = status => ['recorded', 'exists', 'listed'].includes(status) ? 0 : status === 'error' ? 2 : 1;
+const newCache = () => ({ phases: new Map(), tasks: new Map(), docs: new Map() });
+
+/** 판정 순서 1·2의 공간이다. 배정 키는 보지 않는다. */
+function resultSpace(project) {
+  const control = controlFolder(project);
+  if (!control) throw blocked('not-managed');
+  const identity = inspect(['inspect', project]);
+  if (identity.exit !== 0) throw identity.exit === 1 ? blocked(identity.result.reason) : broken(identity.result.reason);
+  const { mode, rootId, workspaceId } = identity.result;
+  if (mode === 'single') throw blocked('not-managed');
+  if (mode === 'integration') throw blocked('integration-space');
+  const registry = readRegistry(path.join(identity.detail.rootPath, '.memory', 'worktrees')).value;
+  const { batch, space } = executionAssignment(registry, identity);
+  if (!space) throw blocked(mode === 'root' ? 'not-assigned' : 'assignment-unreadable');
+  if (!batch || !isId(batch.batchId) || typeof batch.baseOid !== 'string' || !oidText.test(batch.baseOid) || !tasksReadable(space)) {
+    throw blocked('assignment-unreadable');
+  }
+  return { project, memory: path.dirname(control), control, root: mode === 'root', rootId, workspaceId, batchId: batch.batchId,
+    baseOid: batch.baseOid, space };
+}
+
+/** 공간이 준비됐고 그 공간에 배정된 키인지 본다(판정 순서 3과 같은 순서). */
+function assignedSpace(env, key) {
+  if (env.space.state !== 'prepared') throw blocked('not-prepared');
+  if (!env.space.tasks.some(item => sameTask(item.key, key))) throw blocked('not-assigned');
+  return env;
+}
+
+/** Task 기록 검사의 completion 모드다. 검사기를 실행할 수 없으면 internal이다. */
+function recordCheckPasses(taskFile) {
+  if (!lstat(recordChecker)) throw broken('internal');
+  const run = spawnSync(process.execPath, [recordChecker, taskFile, '--mode', 'completion'],
+    { windowsHide: true, timeout: 120000, maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+  if (run.error) throw broken('internal');
+  return run.status === 0;
+}
+
+/** current의 Active Task가 이 task.md를 가리키는지 본다. 확인할 수 없으면 가리킨다고 본다. */
+function currentPointsTo(memory, taskFile) {
+  try {
+    const file = path.join(memory, 'current.md');
+    if (!lstat(file)) return false;
+    const text = readSource(file, taskFileLimit);
+    const doc = text === null ? null : markdownDoc(text);
+    if (!doc) return true;
+    const heading = doc.headings.find(item => item.level === 2 && item.title === 'Active Task');
+    if (!heading) return false;
+    return linkTargets(plainBody(doc, heading), memory).some(target => target.broken || samePath(target.file, taskFile));
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * 이 Task의 history 기록이다. 제목이 Task 기록이고 기록 안의 링크가 이 task.md를 가리키는 것만 둔다.
+ * 지문은 제목 줄부터 다음 기록 제목 전까지(끝의 빈 줄 제외, 줄 끝 LF)의 UTF-8 바이트다. 읽을 수 없으면 history-unreadable이다.
+ */
+function taskEvents(memory, key, taskFile) {
+  const folder = path.join(memory, 'history');
+  const unreadable = () => broken('history-unreadable');
+  let stat, names;
+  try { stat = lstat(folder); }
+  catch { throw unreadable(); }
+  if (!stat) return [];
+  if (stat.isSymbolicLink() || !stat.isDirectory() || !isCanonical(folder)) throw unreadable();
+  try { names = fs.readdirSync(folder); }
+  catch { throw unreadable(); }
+  const titles = new Set(taskEventKindsInOrder.map(kind => `task-${kind}-${key.planId}-${key.taskId}`));
+  const events = [];
+  for (const name of names.filter(item => historyFileName.test(item)).sort()) {
+    const bytes = readPlain(path.join(folder, name), contentLimit, unreadable);
+    const text = bytes === null ? null : sourceText(bytes);
+    if (text === null) throw unreadable();
+    const lines = text.split('\n');
+    const starts = [];
+    lines.forEach((line, index) => {
+      const match = historyRecordTitle.exec(line);
+      if (match) starts.push({ index, record: Number(match[1]), title: match[2].trim() });
+    });
+    starts.forEach((start, position) => {
+      if (!titles.has(start.title)) return;
+      let end = position + 1 < starts.length ? starts[position + 1].index : lines.length;
+      while (end > start.index + 1 && /^[ \t]*$/.test(lines[end - 1])) end--;
+      const block = lines.slice(start.index, end);
+      if (!linkTargets(block.slice(1), folder).some(target => !target.broken && samePath(target.file, taskFile))) return;
+      events.push({ record: start.record, date: name.slice(0, 10), title: start.title, sha256: digest(Buffer.from(block.join('\n'), 'utf8')) });
+    });
+  }
+  return events.sort((a, b) => a.record - b.record || (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+}
+
+/** 커밋 메시지의 마지막 trailer 블록에 Plan·Phase·Task가 각각 하나이고 Task 키와 같은지 본다. */
+function commitIdentity(project, commit, key) {
+  const result = git(project, ['show', '-s', '--no-show-signature', '--no-notes', '--no-color', '--format=%(trailers:only=true,unfold=true)',
+    '--end-of-options', commit, '--']);
+  if (result.status !== 0) throw fail('git-error');
+  const found = { plan: [], phase: [], task: [] };
+  for (const line of result.stdout.split('\n')) {
+    const match = /^([^:\s]+)[ \t]*:[ \t]*(.*)$/.exec(line);
+    const name = match?.[1].toLowerCase();
+    if (match && Object.hasOwn(found, name)) found[name].push({ key: match[1], value: match[2].trim() });
+  }
+  const one = (name, label, value) => found[name].length === 1 && found[name][0].key === label && found[name][0].value === value;
+  return one('plan', 'Plan', key.planId) && one('phase', 'Phase', key.phaseId) && one('task', 'Task', key.taskId);
+}
+
+/** 커밋의 부모 커밋 ID들이다. */
+function commitParents(project, commit) {
+  const result = git(project, ['show', '-s', '--no-show-signature', '--no-notes', '--no-color', '--format=%P', '--end-of-options', commit, '--']);
+  if (result.status !== 0 || !result.stdout.endsWith('\n')) throw fail('git-error');
+  const parents = result.stdout.slice(0, -1).split(' ').filter(Boolean);
+  if (parents.some(parent => !oidText.test(parent))) throw fail('git-error');
+  return parents;
+}
+
+/** Workflow 표 Evidence 열의 칸들이다. */
+function workflowEvidenceCells(task) {
+  const heading = task.doc.headings.find(item => item.level === 2 && item.title === 'Workflow');
+  const lines = heading ? sectionLines(task.doc, heading) : [];
+  const start = lines.findIndex(line => tableCells(line)?.[0] === 'Stage');
+  if (start < 0) return [];
+  const at = tableCells(lines[start]).indexOf('Evidence');
+  if (at < 0) return [];
+  const cells = [];
+  for (let index = start + 1; index < lines.length; index++) {
+    const row = tableCells(lines[index]);
+    if (!row) break;
+    if (!row.every(cell => /^:?-+:?$/.test(cell)) && row[at]) cells.push(row[at]);
+  }
+  return cells;
+}
+
+/**
+ * Task 폴더 기준 경로(구성 요소 배열)의 파일을 읽는다. 구성 요소마다 링크가 아니고 폴더 항목 이름과 글자 그대로 같아야 한다.
+ * 결과는 {bytes} 또는 {issue}이고, 없으면 {absent}, 폴더면 {directory}다.
+ */
+function taskFileAt(dir, parts) {
+  let current = dir;
+  for (const [index, part] of parts.entries()) {
+    let names;
+    try { names = fs.readdirSync(current); }
+    catch { return { issue: 'unreadable' }; }
+    const next = path.join(current, part);
+    if (!names.includes(part)) {
+      let other = null;
+      try { other = lstat(next); } catch { /* 별칭 여부만 본다 */ }
+      return other || names.some(name => samePath(name, part)) ? { issue: 'path-alias' } : { absent: true };
+    }
+    current = next;
+    let stat;
+    try { stat = fs.lstatSync(current, { bigint: true }); }
+    catch { return { issue: 'unreadable' }; }
+    if (stat.isSymbolicLink()) return { issue: 'link' };
+    if (index < parts.length - 1) {
+      if (!stat.isDirectory()) return { absent: true };
+      if (!isCanonical(current)) return { issue: 'link' };
+      continue;
+    }
+    if (stat.isDirectory()) return { directory: true };
+    if (!stat.isFile() || stat.nlink > 1n || !isCanonical(current)) return { issue: 'link' };
+    if (stat.size > BigInt(contentLimit)) return { issue: 'unreadable' };
+    try { return { bytes: readHandle(current, stat, Number(stat.size), 'unreadable-control') }; }
+    catch { return { issue: 'unreadable' }; }
+  }
+  return { absent: true };
+}
+
+/**
+ * 형식이 맞지 않는 언급 후보가 실제 항목 이름과 글자 그대로 같은지 본다. 폴더 목록의 이름만 대조하고 그 이름으로 파일을 열지 않는다
+ * (장치 이름·대체 스트림 표기를 파일 시스템에 넘기지 않는다).
+ */
+function entryExists(dir, parts) {
+  let current = dir;
+  for (const [index, part] of parts.entries()) {
+    let entries;
+    try { entries = fs.readdirSync(current, { withFileTypes: true }); }
+    catch { return false; }
+    const entry = entries.find(item => item.name === part);
+    if (!entry) return false;
+    if (index < parts.length - 1 && !entry.isDirectory()) return false;
+    current = path.join(current, part);
+  }
+  return true;
+}
+
+/** `evidence/`·`captures/`의 파일 수와 바이트 합이다. 링크는 따라가지 않고 한 항목으로 센다. */
+function evidenceBudgetOf(dir) {
+  let files = 0, bytes = 0, unreadable = false;
+  const walk = folder => {
+    let entries;
+    try { entries = fs.readdirSync(folder, { withFileTypes: true }); }
+    catch { unreadable = true; return; }
+    for (const entry of entries) {
+      const file = path.join(folder, entry.name);
+      if (entry.isDirectory() && !entry.isSymbolicLink()) { walk(file); continue; }
+      files++;
+      try { bytes += fs.lstatSync(file).size; }
+      catch { unreadable = true; }
+    }
+  };
+  for (const name of Object.keys(evidenceFolders)) {
+    let stat;
+    try { stat = lstat(path.join(dir, name)); }
+    catch { unreadable = true; continue; }
+    if (!stat) continue;
+    if (stat.isDirectory() && !stat.isSymbolicLink()) walk(path.join(dir, name));
+    else files++;
+  }
+  return { files, bytes, unreadable };
+}
+
+/**
+ * 인용 표기 하나를 Task 폴더 기준 근거 경로로 푼다. 근거 폴더 밖이면 null, 형식이 틀리면 {issue}다.
+ * 형식이 틀린 경로는 보고 원문이라 출력하지 않는다(path null. 부르는 쪽이 인용을 담은 기록 md 경로로 바꾼다).
+ */
+function citedPath(dir, raw, linked) {
+  if (linkScheme.test(raw) || raw.startsWith('/') || raw.startsWith('#')) return null;
+  let text = raw.split('#')[0].split('?')[0];
+  if (linked) {
+    try { text = decodeURIComponent(text); }
+    catch { return null; }
+  }
+  if (!text) return null;
+  const slashed = text.replaceAll('\\', '/');
+  const file = path.resolve(dir, ...slashed.split('/'));
+  if (!insideFolder(dir, file)) return null;
+  const parts = path.relative(dir, file).split(path.sep);
+  const folder = Object.keys(evidenceFolders).find(name => samePath(name, parts[0]));
+  if (!folder || parts.length < 2) return null;
+  const relative = parts.join('/');
+  if (!relativeParts(relative)) return { issue: 'path-escape', path: null, parts };
+  if (parts[0] !== folder) return { issue: 'path-alias', path: relative };
+  if (slashed !== text) return { issue: 'path-escape', path: relative };
+  return { path: relative, parts, purpose: evidenceFolders[folder] };
+}
+
+/** 근거 목록이다(worktrees.md의 근거 목록). 걸린 파일은 issues에 사유와 Task 기준 경로로 둔다. */
+function evidenceList(task) {
+  const dir = task.dir;
+  const files = new Map();
+  const issues = new Map();
+  const issue = (reason, relative) => issues.set(`${reason}\0${relative ?? ''}`, { reason, path: relative ?? null });
+  const texts = [];
+  const take = (relative, parts, purpose) => {
+    if (files.has(relative)) return true;
+    const found = taskFileAt(dir, parts);
+    if (found.issue) { issue(found.issue, relative); return true; }
+    if (found.directory) return true;
+    if (!found.bytes) return false;
+    files.set(relative, { path: relative, purpose, bytes: found.bytes.length, sha256: digest(found.bytes) });
+    const text = sourceText(found.bytes);
+    const scanned = secretText(found.bytes, text);
+    if (secretPatterns.some(pattern => pattern.test(scanned))) issue('secret', relative);
+    if (['task', 'report'].includes(purpose)) {
+      if (text === null) issue('unreadable', relative);
+      else texts.push({ record: relative, text });
+    }
+    return true;
+  };
+
+  // 기록 md: task.md, 표준 단계 보고 이름의 파일, Workflow Evidence 열이 상대 링크로 가리키는 Task 폴더 바로 아래의 md.
+  take('task.md', ['task.md'], 'task');
+  let names = [];
+  try { names = fs.readdirSync(dir); }
+  catch { issue('unreadable', null); }
+  for (const name of reportNames) if (names.includes(name)) take(name, [name], 'report');
+  for (const target of linkTargets(workflowEvidenceCells(task), dir)) {
+    if (target.broken || path.dirname(target.file) !== dir) continue;
+    const name = path.basename(target.file);
+    if (!name.toLowerCase().endsWith('.md') || samePath(name, 'task.md')) continue;
+    if (!relativeParts(name)) { issue('path-escape', 'task.md'); continue; }
+    if (!take(name, [name], 'report')) issue('missing', name);
+  }
+
+  // 인용 증거: 기록 md의 상대 링크와 Task 기준 경로 언급.
+  // 링크는 형식·별칭·누락을 issues에 둔다. 언급은 후보마다 형식이 맞고 파일(또는 걸린 항목)이 있을 때만 인용이다.
+  // 형식이 맞지 않는 언급 후보가 실제 항목 이름과 같으면 옮길 수 없는 인용이므로 그 기록 md를 path-escape로 둔다.
+  for (const { record, text } of texts) {
+    for (const line of text.split('\n')) {
+      const links = [...line.matchAll(inlineLink)].map(match => match[1]);
+      const definition = line.match(referenceDefinition);
+      if (definition) links.push(definition[2]);
+      for (const raw of links) {
+        const found = citedPath(dir, raw, true);
+        if (!found) continue;
+        if (found.issue) { issue(found.issue, found.path ?? record); continue; }
+        if (!take(found.path, found.parts, found.purpose)) issue('missing', found.path);
+      }
+      for (const match of line.matchAll(evidenceMention)) {
+        for (const raw of mentionCandidates(match[1])) {
+          const found = citedPath(dir, raw, false);
+          if (!found) continue;
+          if (found.issue) {
+            if (found.path === null && entryExists(dir, found.parts)) { issue('path-escape', record); break; }
+            continue;
+          }
+          if (take(found.path, found.parts, found.purpose)) break;
+        }
+      }
+    }
+  }
+
+  const budget = evidenceBudgetOf(dir);
+  if (budget.unreadable) issue('unreadable', null);
+  if (budget.files > evidenceBudget.files || budget.bytes > evidenceBudget.bytes) issue('budget', null);
+  const order = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+  return {
+    files: [...files.values()].sort((a, b) => order(a.path, b.path)),
+    issues: [...issues.values()].sort((a, b) => order(a.path ?? '', b.path ?? '') || order(a.reason, b.reason)),
+  };
+}
+
+/**
+ * 기록 순서 4~8이다. 아무것도 쓰지 않는다. 1~4의 사유는 Outcome으로 던지고, 5부터는 reasons에 모은다.
+ * 사유가 없으면 record(기록 객체)·bytes(기록할 바이트)·resultId를 돌려준다.
+ */
+function buildResult(env, key) {
+  const cache = newCache();
+  const located = locateTask(env.memory, key, cache);
+  if (!located.task) throw blocked('task-unreadable');
+  const task = located.task;
+  if (task.status !== 'done') throw blocked('not-done');
+  const taskFile = path.join(task.dir, 'task.md');
+  const reasons = new Set();
+
+  // 5. 완료 확인.
+  const evidence = completionEvidence(env.project, task);
+  let integrationRequired = true, noCommitReason = null, fromOid = null;
+  if (!evidence) reasons.add('evidence-missing');
+  else if (evidence.commit === null) {
+    const policy = commitPolicy(task);
+    if (policy === 'auto') integrationRequired = false;
+    else if (policy !== 'none') reasons.add('evidence-missing');
+    noCommitReason = workflowRow(task, 'commit').reason.trim();
+  }
+  if (!recordCheckPasses(taskFile)) reasons.add('record-check');
+  try { if (lstat(path.join(task.dir, 'work', 'commit-intent.json'))) reasons.add('intent-open'); }
+  catch { reasons.add('intent-open'); }
+  const events = taskEvents(env.memory, key, taskFile);
+  if (events.filter(event => event.title === `task-done-${key.planId}-${key.taskId}`).length !== 1) reasons.add('history-missing');
+  if (currentPointsTo(env.memory, taskFile)) reasons.add('pointer-pending');
+  if (evidence?.commit) {
+    if (!commitIdentity(env.project, evidence.commit, key) || containsCommit(env.project, evidence.commit, env.baseOid)) reasons.add('commit-mismatch');
+    const parents = commitParents(env.project, evidence.commit);
+    if (parents.length === 1) fromOid = parents[0];
+    else reasons.add('commit-unsupported');
+    if (!containsCommit(env.project, evidence.commit, 'HEAD')) reasons.add('head-missing');
+  }
+
+  // 6. 이 공간의 기록으로 계산한 계약 지문.
+  const after = predecessorsOf(env.memory, task, cache);
+  const contract = after.missing.length ? null : contractHashOf(env.memory, task, after.list.map(item => item.key), cache);
+  if (!contract?.hash) reasons.add('contract-unreadable');
+
+  // 7. 근거 목록.
+  const listing = evidenceList(task);
+  if (listing.issues.length) reasons.add('files');
+  if (reasons.size) return { reasons: resultReasonOrder.filter(code => reasons.has(code)), issues: listing.issues };
+
+  // 9. 결과 ID와 기록.
+  const commitOid = evidence.commit;
+  const noCommit = commitOid ? null : digest(Buffer.from(noCommitReason, 'utf8'));
+  const resultId = hashOf(['prj-memory-result', 1, env.rootId, env.batchId, env.workspaceId, key.planId, key.phaseId, key.taskId,
+    task.revision, commitOid, noCommit]);
+  const record = { version: 1, resultId, rootId: env.rootId, batchId: env.batchId, workspaceId: env.workspaceId, task: taskKeyOf(key),
+    revision: task.revision, contractHash: contract.hash, integrationRequired, commitOid, fromOid, noCommitReason, files: listing.files, events };
+  return { reasons: [], issues: [], resultId, record, bytes: Buffer.from(JSON.stringify(record, null, 2) + '\n', 'utf8') };
+}
+
+/** 제어 폴더 `outbox/`의 기록들이다. 없으면 빈 배열, 읽을 수 없거나 형식이 다르면 outbox-unreadable이다. */
+function readOutbox(control) {
+  const folder = path.join(control, 'outbox');
+  const unreadable = () => broken('outbox-unreadable');
+  let stat, names;
+  try { stat = lstat(folder); }
+  catch { throw unreadable(); }
+  if (!stat) return [];
+  if (stat.isSymbolicLink() || !stat.isDirectory() || !isCanonical(folder)) throw unreadable();
+  try { names = fs.readdirSync(folder); }
+  catch { throw unreadable(); }
+  return names.sort().map(name => {
+    if (!/^[0-9a-f]{64}\.json$/.test(name)) throw unreadable();
+    const bytes = readPlain(path.join(folder, name), recordLimit, unreadable);
+    const value = bytes && parseStrict(bytes, resultKeys);
+    if (!value || value.resultId !== name.slice(0, 64) || !isTaskKey(value.task) || !Number.isSafeInteger(value.revision) ||
+        !integerText(value, 'revision') || !(value.commitOid === null || typeof value.commitOid === 'string' && oidText.test(value.commitOid))) {
+      throw unreadable();
+    }
+    return { name, bytes, value };
+  });
+}
+
+/** 만든 결과를 outbox와 대조한다: same(같은 바이트), changed(같은 ID의 다른 바이트), clash(같은 Task·커밋의 다른 기록), none. */
+function outboxVerdict(outbox, built) {
+  const { record } = built;
+  const same = outbox.find(item => item.value.resultId === built.resultId);
+  if (same) return same.bytes.equals(built.bytes) ? 'same' : 'changed';
+  const clash = outbox.some(item => sameTask(item.value.task, record.task) && (record.commitOid !== null
+    ? item.value.commitOid === record.commitOid : item.value.commitOid === null && item.value.revision === record.revision));
+  return clash ? 'clash' : 'none';
+}
+
+/** 같은 Task의 재실행이 중단된 자기 잠금을 이어받도록 정한 operationId다. */
+const resultOperation = (workspaceId, key) => hashOf(['result', workspaceId, key.planId, key.phaseId, key.taskId]).slice(0, 32);
+
+/**
+ * 완료한 배정 Task의 결과를 기록한다(worktrees.md의 Result).
+ * @param {string[]} args ['result', 프로젝트 절대 경로, Plan ID, Phase ID, Task ID]
+ * @param {{onStep?:(name:string, detail?:object)=>void}} [hooks] 테스트가 단계 경계를 관측하거나 중단하려고 넘기는 콜백이다.
+ */
+export function result(args, hooks = {}) {
+  const step = (name, detail) => hooks.onStep?.(name, detail);
+  const ctx = { step, phase: 'checking', own: null };
+  const finish = (status, extra = {}) => {
+    if (ctx.own && ctx.phase !== 'released') {
+      step('releasing');
+      release(ctx.own);
+      ctx.phase = 'released';
+    }
+    const out = { status, reasons: [], resultId: null, operation: null, issues: [], ...extra };
+    return { exit: resultExit(status), result: out };
+  };
+  try {
+    if (args.length !== 5 || args[0] !== 'result' || typeof args[1] !== 'string' || args[1].includes('\0') || !path.isAbsolute(args[1])) {
+      throw broken('usage');
+    }
+    const key = { planId: args[2], phaseId: args[3], taskId: args[4] };
+    if (!isTaskKey(key)) throw broken('usage');
+    const project = projectPath(args[1]);
+    let env = assignedSpace(resultSpace(project), key);
+    Object.assign(ctx, { memory: env.memory, control: env.control });
+    ctx.request = { operationId: resultOperation(env.workspaceId, key), workspaceId: env.workspaceId,
+      generation: env.root ? readRegistry(env.control).value.generation : null };
+    ctx.own = acquire(env.memory, env.control, ctx.request, randomHex());
+    step('locked', { takeover: ctx.own.takeover });
+    env = assignedSpace(resultSpace(project), key);
+    const journal = readJournal(env.control);
+    if (journal && journal.step !== 'done') throw blocked('journal-conflict');
+    const built = buildResult(env, key);
+    if (built.reasons.length) return finish('blocked', { reasons: built.reasons, issues: built.issues });
+    const verdict = outboxVerdict(readOutbox(env.control), built);
+    if (verdict !== 'none') {
+      return finish(verdict === 'same' ? 'exists' : 'conflict', { reasons: verdict === 'same' ? [] : ['conflict'], resultId: built.resultId });
+    }
+    ensureFolder(env.memory, ['worktrees', 'outbox'], () => broken('outbox-unreadable'));
+    step('writing', { resultId: built.resultId });
+    const created = publish(env.memory, path.join(env.control, 'outbox', `${built.resultId}.json`), built.record);
+    step('written', { created });
+    if (created) return finish('recorded', { resultId: built.resultId });
+    const again = outboxVerdict(readOutbox(env.control), built);
+    return finish(again === 'same' ? 'exists' : 'conflict', { reasons: again === 'same' ? [] : ['conflict'], resultId: built.resultId });
+  } catch (caught) {
+    let outcome = outcomeOf(caught);
+    if (ctx.phase !== 'released' && !abandon(ctx)) outcome = broken('write-failed');
+    const { operation = null } = outcome.extra;
+    return { exit: resultExit(outcome.status), result: { status: outcome.status, reasons: [outcome.reason], resultId: null, operation, issues: [] } };
+  }
+}
+
+/** 배정 Task 하나의 상태다(worktrees.md의 결과 상태). 판독 오류는 던진다. */
+function resultState(env, key, outbox) {
+  const operation = resultOperation(env.workspaceId, key);
+  try {
+    const built = buildResult(env, key);
+    if (built.reasons.length) return { key, state: 'held', resultId: null, operation, reasons: built.reasons, issues: built.issues };
+    const verdict = outboxVerdict(outbox, built);
+    const state = { same: 'recorded', changed: 'changed', clash: 'conflict', none: 'unrecorded' }[verdict];
+    return { key, state, resultId: built.resultId, operation, reasons: [], issues: [] };
+  } catch (caught) {
+    const outcome = outcomeOf(caught);
+    if (outcome.status === 'error') throw caught;
+    if (outcome.reason === 'not-done') return { key, state: 'pending', resultId: null, operation, reasons: [], issues: [] };
+    return { key, state: 'held', resultId: null, operation, reasons: [outcome.reason], issues: [] };
+  }
+}
+
+/**
+ * 이 공간의 배정 Task마다 결과 기록 상태를 쓰기 없이 확인한다. 잠금을 잡지 않으므로 그 순간의 관측이다.
+ * @param {string[]} args ['result-status', 프로젝트 절대 경로]
+ */
+export function resultStatus(args) {
+  try {
+    if (args.length !== 2 || args[0] !== 'result-status' || typeof args[1] !== 'string' || args[1].includes('\0') || !path.isAbsolute(args[1])) {
+      throw broken('usage');
+    }
+    const env = resultSpace(projectPath(args[1]));
+    if (env.space.state !== 'prepared') throw blocked('not-prepared');
+    const outbox = readOutbox(env.control);
+    const tasks = [...env.space.tasks].sort((a, b) => a.order - b.order || keyOrder(a.key, b.key));
+    const results = tasks.map(item => resultState(env, taskKeyOf(item.key), outbox));
+    return { exit: 0, result: { status: 'listed', reasons: [], results } };
+  } catch (caught) {
+    const outcome = outcomeOf(caught);
+    return { exit: resultExit(outcome.status), result: { status: outcome.status, reasons: [outcome.reason], results: [] } };
+  }
+}
+
 // 가져오기만 하면 실행하지 않는다. 링크·junction으로 설치된 경로에서 직접 실행해도 실제 경로로 대조한다.
 const invoked = (() => {
   try {
@@ -5154,8 +5703,8 @@ const invoked = (() => {
 })();
 if (invoked) {
   const args = process.argv.slice(2);
-  const commands = { write, status, propose, impact, assign, provision, readiness };
-  const { exit, result } = (Object.hasOwn(commands, args[0]) ? commands[args[0]] : inspect)(args);
-  process.stdout.write(JSON.stringify(result) + '\n');
+  const commands = { write, status, propose, impact, assign, provision, readiness, result, 'result-status': resultStatus };
+  const { exit, result: output } = (Object.hasOwn(commands, args[0]) ? commands[args[0]] : inspect)(args);
+  process.stdout.write(JSON.stringify(output) + '\n');
   process.exitCode = exit;
 }
