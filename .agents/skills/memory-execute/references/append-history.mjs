@@ -308,18 +308,22 @@ function compose(memory, body, now) {
   // 소유자 쓰기 권한이 없는(읽기 전용) 오늘 파일은 어느 플랫폼에서도 바꾸지 않는다.
   if (old && !(old.mode & 0o200)) throw new InputError('write-failed');
 
-  // 기존 파일의 줄바꿈을 따르고, 앞 기록과는 빈 줄 하나로 나눈다. 없거나 빈 파일은 머리말부터 쓴다.
-  const eol = old && old.bytes.includes('\r\n') ? '\r\n' : '\n';
-  const tail = old ? old.bytes.subarray(-4).toString('latin1') : '';
-  let prefix = '';
-  if (!old || old.bytes.length === 0) prefix = `# ${today}${eol}${eol}`;
-  else if (!tail.endsWith('\n')) prefix = eol + eol;
-  else if (!tail.endsWith('\n\n') && !tail.endsWith('\r\n\r\n')) prefix = eol;
-  const text = prefix + [`## [기록 ${next}] ${title}`, '', ...record].join(eol) + eol;
-  const bytes = Buffer.concat([old ? old.bytes : Buffer.alloc(0), Buffer.from(text, 'utf8')]);
+  const bytes = appendRecord(old ? old.bytes : Buffer.alloc(0), today, next, title, record);
   // 덧붙인 결과가 history 파일 한도를 넘으면 이후 실행이 모두 막히므로 쓰기 전에 멈춘다.
   if (bytes.length > historyLimit) throw new InputError('too-large');
   return { dir, before, next, title, today, target, old, bytes };
+}
+
+// bytes 끝에 기록 하나를 덧붙인 내용이다. 기존 파일의 줄바꿈을 따르고, 앞 기록과는 빈 줄 하나로 나눈다. 빈 내용은 머리말부터 쓴다.
+function appendRecord(bytes, today, next, title, record) {
+  const eol = bytes.includes('\r\n') ? '\r\n' : '\n';
+  const tail = bytes.subarray(-4).toString('latin1');
+  let prefix = '';
+  if (bytes.length === 0) prefix = `# ${today}${eol}${eol}`;
+  else if (!tail.endsWith('\n')) prefix = eol + eol;
+  else if (!tail.endsWith('\n\n') && !tail.endsWith('\r\n\r\n')) prefix = eol;
+  const text = prefix + [`## [기록 ${next}] ${title}`, '', ...record].join(eol) + eol;
+  return Buffer.concat([bytes, Buffer.from(text, 'utf8')]);
 }
 
 function append(args) {
@@ -415,6 +419,31 @@ export function planAppend(memoryPath, text, now) {
   const memory = memoryDir(memoryPath);
   const { next, title, today, old, bytes } = compose(memory, text, now);
   return { record: next, title, day: today, file: `history/${today}.md`, old: old ? old.bytes : null, mode: old ? old.mode : null, bytes };
+}
+
+/**
+ * 여러 기록을 순서대로 덧붙이는 계획이다(루트의 결과 수집). planAppend와 같은 규칙으로 첫 번호(전체 최대 + 1)부터 하나씩 늘리며
+ * 오늘 파일 하나에 모두 덧붙인 내용을 정한다. 아무것도 쓰지 않는다. 본문 하나라도 형식이 틀리면 issues를 가진 오류다.
+ * @returns {{records:{record:number,title:string}[],day:string,file:string,old:Buffer|null,mode:number|null,bytes:Buffer}}
+ */
+export function planAppendAll(memoryPath, texts, now) {
+  const memory = memoryDir(memoryPath);
+  const parsed = texts.map(text => parseBody(text, now));
+  const dir = path.join(memory.dir, 'history');
+  const before = historyDir(dir, memory.real);
+  let next = (before ? maxRecord(dir) : 0) + 1;
+  const today = dayOf(now);
+  const old = before ? readToday(path.join(dir, today + '.md')) : null;
+  if (old && !(old.mode & 0o200)) throw new InputError('write-failed');
+  let bytes = old ? old.bytes : Buffer.alloc(0);
+  const records = [];
+  for (const { title, record } of parsed) {
+    bytes = appendRecord(bytes, today, next, title, record);
+    records.push({ record: next, title });
+    next++;
+  }
+  if (bytes.length > historyLimit) throw new InputError('too-large');
+  return { records, day: today, file: `history/${today}.md`, old: old ? old.bytes : null, mode: old ? old.mode : null, bytes };
 }
 
 function main() {

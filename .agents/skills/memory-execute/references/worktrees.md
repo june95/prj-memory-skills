@@ -2,7 +2,7 @@
 
 사용자가 승인한 병렬 작업에서만 쓰는 공통 계약이다. [State Ownership](conventions.md#state-ownership)의 예외는 이 문서에 정의된 범위뿐이다. `.memory/worktrees/`가 없는 프로젝트에는 적용하지 않으며 기존 단일 흐름이 그대로 동작한다. 예외는 둘이다. 계획 때의 읽기 전용 [제안](#proposal)은 병렬 작업을 시작하기 전에 후보를 보여 주는 분석이라 제어 폴더가 없어도 쓴다. 사용자가 승인한 첫 [배정](#assignment)은 제어 폴더와 registry를 만든다([최초 등록](#최초-등록)).
 
-- 이 문서에 정의된 절차만 루트와 참여 작업 공간 사이의 기록 작업에 쓴다. 아직 절이 없는 동기화·병합·정리·이관은 해당 절이 생기기 전까지 수행하지 않는다. [배정](#assignment)은 예약만 기록하고, [준비](#provision)가 승인된 공간을 만든다. 그 공간의 Task는 시작과 각 단계 진입 전에 [재개 판정](#readiness)을 한다.
+- 이 문서에 정의된 절차만 루트와 참여 작업 공간 사이의 기록 작업에 쓴다. 아직 절이 없는 병합·정리·이관은 해당 절이 생기기 전까지 수행하지 않는다. 완료한 배정 Task는 [결과 기록](#result)을 남기고 루트가 [수집](#collection)한다. [배정](#assignment)은 예약만 기록하고, [준비](#provision)가 승인된 공간을 만든다. 그 공간의 Task는 시작과 각 단계 진입 전에 [재개 판정](#readiness)을 한다.
 - 각 작업 공간의 `.memory`는 자기 current 하나를 유지한다. 제어 폴더가 있는 공간의 `.memory`는 [쓰기 관문](#writes)으로 한 번에 하나씩 쓰고, Task 실행은 그 공간의 [실행 세션](#실행-세션) 하나가 한다.
 - 설치된 스킬 위치는 읽기 전용이다. 프로젝트는 [작업공간 경계](project-profile.md#skill-installation-and-workspace)로 확인한 Git 작업 루트다.
 
@@ -20,7 +20,7 @@
 
 - 상세 실행 기록의 정본은 각 공간의 task.md와 단계 보고다. 제어 기록은 공간의 신원과 등록만 담는다. 전체 계획·진행률·current를 복제하지 않는다.
 - 루트도 독립 Task를 실행할 수 있다. 루트의 workspaceId는 rootId다.
-- 다른 공간의 `.memory`는 아래 판별이 허용한 경로만 읽는다. 다른 공간에 쓰는 절차는 해당 절이 정의할 때만 있다.
+- 다른 공간의 `.memory`는 아래 판별이 허용한 경로와 [수집](#collection)이 registry로 다시 찾은 출처 근거만 읽는다. 다른 공간에 쓰는 절차는 해당 절이 정의할 때만 있다.
 
 ### 제어 경로와 형식
 
@@ -129,7 +129,7 @@ node "<이 문서가 있는 디렉터리>/worktrees.mjs" inspect "<프로젝트 
 
 ## Writes
 
-제어 폴더가 있는 작업 공간의 `.memory`는 이 절의 쓰기 관문으로만 쓴다. current, Task 기록과 단계 보고·캡처, Plan·Phase·결정, 프로젝트 설정(`project.md`), Wiki, 단독 캡처, 정리, history, 실행 세션 기록이 모두 해당한다. 제어 폴더가 없는 공간에는 관문을 쓰지 않는다. 그런 공간에서 관문을 부르면 아무것도 쓰지 않고 `not-managed`를 돌려주며, 기존 흐름이 그대로 동작한다. registry의 batches는 [배정](#assignment)만 덧붙인다. 배정도 이 절의 잠금·journal·적용 원장·중단 복구를 같은 규칙으로 쓰며, journal의 kind는 `assign`이다. [준비](#provision)는 공간의 state만 바꾸며 이 절의 잠금·journal·중단 복구를 같은 규칙으로 쓰고(적용 원장은 쓰지 않음), journal의 kind는 `provision`이다.
+제어 폴더가 있는 작업 공간의 `.memory`는 이 절의 쓰기 관문으로만 쓴다. current, Task 기록과 단계 보고·캡처, Plan·Phase·결정, 프로젝트 설정(`project.md`), Wiki, 단독 캡처, 정리, history, 실행 세션 기록이 모두 해당한다. 제어 폴더가 없는 공간에는 관문을 쓰지 않는다. 그런 공간에서 관문을 부르면 아무것도 쓰지 않고 `not-managed`를 돌려주며, 기존 흐름이 그대로 동작한다. registry의 batches는 [배정](#assignment)만 덧붙인다. 배정도 이 절의 잠금·journal·적용 원장·중단 복구를 같은 규칙으로 쓰며, journal의 kind는 `assign`이다. [준비](#provision)는 공간의 state만 바꾸며 이 절의 잠금·journal·중단 복구를 같은 규칙으로 쓰고(적용 원장은 쓰지 않음), journal의 kind는 `provision`이다. 루트의 [수집](#collection)도 같은 규칙을 쓰며(적용 원장은 쓰지 않음) journal의 kind는 `collect`다.
 
 ### 위협 모델과 보장
 
@@ -200,7 +200,7 @@ files 항목의 규칙은 다음과 같다.
 | kind | 허용 대상 | 조건 |
 | :--- | :--- | :--- |
 | `task` | `current.md`, 세션 Task 폴더 안의 파일(만들기·고치기·지우기)과 빈 폴더 지우기, 그 폴더 바로 위의 `phase.md`, 같은 Plan ID의 `plans/*.md`, history | 세션 기록과 sessionId·Task 키가 같음. current·`task.md`·`phase.md`·Plan 파일은 지우지 않음 |
-| `result` | 지정한 Task 폴더 안의 파일(만들기·고치기·지우기), 바로 위의 `phase.md`, 같은 Plan ID의 `plans/*.md`, history | 지정한 Task가 세션의 Task가 아님. 결과 수집 절차만 쓴다. `task.md`·`phase.md`·Plan 파일은 지우지 않음 |
+| `result` | 지정한 Task 폴더 안의 파일(만들기·고치기·지우기), 바로 위의 `phase.md`, 같은 Plan ID의 `plans/*.md`, history | 지정한 Task가 세션의 Task가 아님. 결과 수집 절차만 쓴다. [수집](#collection)은 이 범위에 수신 기록과 registry를 더해 관문 요청 없이 같은 잠금·journal(kind `collect`)로 쓴다. `task.md`·`phase.md`·Plan 파일은 지우지 않음 |
 | `plan` | `plans/*.md`, `phases/` 아래의 `phase.md`·`task.md`, `decisions/*.md`, `project.md`, `current.md`, history | 지우지 않음. current는 세션이 없을 때만 |
 | `wiki` | `wiki/` 아래의 파일 | 지우지 않음 |
 | `capture` | `captures/` 아래의 새 파일(단독 캡처 최종본) | 만들기만 한다(덮어쓰기·지우기 없음). history 없음 |
@@ -1070,7 +1070,7 @@ Task 키 세 값은 [Task 키](#제어-경로와-형식) 형식이며 각각 개
 
 ## Result
 
-완료한 배정 Task의 근거 목록을 그 공간의 제어 폴더에 남긴다(결과 기록). 루트가 나중에 같은 근거를 다시 찾아 옮길 수 있게 하는 목록이며, 경로·크기·지문만 담고 Task 기록·보고·증거의 본문은 복사하지 않는다. 루트의 수집과 수신 확인, 코드 통합은 그 절차를 정하는 절이 맡는다. 그 절이 생기기 전에는 기록과 상태 확인만 한다.
+완료한 배정 Task의 근거 목록을 그 공간의 제어 폴더에 남긴다(결과 기록). 루트가 나중에 같은 근거를 다시 찾아 옮길 수 있게 하는 목록이며, 경로·크기·지문만 담고 Task 기록·보고·증거의 본문은 복사하지 않는다. 루트의 수집과 수신 확인은 [Collection](#collection)이 맡고, 코드 통합은 그 절차를 정하는 절이 맡는다.
 
 - 대상은 [재개 판정](#판정-순서)이 배정 Task로 보는 Task다. 작업 공간(`worker`)의 Task와, 배정에 참여한 루트의 `root` 공간 Task가 해당한다. 루트도 자기 Task를 같은 형식으로 자기 제어 폴더에 기록한다. 그 Task·history는 이미 루트에 있으므로 수집할 때 다시 만들지 않는다.
 - 루트의 배정 밖 독립 작업(`not-assigned`)과 통합 공간(`integration-space`)은 기록하지 않는다. 제어 폴더가 없으면 `not-managed`다.
@@ -1220,3 +1220,215 @@ files는 `{path,purpose,bytes,sha256}` 배열이다. path는 Task 폴더 기준 
 | `head-missing` | 커밋이 실행 HEAD에 없다. 사용자가 브랜치와 기록을 확인한다 |
 | `contract-unreadable` | 이 공간의 기록으로 계약 지문을 계산할 수 없다 |
 | `files` | [근거 목록](#근거-목록)에 걸린 파일이 있다. issues를 고친 뒤 다시 실행한다 |
+
+## Collection
+
+완료한 배정 Task의 [결과 기록](#result)을 루트의 `.memory`로 옮기고 수신 기록을 남긴다(수집). 옮기는 것은 그 Task의 기록·보고·인용 증거, history의 Task 기록, Phase·Plan 진행률이다. 루트의 current와 루트 자신의 진행 기록은 바꾸지 않는다. 코드 통합은 그 절차를 정하는 절이 맡는다.
+
+- 같은 명령을 두 곳에서 부른다.
+  - 작업 공간: Task의 완료 처리와 결과 기록을 마치고 실행 세션을 놓은 뒤 그 Task 하나의 수집을 요청한다([Completion](resume.md#completion)).
+  - 루트: 실행 요청을 시작할 때 사전 점검 뒤, 첫 쓰기 전에 전체 수집을 한 번 한다. 사용자가 수집을 요청할 때도 같다. 작업 공간의 요청이 실패했거나 끊겼거나 요청하지 못한 결과는 여기서 다시 찾는다.
+- 별도 세션이나 상시 프로세스를 띄우지 않는다. 부른 실행 안에서 끝난다.
+- 설명·검토·사전 점검처럼 읽기만 하는 요청은 수집하지 않는다. 그런 요청에서 수집 상태가 필요하면 [결과 상태](#결과-상태)와 아래 [수신 기록](#수신-기록)을 읽기만 한다.
+- 루트 쓰기는 이 절의 순서로만 한다. [쓰기 관문](#writes)의 잠금·journal·중단 복구 규칙을 같이 쓰며 journal의 kind는 `collect`다. 적용 원장은 쓰지 않는다. 같은 결과를 두 번 반영하지 않는 근거는 수신 기록이다. 대상은 쓰기 종류 `result`의 범위에 수신 기록과 registry를 더한 것이다. `result`의 범위는 그 Task 폴더 안의 파일, 바로 위 `phase.md`, 같은 Plan ID의 Plan 파일, history다. 지우는 대상은 없다.
+- 작업 공간의 `.memory`에는 쓰지 않는다. 전달 확인의 정본은 루트의 수신 기록이다. 작업 공간은 결과를 기록한 뒤 Task 기록·보고를 고치지 않는다. 고치면 결과 지문이 달라지기 때문이다. 수집 응답(`collected`·`duplicate`)은 그 실행의 보고에만 남긴다.
+
+### 수집 보장
+
+- 막는 대상:
+  - 잘못된 출처: 등록에 없는 공간·경로, 다른 루트·저장소·묶음의 공간, 배정에 없는 Task, 판별이 막힌 공간. 요청한 쪽이 준 경로나 파일 목록은 쓰지 않는다. 공간은 루트 registry에서 다시 찾고, 파일은 결과를 다시 만들어 정한다.
+  - 끝나지 않았거나 바뀐 결과: [결과 상태](#결과-상태)가 `recorded`가 아닌 결과와, 확인한 뒤 옮기는 사이 바뀐 근거.
+  - 낡은 설계: 결과의 계약 지문이 루트의 지금 계약 지문과 다른 결과.
+  - 루트 기록의 손실: 루트에서 따로 바뀐 Task 기록·보고·증거, 다른 공간의 같은 Task 결과, 같은 결과 ID의 다른 수신 기록. 다만 루트가 실행하지 않은 `pending` task.md의 실행 상태 부분은 출처 것으로 바뀐다([옮기는 기록](#옮기는-기록)).
+  - 중복: 같은 결과의 두 번째 수집, history 기록의 두 번째 추가.
+  - 동시 실행과 중단: 여러 공간의 동시 요청, 루트 자신의 쓰기, 임의 시점의 프로세스 종료.
+- 막지 않는 대상(보장 밖):
+  - [쓰기 관문](#위협-모델과-보장)과 [기록 보장](#기록-보장)의 보장 밖 항목.
+  - 작업 공간의 근거는 잠그지 않는다. 옮기기 전과 pending을 쓴 뒤에 다시 대조하지만, 마지막 대조와 교체 사이의 변경은 보장하지 않는다.
+  - 수집이 pending을 쓰다가 프로세스가 끝나면 그 수집이 만든 빈 폴더가 남을 수 있다. 같은 수집이 이어 마칠 때 그 폴더를 쓴다.
+- 보장:
+  1. 수집은 루트의 쓰기 잠금 `writer.lock`을 잡은 채 확인하고 쓴다. 한 실행이 두 공간의 잠금을 함께 잡지 않는다.
+  2. 확인에 걸린 Task에는 아무것도 쓰지 않는다. pending을 쓴 뒤 멈추면 이 요청의 pending·journal과, pending을 쓰려고 새로 만든 폴더 가운데 빈 것을 지운다. 한 Task의 보류나 실패가 다른 Task의 수집을 멈추지 않는다.
+  3. 같은 결과를 다시 수집하면 쓰지 않고 `duplicate`다. 중단 뒤 다시 실행하면 같은 결과로 모인다.
+  4. 루트의 current·실행 세션·다른 Task의 기록과 사용자 파일을 바꾸지 않는다. 있는 파일을 지우지 않는다.
+
+### 수집 요청
+
+```text
+node "<이 문서가 있는 디렉터리>/worktrees.mjs" collect "<프로젝트 절대 경로>"
+node "<이 문서가 있는 디렉터리>/worktrees.mjs" collect "<프로젝트 절대 경로>" "<Plan ID>" "<Phase ID>" "<Task ID>"
+```
+
+- 수집 범위:
+  - 프로젝트가 작업 공간이면 판별한 그 공간의 배정 Task가 대상이다.
+  - 루트면 registry 전체의 `worker`·`root` 공간 배정 Task가 대상이다.
+  - Task 키를 주면 그 Task 하나다.
+- 작업 공간에서 부르면 판별이 확인한 루트에 수집한다. 요청의 출처 값(rootId·batchId·workspaceId·Task 키·resultId)은 이 공간의 판별과 결과로 정한다. 루트는 그 값을 자기 registry, 그리고 다시 만든 결과와 대조한다.
+
+### 수집 순서
+
+1. 인자를 확인한다(`usage`).
+   - 제어 폴더가 없으면 `not-managed`다.
+   - [판별](#identity)이 보류·오류면 그 사유로 멈춘다. `integration`이면 `integration-space`다.
+   - worker는 루트를 판별한다. 결과는 `root`이고 rootId가 같아야 한다. 판독 오류(exit 2)면 전체가 `retry`(`root-unreachable`)다. 정책상 보류나 다른 신원이면 `blocked`(`root-mismatch`)다.
+2. 대상을 정한다. 루트 registry를 읽고 형식이 다르면 `assignment-unreadable`이다.
+   - worker는 판별한 batchId·workspaceId의 공간 하나다. 루트는 모든 묶음의 `worker`·`root` 공간이다. 통합 공간은 대상이 아니다.
+   - Task 키를 주면 그 키가 대상 공간의 tasks에 있어야 한다(`not-assigned`).
+   - 순서는 묶음 순, 공간 순, 공간 안 order 순이다. 다만 루트 잠금에 끝난 수집 요청이 남아 있으면 그 Task를 먼저 한다.
+   - 1·2에 걸리면 그 사유 하나로 전체를 멈춘다. 3부터는 Task마다 결과를 모으고 다음 Task로 간다.
+3. 루트 쓰기 잠금을 잡는다.
+   - operationId는 `["collect",workspaceId,planId,phaseId,taskId]`를 JSON으로 적은 UTF-8 바이트의 SHA-256 앞 32자다. workspaceId는 출처 공간의 것이다. 잠금 기록의 workspaceId는 rootId다.
+   - 다른 요청이 잡고 있으면 `retry`(`busy`)다. 같은 수집의 잠금이 남아 있고 소유자가 끝났으면 [중단과 복구](#중단과-복구)의 이양 규칙으로 이어받는다.
+   - journal이 같은 operationId일 때:
+     - `prepared`: 그 journal을 마치고 `collected`다. 출처는 다시 보지 않는다.
+     - `done`: 이미 적용을 마쳤다. 아래 확인을 이어 하고, 같은 결과이면 7에서 `duplicate`다.
+     - `preparing`: 이 요청의 pending을 지우고 처음부터 한다.
+   - 다른 요청의 끝나지 않은 journal이 있으면 `retry`(`journal-conflict`)다.
+4. 잠금 뒤 다시 확인한다.
+   - 루트 판별과 registry: 공간·Task 키가 그대로이고 공간이 `prepared`여야 한다. 아니면 `retry`(`not-prepared`)이거나 `blocked`(`not-assigned`)다.
+   - 루트 실행 세션의 Task가 이 Task면 `blocked`(`root-session`)다.
+   - 수신 기록을 읽는다. `receipts/`에 수신 기록 형식이 아닌 항목이 있거나 읽을 수 없으면 `blocked`(`receipt-unreadable`)다. 중단된 수집의 pending은 journal 복구가 다루므로 건너뛴다.
+   - 같은 Task 키의 수신 기록이 다른 공간·묶음의 것이면 `blocked`(`task-conflict`)다.
+5. 출처를 확인한다. 공간의 경로는 registry 값만 쓴다.
+   - worker 공간은 그 경로를 판별해 `worker`이고 rootId·batchId·workspaceId가 같아야 한다.
+     - 판독 오류(경로 없음·권한 부족 포함)면 `retry`(`unreachable`)다.
+     - 정책상 보류나 다른 신원이면 `blocked`(`source-mismatch`)다.
+   - 그 공간의 실행 세션의 Task가 이 Task면 `retry`(`session-active`)다. 세션 기록을 읽을 수 없어도 같다.
+6. 결과를 다시 만든다. [기록 순서](#기록-순서) 4~9와 같고 쓰지 않는다.
+   - done이 아니면 `pending`이다.
+   - 기록 조건이 맞지 않으면 `retry`이고, reasons는 그 사유다.
+   - outbox 대조:
+     - 기록이 없으면 `retry`(`unrecorded`)다. 그 공간에서 `result`를 실행한다.
+     - 같은 ID의 다른 바이트면 `blocked`(`changed`)다.
+     - 같은 Task·커밋의 다른 기록이면 `blocked`(`conflict`)다.
+   - 이 Task의 수신 기록이 이미 있는데 5·6이 `retry`·`blocked`·`pending`으로 멈추면 받은 결과로 본다. 가장 늦은 수신 기록의 결과 ID로 `duplicate`를 내고, reasons에 멈춘 사유를 둔다(`pending`이면 `not-done`). 수집한 뒤 작업 공간을 지웠거나 옮겼거나 기록을 고친 경우다. 출처가 새 결과를 기록했으면 5·6을 지나 새 결과로 수집한다.
+7. 수신 기록을 대조한다. 같은 결과 ID의 수신 기록이 있고 그 result 지문이 지금 결과 기록과 같으면 `duplicate`다. 다르면 `blocked`(`receipt-mismatch`)다.
+8. 옮길 내용을 정한다. [옮기는 기록](#옮기는-기록)을 따르며, 걸리면 그 사유로 멈춘다.
+9. 쓴다. [처리 순서](#처리-순서) 5~7과 같다.
+   - journal이 판독 한도를 넘으면 쓰지 않고 `blocked`(`record-too-large`)다. 대상이 516개(256 × 2 + 4)를 넘거나, 대상 경로가 경로 규칙(1,024자 등)에 맞지 않거나, journal이 1 MiB를 넘는 경우다. 쓴 뒤 읽지 못하면 루트의 모든 기록 쓰기가 멈추기 때문이다.
+   - journal(`preparing`)을 쓰고 대상마다 pending을 쓴다.
+   - 출처 파일과 history 기록의 지문을 다시 대조한다. 다르면 이 요청의 pending과 journal, pending을 쓰려고 새로 만든 빈 폴더를 지우고 잠금을 푼다(`retry`(`source-changed`)). 다른 사유로 멈출 때도 같다.
+   - journal을 `prepared`로 바꾸고 순서대로 교체한다. 다 끝나면 `done`으로 바꾸고 잠금을 푼다(`collected`).
+   - registry 교체는 Windows에서 다른 프로세스가 읽는 동안 거부될 수 있다. 그 이름 변경이 `EPERM`이면 [배정](#assignment)의 교체와 같이 10·25·50ms 순으로 최대 세 번 다시 하며, 첫 거부 후 250ms가 지나면 새 시도를 하지 않는다. 시도마다 먼저 쓰기 잠금이 이 수집의 것인지 확인한다. 그래도 안 되면 `retry`(`write-failed`)다. 이때 journal은 `prepared`로 남고 잠금도 남는다. 같은 수집이나 루트의 다음 전체 수집이 이어 마칠 때까지 루트의 다른 관문 쓰기는 `busy`다.
+   - 대상 순서는 Task 폴더의 파일(경로 글자 순), history 파일, `phase.md`, Plan 파일, 수신 기록, registry다.
+   - 루트는 registry의 generation을 1 올린다. 루트에서 그 전에 분석한 관문 요청은 `stale`(`generation`)이 되어 다시 분석한다.
+   - 중단·차단 뒤의 처리도 처리 순서와 같다.
+
+### 옮기는 기록
+
+- Task 폴더:
+  - 루트의 Task 폴더는 루트 기록에서 키로 찾는다([분석 순서](#분석-순서) 2와 같은 방법). 찾지 못하거나 읽을 수 없으면 `root-task-unreadable`이다.
+  - 출처 Task 폴더와 `.memory` 기준 상대 경로가 같아야 한다(`path-mismatch`).
+  - 결과의 files를 같은 Task 기준 상대 경로에 둔다. 출처 파일의 지문이 결과와 다르면 `source-changed`다.
+  - `task.md`:
+    - 루트 기록으로 계산한 [계약 지문](#계약-지문)이 결과의 contractHash와 같아야 한다. 다르면 `stale`(`contract-changed`)이다. 출처 공간은 [계약 사본 반영](#계약-사본-반영)을 한 뒤 다시 완료해야 한다. 계산할 수 없으면 `root-task-unreadable`이다.
+    - 루트 task.md가 다음 중 하나여야 한다. 아니면 `local-change`다.
+      - 출처 공간 `worktrees/seed.json`의 같은 경로 지문이다(준비 뒤 루트에서 바뀌지 않음).
+      - 이 Task의 이전 수신 기록이 적은 지문이다.
+      - 아래 새 내용과 같다.
+      - `## Status: pending`이고(루트가 실행하지 않은 사본) 루트에만 있는 글이 없다. 첫 `#`·`##` 제목 앞의 글, `#` 절, 그리고 계약 절·실행 상태 절(Workflow·Completion Check·Progress·Change Log)·`## Status:` 밖의 `##` 절이 새 내용에 같은 글로 있어야 한다. 루트 Revision 뒤 계약 사본 반영을 한 결과가 이 경우다.
+    - 그래서 `pending` 사본의 실행 상태 부분(`## Status:` 줄, Workflow의 Stage·Applicability 밖 칸, Completion Check, Progress)은 출처 것으로 바뀐다. 계약 절은 지문이 같고 Change Log의 루트 항목은 아래처럼 남는다.
+    - 새 내용은 출처 task.md의 바이트다. 루트 Change Log에만 있는 항목은 출처 Change Log 절의 끝에 덧붙인다. 항목은 앞뒤 공백을 뺀 줄로 비교한다. 예를 들면 계약 사본 반영이 옮기지 않은 루트의 Revision 기록이다.
+    - 출처에 Change Log 절이 없는데 루트에 항목이 있으면 `local-change`다. 계약 절은 지문이 같으므로 루트의 최신 계약이 그대로 남는다.
+  - 그 밖의 파일(보고·증거·캡처):
+    - 루트에 없으면 만든다. 내용이 같으면 그대로 둔다.
+    - 루트 파일이 다음 지문 중 하나면 바꾼다. 출처 공간 `worktrees/seed.json`의 같은 경로 지문(준비 때 옮긴 그대로)이거나, 이 Task의 이전 수신 기록의 지문이다.
+    - 아니면 `local-change`다. seed.json을 읽을 수 없으면 `source-mismatch`다.
+  - 결과 files에 없는 루트 Task 폴더의 파일(`work/` 등)은 그대로 둔다.
+- history:
+  - 결과의 events마다 루트의 대응 기록을 정한다.
+  - 같은 출처(workspaceId·날짜·번호·지문)를 가리키는 기록이 있으면 그 번호를 다시 쓴다. 이 Task의 이전 수신 기록이 그 출처를 적었거나, 루트 history의 기록에 그 출처를 적은 `- Collected From:` 줄이 있는 경우다.
+  - 없으면 출처 공간의 그 날짜 history 파일에서 그 기록을 읽는다. 그 기록이 없거나 지문이 다르면 `source-changed`다. 읽을 수 없거나, 본문 형식이 [History](conventions.md#history)와 다르거나, 루트 오늘 파일에 덧붙일 수 없으면(크기 한도 등) `history-unreadable`이다.
+  - 옮길 기록에 [근거 목록](#근거-목록)의 비밀 형태 값이 있으면 `blocked`(`history-secret`)다. 값은 출력하지 않는다. 출처 공간에서 그 기록을 확인한다.
+  - 새 기록은 루트 history의 오늘 파일에 events 순서대로 덧붙인다.
+    - 번호는 루트가 정한다(History 도우미 규칙, 전체 최대 + 1). 원문 번호는 옮기지 않는다.
+    - 제목과 필드는 원문 그대로 둔다. 끝에 `- Collected From: <workspaceId> <날짜> 기록 <번호> sha256:<지문>`을 더한다.
+    - 원문의 링크는 같은 상대 구조라 루트에서 그대로 풀린다.
+- 진행 집계: 옮긴 뒤 루트 Task 기록의 상태로 Phase·Plan을 다시 센다. Task는 Phase 폴더 바로 아래 task.md를 전체 키로 센다.
+  - `phase.md`:
+    - Tasks 표에서 Blueprint 링크가 이 task.md인 행 하나의 Status 칸을 그 Task의 상태로 바꾼다.
+    - Progress의 `- done: N/M` 줄 하나를 고친다. N은 done인 Task 수, M은 Task 수다.
+    - 머리의 `- Status:` 줄 하나를 고친다. 모두 done이면 done, done·in_progress·blocked가 하나라도 있으면 in_progress, 아니면 그대로 둔다.
+  - Plan 파일(`- Plan ID:` 줄이 같은 파일 하나):
+    - `## Phases` 표에서 Blueprint 링크가 이 `phase.md`인 행 하나의 Status 칸을 Phase 상태로 바꾼다. Summary 칸에 `(n/m)`이 하나 있으면 위 N/M으로 바꾼다.
+    - 머리의 `- Status:` 줄 하나를 고친다. Phases 표의 행이 모두 done이면 done, pending이 아닌 행이 있으면 in_progress, 아니면 그대로 둔다.
+  - 행이나 줄을 하나로 찾지 못하거나 Phase의 Task 기록을 읽을 수 없으면 `progress-unreadable`이다.
+  - 그 밖의 글(Plan Next Step, Phase Progress의 active 등)과 current는 바꾸지 않는다. current에 요약 집계가 있어도 루트가 다음 자기 실행에서 고친다.
+  - 수집으로 Phase가 done이 되어도 [Phase 종료 정리](resume.md#completion)(Shared Environments의 Phase 소유 폴더 정리)는 하지 않는다. 루트의 다음 실행이 사전 점검에서 done인 Phase의 정리 기록을 확인하고, 정리하지 않았으면 그 절차를 하거나 다음 행동으로 보고한다.
+- 루트 공간의 Task:
+  - Task 기록과 history는 이미 루트에 있으므로 옮기지 않는다. 확인(3~7)·계약 대조·진행 집계·수신 기록만 한다.
+  - 수신 기록의 files는 출처와 루트의 지문이 같고, events는 같은 번호에 대응한다.
+
+### 수신 기록
+
+`worktrees/receipts/{resultId}.json`은 수집한 결과마다 하나다. BOM 없는 UTF-8 JSON 객체이고, 형식 규칙은 [신원 파일](#제어-경로와-형식)과 같다.
+
+| 키 | 값 |
+| :--- | :--- |
+| version | 정수 `1` |
+| resultId | 수집한 결과 ID |
+| rootId·batchId·workspaceId | 결과 기록의 값 |
+| task | [Task 키](#제어-경로와-형식) |
+| revision | 결과의 Blueprint Revision(정수) |
+| commitOid | 결과의 커밋 ID 또는 null |
+| result | 수집한 결과 기록(outbox 파일) 바이트의 SHA-256 |
+| files | `{path,source,sha256}` 배열(path 글자 순). path는 Task 기준 상대 경로, source는 출처 파일의 지문, sha256은 수집 뒤 루트 파일의 지문이다 |
+| events | `{date,record,sha256,rootRecord}` 배열(record 순). 출처 history의 날짜·번호·지문과 대응하는 루트 기록 번호다 |
+| receivedAt | 수집한 시각(offset 포함 ISO 8601) |
+
+- 새 수신 기록만 만든다. 고치거나 지우지 않는다. Task를 다시 열어 새 Revision이나 커밋으로 마치면 새 결과 ID의 수신 기록이 더해진다.
+- 루트에서 출처 없이 다시 확인할 수 있다. files의 sha256은 루트 Task 폴더의 파일과, rootRecord는 루트 history의 기록과 대조한다. Task 기록 검사의 completion 모드는 루트의 task.md로 실행한다.
+- 수신 기록은 [작업 파일](conventions.md#working-files)이 아니다. 완료 정리와 tidy 정리의 대상이 아니다.
+
+### 수집 결과
+
+출력은 JSON 하나 `{"status","reasons","results"}`다. results는 처리 순서의 `{key,workspaceId,status,resultId,operation,reasons}` 배열이다.
+
+- resultId는 다시 만든 결과 ID이며 결과를 만들지 못했으면 null이다.
+- operation은 그 Task의 수집이 잡는 잠금의 operationId다. `busy`면 다시 실행할 요청의 operationId([쓰기 결과](#결과)의 규칙)다.
+- Task 키를 주면 status는 그 Task의 status다. 주지 않으면 `listed`다.
+- 경로와 기록 원문은 옮기지 않는다.
+
+| exit | 뜻 |
+| :--- | :--- |
+| 0 | 모든 Task가 `collected`·`duplicate`·`pending`이다 |
+| 1 | `retry`·`stale`·`blocked`인 Task가 있거나 1·2에서 정책상 멈췄다 |
+| 2 | 1·2의 사용·판독 오류다(`usage`, 판별의 판독 오류, `git-error`, `unreadable-control`, `internal`) |
+
+| status | 뜻 |
+| :--- | :--- |
+| `collected` | 이번 실행이 옮기고 수신 기록을 만들었다. 끊긴 같은 수집을 마친 경우도 포함한다 |
+| `duplicate` | 같은 결과의 수신 기록이 이미 있다. 아무것도 쓰지 않았다(응답을 잃은 재요청 포함). 수집한 뒤 출처를 확인할 수 없거나 출처가 바뀌었으면 reasons에 그 사유가 있다(순서 6) |
+| `pending` | Task가 아직 done이 아니다 |
+| `retry` | 아무것도 쓰지 않았다. 원인이 풀리면 같은 명령으로 다시 수집한다. 루트의 다음 전체 수집도 다시 찾는다 |
+| `stale` | 결과의 설계가 루트의 지금 계약보다 낡았다. 아무것도 쓰지 않았다 |
+| `blocked` | 루트나 출처의 기록이 충돌하거나 맞지 않는다. 아무것도 쓰지 않았다. 사용자가 원인을 확인한다 |
+
+| 사유 | status | 뜻과 다음 행동 |
+| :--- | :--- | :--- |
+| 판별·배정 사유 | `blocked` | 1·2의 사유. [판정 결과](#판정-결과)의 같은 코드와 같다(`not-managed`·`integration-space`·`assignment-unreadable`·`not-assigned`) |
+| `root-unreachable` | `retry` | 작업 공간에서 루트를 판독할 수 없다. 루트가 다음 전체 수집에서 다시 찾는다 |
+| `root-mismatch` | `blocked` | 작업 공간이 판별한 루트가 `root`가 아니거나 rootId가 다르다 |
+| `busy`·`journal-conflict` | `retry` | 루트의 다른 쓰기가 진행 중이거나 끝나지 않았다. 대상 기록의 미완료 변경과 겹칠 수 있으므로 기다렸다가 다시 실행한다. operation은 [쓰기 결과](#결과)의 규칙을 따른다 |
+| `not-prepared` | `retry` | 출처 공간이 아직 `prepared`가 아니다 |
+| `unreachable` | `retry` | registry의 출처 경로를 판독할 수 없다(경로 없음·권한 부족 포함) |
+| `session-active` | `retry` | 출처 공간의 실행 세션이 이 Task를 아직 쥐고 있다. 세션을 놓은 뒤 다시 실행한다 |
+| `unrecorded` | `retry` | 결과 기록이 없다. 출처 공간에서 `result`를 실행한다 |
+| 결과 기록 사유 | `retry` | [기록 결과](#기록-결과)의 순서 4~7 사유(`task-unreadable`·`evidence-missing`·`record-check`·`intent-open`·`history-missing`·`pointer-pending`·`commit-mismatch`·`commit-unsupported`·`head-missing`·`contract-unreadable`·`files`, 판독 오류). 출처 공간에서 원인을 고친다 |
+| `source-changed` | `retry` | 확인한 뒤 출처 근거가 바뀌었다. 출처 공간의 결과 상태를 확인하고 다시 실행한다 |
+| `write-failed` | `retry` | 쓰기 도중 실패했다. 같은 명령으로 다시 실행해 이어 간다 |
+| `contract-changed` | `stale` | 루트의 계약 지문이 결과와 다르다. 출처 공간이 재개 판정과 계약 사본 반영을 거쳐 다시 완료한다 |
+| `source-mismatch` | `blocked` | 출처 공간의 판별이 등록과 다르거나 정책상 보류다. seed.json을 읽을 수 없어도 같다 |
+| `root-session` | `blocked` | 루트의 실행 세션이 이 Task다 |
+| `changed`·`conflict` | `blocked` | [결과 상태](#결과-상태)의 같은 state다 |
+| `receipt-mismatch` | `blocked` | 같은 결과 ID의 수신 기록이 다른 결과 기록을 가리킨다 |
+| `receipt-unreadable` | `blocked` | 루트의 수신 기록을 읽을 수 없거나 형식이 다르다. 사용자가 `receipts/`를 확인한다 |
+| `task-conflict` | `blocked` | 같은 Task가 다른 공간·묶음에서 이미 수집됐다 |
+| `root-task-unreadable` | `blocked` | 루트에서 Task를 찾거나 읽을 수 없거나 계약 지문을 계산할 수 없다 |
+| `path-mismatch` | `blocked` | 출처와 루트의 Task 폴더 상대 경로가 다르다 |
+| `local-change` | `blocked` | 루트의 Task 기록이나 같은 경로의 파일이 출처·준비 때·이전 수신과 다르다(`pending` task.md면 루트에만 있는 글이 있다). 루트 파일을 보존한다 |
+| `history-unreadable` | `blocked` | 옮길 history 기록을 읽을 수 없거나 형식이 다르다 |
+| `history-secret` | `blocked` | 옮길 history 기록에 비밀 형태 값이 있다. 값은 출력하지 않는다 |
+| `record-too-large` | `blocked` | 이 수집의 journal이 판독 한도를 넘는다(순서 9). 근거 파일·기록 md 수나 경로 길이를 줄인다 |
+| `progress-unreadable` | `blocked` | Phase·Plan의 집계 행이나 줄을 하나로 찾을 수 없다 |
+| `owner-unknown`·`external-change`·`recovery-data-missing` | `blocked` | [쓰기 결과](#결과)의 같은 사유다. 잠금·journal·pending을 남긴다 |

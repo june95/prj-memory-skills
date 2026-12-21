@@ -5,7 +5,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 // 같은 폴더에 함께 배포된다(scripts/build-skills.mjs의 checkerImports).
-import { planAppend, readHistoryBody, parseHistoryBody } from './append-history.mjs';
+import { planAppend, planAppendAll, readHistoryBody, parseHistoryBody } from './append-history.mjs';
 
 // 승인된 병렬 작업 공간의 신원을 읽기 전용으로 판별한다(worktrees.md의 Identity).
 // 사용법: node worktrees.mjs inspect <프로젝트 절대 경로>
@@ -15,7 +15,7 @@ import { planAppend, readHistoryBody, parseHistoryBody } from './append-history.
 // 분할 인덱스를 읽을 때 Git이 공유 인덱스 파일의 수정 시각을 갱신하는 것만 예외다. 판별은 PATH의 절대 경로에서
 // Git을 찾아 셸 없이 읽기 명령만 실행한다. 관리 공간의 쓰기(write)와 상태 읽기(status)는 아래 쓰기 관문 절에, 병렬 배정 제안(propose)과
 // 영향 확인(impact)은 그 뒤 Proposal 절에, 승인한 배정의 예약(assign)은 Assignment 절에, 예약한 공간의 준비(provision)는 Provision 절에, 재개 판정(readiness)은
-// Readiness 절에, 완료 결과의 기록(result)과 상태 확인(result-status)은 마지막 Result 절에 있다.
+// Readiness 절에, 완료 결과의 기록(result)과 상태 확인(result-status)은 Result 절에, 루트의 결과 수집(collect)은 마지막 Collection 절에 있다.
 
 const recordLimit = 1024 * 1024;
 const hex32 = /^[0-9a-f]{32}$/;
@@ -923,7 +923,7 @@ const journalKeys = ['version', 'operationId', 'kind', 'workspaceId', 'step', 't
 const sessionKeys = ['version', 'workspaceId', 'sessionId', 'task', 'startedAt', 'startOperation'];
 const writeKinds = ['task', 'result', 'plan', 'wiki', 'capture', 'history', 'cleanup', 'session-start', 'session-end'];
 // journal의 종류다. 배정(assign)과 준비(provision)는 쓰기 요청의 종류가 아니며 각 절차만 쓴다.
-const journalKinds = [...writeKinds, 'assign', 'provision'];
+const journalKinds = [...writeKinds, 'assign', 'provision', 'collect'];
 // 적용 원장에 남기는 최근 요청 수다. 그보다 오래된 요청 파일의 재실행은 세대·지문 대조만 적용된다(보장 밖).
 const ledgerLimit = 1024;
 const journalSteps = ['preparing', 'prepared', 'done'];
@@ -1886,6 +1886,16 @@ function writePending(memory, operationId, relative, bytes, file, mode) {
   if (contentDigest(pending, () => broken('write-failed')) !== digest(bytes)) throw broken('write-failed');
 }
 
+/** 이 실행이 pending을 쓰려고 만든 폴더 가운데 비어 있는 것을 깊은 것부터 지운다. 링크·폴더 아님·비지 않음이면 둔다. */
+function removeCreated(folders) {
+  for (const folder of [...(folders ?? [])].reverse()) {
+    try {
+      const stat = lstat(folder);
+      if (stat && !stat.isSymbolicLink() && stat.isDirectory() && isCanonical(folder) && !fs.readdirSync(folder).length) fs.rmdirSync(folder);
+    } catch { /* 남긴 빈 폴더는 다음 수집이 쓴다 */ }
+  }
+}
+
 /** 중단 없이 멈출 때 이 실행이 남긴 것을 정리한다. 대상이 바뀌기 전(preparing까지)만 지우고 잠금을 푼다. */
 function abandon(ctx) {
   const { own } = ctx;
@@ -1919,6 +1929,7 @@ function abandon(ctx) {
   try {
     if (ctx.phase === 'preparing') {
       dropPendings(ctx.memory, ctx.request.operationId, ctx.targets ?? []);
+      removeCreated(ctx.created);
       const journal = readJournal(ctx.control);
       if (journal && journal.operationId === ctx.request.operationId && journal.step === 'preparing') {
         unlinkIfPresent(path.join(ctx.control, 'journal.json'));
@@ -3556,11 +3567,19 @@ function checkAssignmentReplacement(ctx, journal) {
 /** Windows에서 기존 배정의 registry 이름 변경이 일시적으로 거부될 때만 같은 잠금 안에서 짧게 기다린다. */
 function replaceAssignmentRegistry(ctx, journal, pending, file) {
   ctx.checkAssignmentMarker = true;
+  renameRetrying(pending, file, () => checkAssignmentReplacement(ctx, journal));
+}
+
+/**
+ * pending을 registry로 바꾼다. Windows에서 다른 프로세스가 registry를 읽는 동안 나는 EPERM만 짧게(최대 250ms) 다시 한다.
+ * 시도마다 먼저 check()로 계속해도 되는지 확인한다. 그 밖의 오류이거나 시간이 다 되면 처음 오류를 write-failed로 던진다.
+ */
+function renameRetrying(pending, file, check) {
   const waits = [10, 25, 50];
   let deadline = Infinity;
   let failure;
   for (let attempt = 0; ; attempt++) {
-    checkAssignmentReplacement(ctx, journal);
+    check();
     if (performance.now() >= deadline) throw failure;
     try {
       fs.renameSync(pending, file);
@@ -5164,6 +5183,23 @@ const evidenceBudget = { files: 100, bytes: 20_000_000 };
 const taskEventKindsInOrder = ['registered', 'revision', 'blocked', 'unblocked', 'done'];
 const historyFileName = /^\d{4}-\d{2}-\d{2}\.md$/;
 const historyRecordTitle = /^## \[기록 (\d+)\] (.*)$/;
+
+/** history 글의 기록들이다. 기록은 제목 줄부터 다음 기록 제목 전까지이고 끝의 빈 줄은 뺀다. 첫 제목 앞의 글은 기록이 아니다. */
+function historyBlocks(text) {
+  const lines = text.split('\n');
+  const starts = [];
+  lines.forEach((line, index) => {
+    const match = historyRecordTitle.exec(line);
+    if (match) starts.push({ index, record: Number(match[1]), title: match[2].trim() });
+  });
+  return starts.map((start, position) => {
+    let end = position + 1 < starts.length ? starts[position + 1].index : lines.length;
+    while (end > start.index + 1 && /^[ \t]*$/.test(lines[end - 1])) end--;
+    return { record: start.record, title: start.title, lines: lines.slice(start.index, end) };
+  });
+}
+/** 기록의 지문이다. 줄을 LF로 이은 UTF-8 바이트의 SHA-256이다. */
+const blockDigest = lines => digest(Buffer.from(lines.join('\n'), 'utf8'));
 // 링크가 아닌 Task 기준 경로 언급이다. 다른 경로의 일부(`../T01/evidence/…`)는 앞 글자로 거른다.
 // 후보는 공백·괄호·따옴표 전까지(한글 파일 이름 포함), 그 안에서 \를 포함한 ASCII 경로 글자가 끝나는 곳까지, \ 앞의 ASCII 경로 글자가 끝나는 곳까지
 // 셋이다(뒤에 붙은 조사·구두점 제외, 겹치면 하나). 끝의 \는 경로가 아니다(Markdown 줄 끝 강제 줄바꿈).
@@ -5262,34 +5298,14 @@ function currentPointsTo(memory, taskFile) {
  */
 function taskEvents(memory, key, taskFile) {
   const folder = path.join(memory, 'history');
-  const unreadable = () => broken('history-unreadable');
-  let stat, names;
-  try { stat = lstat(folder); }
-  catch { throw unreadable(); }
-  if (!stat) return [];
-  if (stat.isSymbolicLink() || !stat.isDirectory() || !isCanonical(folder)) throw unreadable();
-  try { names = fs.readdirSync(folder); }
-  catch { throw unreadable(); }
   const titles = new Set(taskEventKindsInOrder.map(kind => `task-${kind}-${key.planId}-${key.taskId}`));
   const events = [];
-  for (const name of names.filter(item => historyFileName.test(item)).sort()) {
-    const bytes = readPlain(path.join(folder, name), contentLimit, unreadable);
-    const text = bytes === null ? null : sourceText(bytes);
-    if (text === null) throw unreadable();
-    const lines = text.split('\n');
-    const starts = [];
-    lines.forEach((line, index) => {
-      const match = historyRecordTitle.exec(line);
-      if (match) starts.push({ index, record: Number(match[1]), title: match[2].trim() });
-    });
-    starts.forEach((start, position) => {
-      if (!titles.has(start.title)) return;
-      let end = position + 1 < starts.length ? starts[position + 1].index : lines.length;
-      while (end > start.index + 1 && /^[ \t]*$/.test(lines[end - 1])) end--;
-      const block = lines.slice(start.index, end);
-      if (!linkTargets(block.slice(1), folder).some(target => !target.broken && samePath(target.file, taskFile))) return;
-      events.push({ record: start.record, date: name.slice(0, 10), title: start.title, sha256: digest(Buffer.from(block.join('\n'), 'utf8')) });
-    });
+  for (const { name, text } of historyTexts(memory, () => broken('history-unreadable'))) {
+    for (const block of historyBlocks(text)) {
+      if (!titles.has(block.title)) continue;
+      if (!linkTargets(block.lines.slice(1), folder).some(target => !target.broken && samePath(target.file, taskFile))) continue;
+      events.push({ record: block.record, date: name.slice(0, 10), title: block.title, sha256: blockDigest(block.lines) });
+    }
   }
   return events.sort((a, b) => a.record - b.record || (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
 }
@@ -5712,6 +5728,685 @@ export function resultStatus(args) {
   }
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// 결과 수집(worktrees.md의 Collection). 완료한 배정 Task의 결과를 루트 `.memory`로 옮기고 수신 기록을 남긴다.
+// 사용법: node worktrees.mjs collect <프로젝트 절대 경로> [<Plan ID> <Phase ID> <Task ID>]
+// 출력: JSON 하나 {"status","reasons","results"}. 경로와 기록 원문은 옮기지 않는다.
+//   exit 0: 모든 Task가 collected·duplicate·pending, exit 1: retry·stale·blocked가 있거나 정책상 멈춤, exit 2: 사용·판독 오류
+// 루트의 쓰기 잠금·journal(kind collect)·중단 복구를 관문과 같은 규칙으로 쓴다(적용 원장 없음). 출처 공간에는 쓰지 않는다.
+
+const receiptKeys = ['version', 'resultId', 'rootId', 'batchId', 'workspaceId', 'task', 'revision', 'commitOid', 'result', 'files', 'events',
+  'receivedAt'];
+const receiptName = /^([0-9a-f]{64})\.json$/;
+const receiptTarget = /^worktrees\/receipts\/([0-9a-f]{64})\.json$/;
+const seedKeys = ['version', 'batchId', 'workspaceId', 'baseOid', 'tasks', 'files'];
+const dateText = /^\d{4}-\d{2}-\d{2}$/;
+const collectExit = new Set(['collected', 'duplicate', 'pending']);
+
+/** Task 하나의 수집을 멈추는 결과다. 잠금을 잡았으면 처리 순서의 정리 규칙으로 놓는다. */
+class Hold extends Error {
+  constructor(status, reasons = [], operation = null) {
+    super(status);
+    this.status = status;
+    this.reasons = reasons;
+    this.operation = operation;
+  }
+}
+const holdOn = (status, reason) => new Hold(status, [reason]);
+
+/** 도우미의 Outcome·Stop을 Task 결과로 옮긴다. busy·끝나지 않은 journal·판독·쓰기 실패는 retry, 그 밖의 보류는 blocked다. */
+function holdOf(caught) {
+  if (caught instanceof Hold) return caught;
+  const outcome = outcomeOf(caught);
+  if (outcome.status === 'busy') return new Hold('retry', ['busy'], outcome.extra.operation ?? null);
+  if (outcome.status === 'blocked' && outcome.reason !== 'journal-conflict') return holdOn('blocked', outcome.reason);
+  return holdOn('retry', outcome.reason ?? 'internal');
+}
+
+/** 같은 공간·Task의 수집이 중단된 자기 잠금을 이어받도록 정한 operationId다. */
+const collectOperation = (workspaceId, key) => hashOf(['collect', workspaceId, key.planId, key.phaseId, key.taskId]).slice(0, 32);
+/** 루트 history의 새 기록 끝에 더해 옮긴 출처를 적는 필드 줄이다. */
+const collectedFrom = (workspaceId, event) => `- Collected From: ${workspaceId} ${event.date} 기록 ${event.record} sha256:${event.sha256}`;
+
+/** 수집 순서 1·2: 판별과 대상 Task다. 루트 잠금에 남은 수집 요청이 있으면 그 Task를 앞에 둔다. */
+function collectScope(project, key) {
+  if (!controlFolder(project)) throw blocked('not-managed');
+  const identity = inspect(['inspect', project]);
+  if (identity.exit !== 0) throw identity.exit === 1 ? blocked(identity.result.reason) : broken(identity.result.reason);
+  const { mode, rootId, workspaceId } = identity.result;
+  if (mode === 'single') throw blocked('not-managed');
+  if (mode === 'integration') throw blocked('integration-space');
+  const rootProject = identity.detail.rootPath;
+  if (mode === 'worker') {
+    const root = inspect(['inspect', rootProject]);
+    if (root.exit === 2) throw holdOn('retry', 'root-unreachable');
+    if (root.exit !== 0 || root.result.mode !== 'root' || root.result.rootId !== rootId) throw blocked('root-mismatch');
+  }
+  const rootMemory = path.join(rootProject, '.memory');
+  const rootControl = path.join(rootMemory, 'worktrees');
+  const registry = readRegistry(rootControl).value;
+  if (registry.rootId !== rootId || !Array.isArray(registry.batches)) throw blocked('assignment-unreadable');
+  const items = [];
+  for (const batch of registry.batches) {
+    if (!plainObject(batch) || !isId(batch.batchId) || !Array.isArray(batch.spaces)) throw blocked('assignment-unreadable');
+    for (const space of batch.spaces) {
+      if (!plainObject(space) || !isId(space.workspaceId) || !spaceRoles.includes(space.role)) throw blocked('assignment-unreadable');
+      if (space.role === 'integration') continue;
+      if (mode === 'worker' && (batch.batchId !== identity.detail.batchId || space.workspaceId !== workspaceId)) continue;
+      if (!tasksReadable(space)) throw blocked('assignment-unreadable');
+      const tasks = [...space.tasks].sort((a, b) => a.order - b.order || keyOrder(a.key, b.key));
+      for (const task of tasks) items.push({ batchId: batch.batchId, workspaceId: space.workspaceId, key: taskKeyOf(task.key) });
+    }
+  }
+  const chosen = key ? items.filter(item => sameTask(item.key, key)) : items;
+  if (key && !chosen.length) throw blocked('not-assigned');
+  let held = null;
+  try { held = readOwner(path.join(rootControl, 'writer.lock'), lockKeys); }
+  catch { held = null; }
+  const first = held ? chosen.findIndex(item => collectOperation(item.workspaceId, item.key) === held.operationId) : -1;
+  if (first > 0) chosen.unshift(...chosen.splice(first, 1));
+  return { rootId, rootProject, rootMemory, rootControl, items: chosen };
+}
+
+/** 수집 순서 3~9를 Task 하나에 한다. 결과 항목을 돌려주며 던지지 않는다. */
+function collectTask(scope, item, hooks) {
+  const step = (name, detail) => hooks.onStep?.(name, { ...detail, key: item.key });
+  const operation = collectOperation(item.workspaceId, item.key);
+  const entry = { key: item.key, workspaceId: item.workspaceId, status: null, resultId: null, operation, reasons: [] };
+  const ctx = { step, phase: 'checking', own: null, memory: scope.rootMemory, control: scope.rootControl, targets: null, now: new Date(),
+    request: { operationId: operation, workspaceId: scope.rootId, generation: null } };
+  try {
+    ctx.request.generation = readRegistry(ctx.control).value.generation;
+    ctx.own = acquire(ctx.memory, ctx.control, ctx.request, randomHex());
+    step('locked', { takeover: ctx.own.takeover });
+    entry.status = collectLocked(ctx, scope, item, entry);
+  } catch (caught) {
+    let hold = holdOf(caught);
+    // 적용은 끝났고 잠금 해제만 못 했다. 같은 수집을 다시 실행하면 이어받아 duplicate로 끝난다.
+    if (ctx.phase === 'done') {
+      leave(ctx.own);
+      hold = holdOn('retry', 'write-failed');
+    } else if (ctx.phase !== 'released' && !abandon(ctx)) {
+      hold = holdOn('retry', 'write-failed');
+    }
+    entry.status = hold.status;
+    entry.reasons = hold.reasons;
+    if (hold.operation) entry.operation = hold.operation;
+  }
+  return entry;
+}
+
+/** 잠금을 잡은 뒤의 수집 순서 3~9다. 결과 status를 돌려주고, 멈출 때는 Hold를 던진다. */
+function collectLocked(ctx, scope, item, entry) {
+  const { memory, control, request } = ctx;
+  const journal = readJournal(control);
+  if (journal && journal.operationId === request.operationId) {
+    if (journal.kind !== 'collect' || journal.workspaceId !== request.workspaceId) throw blocked('request-mismatch');
+    if (journal.step === 'prepared') {
+      // 대상이 바뀌었을 수 있는 상태다. 출처를 다시 보지 않고 journal에 적힌 원래 수집을 마친다.
+      ctx.phase = 'prepared';
+      entry.resultId = journal.targets.map(target => receiptTarget.exec(target.path)?.[1]).find(Boolean) ?? null;
+      applyCollect(ctx, journal);
+      return 'collected';
+    }
+    if (journal.step === 'preparing') {
+      // 아직 아무 대상도 바뀌지 않았다. 이 요청의 pending을 지우고 처음부터 한다(멈추면 그 journal도 지운다).
+      ctx.phase = 'preparing';
+      ctx.targets = journal.targets;
+      dropPendings(memory, request.operationId, journal.targets);
+    }
+  } else if (journal && journal.step !== 'done') {
+    throw holdOn('retry', 'journal-conflict');
+  }
+
+  // 4. 잠금 뒤 루트와 배정을 다시 확인한다.
+  const root = inspect(['inspect', scope.rootProject]);
+  if (root.exit !== 0) throw root.exit === 1 ? blocked(root.result.reason) : broken(root.result.reason);
+  if (root.result.mode !== 'root' || root.result.rootId !== scope.rootId) throw blocked('root-mismatch');
+  const registry = readRegistry(control);
+  const space = registeredSpace(registry.value, item);
+  if (space.state !== 'prepared') throw holdOn('retry', 'not-prepared');
+  const session = readSession(control);
+  if (session && sameTask(session.record.task, item.key)) throw holdOn('blocked', 'root-session');
+  const receipts = readReceipts(control);
+  const prior = receipts.filter(receipt => sameTask(receipt.task, item.key));
+  if (prior.some(receipt => receipt.workspaceId !== item.workspaceId || receipt.batchId !== item.batchId)) throw holdOn('blocked', 'task-conflict');
+
+  // 5·6. 출처를 확인하고 결과를 다시 만든다. 이미 받은 Task면 출처가 없어졌거나 바뀌어도 받은 결과로 보고한다.
+  let env, built;
+  try {
+    env = sourceSpace(scope, item, space);
+    built = rebuildResult(env, item.key);
+    entry.resultId = built.resultId;
+    const verdict = outboxVerdict(readOutbox(env.control), built);
+    if (verdict === 'none') throw holdOn('retry', 'unrecorded');
+    if (verdict !== 'same') throw holdOn('blocked', verdict === 'changed' ? 'changed' : 'conflict');
+  } catch (caught) {
+    if (!prior.length) throw caught;
+    const hold = holdOf(caught);
+    const latest = prior.reduce((a, b) => b.receivedAt > a.receivedAt ? b : a);
+    entry.resultId = latest.resultId;
+    throw new Hold('duplicate', hold.status === 'pending' ? ['not-done'] : hold.reasons);
+  }
+
+  // 7. 수신 기록을 대조한다.
+  const same = receipts.find(receipt => receipt.resultId === built.resultId);
+  if (same) throw same.result === digest(built.bytes) ? new Hold('duplicate') : holdOn('blocked', 'receipt-mismatch');
+
+  // 8·9. 옮길 내용을 정하고 쓴다.
+  writeCollect(ctx, planCollect(ctx, item, space, env, built, prior, registry));
+  return 'collected';
+}
+
+/** registry에서 이 Task를 맡은 공간이다. 묶음·공간·Task 키가 그대로가 아니면 not-assigned다. */
+function registeredSpace(registry, item) {
+  if (registry.rootId === undefined || !Array.isArray(registry.batches)) throw blocked('assignment-unreadable');
+  const batch = registry.batches.find(value => plainObject(value) && value.batchId === item.batchId);
+  const space = batch && Array.isArray(batch.spaces) ? batch.spaces.find(value => plainObject(value) && value.workspaceId === item.workspaceId) : null;
+  if (!space || !['worker', 'root'].includes(space.role) || !tasksReadable(space) || !space.tasks.some(task => sameTask(task.key, item.key))) {
+    throw holdOn('blocked', 'not-assigned');
+  }
+  return space;
+}
+
+/** 수집 순서 5: registry 값으로 찾은 출처 공간의 결과 환경이다. 요청한 쪽이 준 경로는 쓰지 않는다. */
+function sourceSpace(scope, item, space) {
+  if (space.role === 'root') {
+    const env = resultSpace(scope.rootProject);
+    if (!env.root || env.rootId !== scope.rootId || env.batchId !== item.batchId) throw holdOn('blocked', 'source-mismatch');
+    return env;
+  }
+  if (typeof space.path !== 'string' || !path.isAbsolute(space.path)) throw holdOn('blocked', 'source-mismatch');
+  let env;
+  try {
+    env = resultSpace(projectPath(space.path));
+  } catch (caught) {
+    const outcome = outcomeOf(caught);
+    throw outcome.status === 'error' ? holdOn('retry', 'unreachable') : holdOn('blocked', 'source-mismatch');
+  }
+  if (env.root || env.rootId !== scope.rootId || env.batchId !== item.batchId || env.workspaceId !== item.workspaceId) {
+    throw holdOn('blocked', 'source-mismatch');
+  }
+  let session;
+  try { session = readSession(env.control); }
+  catch { throw holdOn('retry', 'session-active'); }
+  if (session && sameTask(session.record.task, item.key)) throw holdOn('retry', 'session-active');
+  return env;
+}
+
+/** 수집 순서 6: 결과를 기록 순서 4~9와 같이 다시 만든다(쓰지 않음). */
+function rebuildResult(env, key) {
+  let built;
+  try {
+    built = buildResult(assignedSpace(env, key), key);
+  } catch (caught) {
+    const outcome = outcomeOf(caught);
+    if (outcome.reason === 'not-done') throw new Hold('pending');
+    if (outcome.reason === 'not-assigned') throw holdOn('blocked', 'source-mismatch');
+    throw holdOn('retry', outcome.reason ?? 'internal');
+  }
+  if (built.reasons.length) throw new Hold('retry', built.reasons);
+  return built;
+}
+
+/** 수신 기록 하나의 형식이다. */
+const receiptShape = value => isId(value.rootId) && isId(value.batchId) && isId(value.workspaceId) && isTaskKey(value.task) &&
+  Number.isSafeInteger(value.revision) && value.revision > 0 && integerText(value, 'revision') &&
+  (value.commitOid === null || typeof value.commitOid === 'string' && oidText.test(value.commitOid)) && isDigest(value.result) &&
+  Array.isArray(value.files) && value.files.every(item => plainObject(item) && exactKeys(item, ['path', 'source', 'sha256']) &&
+    typeof item.path === 'string' && isDigest(item.source) && isDigest(item.sha256)) &&
+  Array.isArray(value.events) && value.events.every(item => plainObject(item) && exactKeys(item, ['date', 'record', 'sha256', 'rootRecord']) &&
+    typeof item.date === 'string' && dateText.test(item.date) && Number.isSafeInteger(item.record) && item.record > 0 && isDigest(item.sha256) &&
+    Number.isSafeInteger(item.rootRecord) && item.rootRecord > 0) &&
+  typeof value.receivedAt === 'string';
+
+/**
+ * 루트의 수신 기록들이다. 없으면 빈 배열이다. 중단된 수집의 pending은 journal 복구가 다루므로 건너뛴다.
+ * 그 밖의 항목이 있거나 읽을 수 없거나 형식이 다르면 receipt-unreadable(blocked)이다.
+ */
+function readReceipts(control) {
+  const folder = path.join(control, 'receipts');
+  const bad = () => holdOn('blocked', 'receipt-unreadable');
+  let stat, names;
+  try { stat = lstat(folder); }
+  catch { throw bad(); }
+  if (!stat) return [];
+  if (stat.isSymbolicLink() || !stat.isDirectory() || !isCanonical(folder)) throw bad();
+  try { names = fs.readdirSync(folder); }
+  catch { throw bad(); }
+  return names.filter(name => !/^\..*\.[0-9a-f]{32}\.pending$/.test(name)).sort().map(name => {
+    const match = receiptName.exec(name);
+    if (!match) throw bad();
+    const bytes = readPlain(path.join(folder, name), recordLimit, bad);
+    const value = bytes && parseStrict(bytes, receiptKeys);
+    if (!value || value.resultId !== match[1] || !receiptShape(value)) throw bad();
+    return value;
+  });
+}
+
+/** 출처 공간의 준비 기록에서 `.memory` 기준 경로별 지문이다. 읽을 수 없거나 다른 공간의 기록이면 source-mismatch다. */
+function readSeed(control, item) {
+  const bad = () => holdOn('blocked', 'source-mismatch');
+  const bytes = readPlain(path.join(control, 'seed.json'), recordLimit, bad);
+  const value = bytes && parseStrict(bytes, seedKeys);
+  if (!value || value.batchId !== item.batchId || value.workspaceId !== item.workspaceId || !Array.isArray(value.files)) throw bad();
+  const map = new Map();
+  for (const file of value.files) {
+    if (!plainObject(file) || !exactKeys(file, ['path', 'sha256']) || typeof file.path !== 'string' || !isDigest(file.sha256)) throw bad();
+    map.set(file.path, file.sha256);
+  }
+  return map;
+}
+
+/**
+ * 출처 task.md에 루트 Change Log에만 있는 항목(앞뒤 공백을 뺀 줄로 비교)을 출처 Change Log 끝에 덧붙인 내용이다.
+ * 덧붙일 항목이 없으면 출처 바이트 그대로다. 출처에 Change Log 절이 없는데 덧붙일 항목이 있으면 null이다.
+ */
+function mergeChangeLog(source, root) {
+  if (!root) return source;
+  const logOf = doc => {
+    const heading = doc?.headings.find(item => item.level === 2 && item.title === 'Change Log');
+    return heading ? { heading, lines: sectionLines(doc, heading) } : null;
+  };
+  const rootText = sourceText(root);
+  const rootLog = rootText === null ? null : logOf(markdownDoc(rootText));
+  if (rootText === null) return null;
+  const text = sourceText(source);
+  const doc = text === null ? null : markdownDoc(text);
+  if (!doc) return null;
+  const log = logOf(doc);
+  const have = new Set((log ? log.lines.slice(1) : []).map(line => line.trim()).filter(Boolean));
+  const missing = (rootLog ? rootLog.lines.slice(1) : []).filter(line => line.trim() && !have.has(line.trim()));
+  if (!missing.length) return source;
+  if (!log) return null;
+  const lines = text.split('\n');
+  // 빈 절이면 제목 다음에 빈 줄을 하나 둔다.
+  lines.splice(log.heading.index + log.lines.length, 0, ...(log.lines.length === 1 ? ['', ...missing] : missing));
+  return Buffer.from(lines.join(source.includes('\r\n') ? '\r\n' : '\n'), 'utf8');
+}
+
+// 수집이 출처 것으로 두는 task.md의 실행 상태 절이다. Workflow의 Stage·Applicability 칸은 계약 지문이 대조한다.
+const runSections = new Set(['Workflow', 'Completion Check', 'Progress', 'Change Log']);
+
+/**
+ * 준비 뒤 루트에서 바뀐 pending task.md를 새 내용으로 바꿔도 루트에만 있는 글을 잃지 않는지 본다.
+ * 첫 `#`·`##` 제목 앞의 글, `#` 절, 계약 절·실행 상태 절·`## Status:` 밖의 `##` 절이 새 내용에 같은 글로 있어야 한다.
+ * 계약 절은 지문이 같고, 실행 상태 절은 출처 것이 정본이며 Change Log의 루트 항목은 덧붙여 남긴다. 읽을 수 없으면 false다.
+ */
+function keepsRootText(root, next) {
+  const blocks = bytes => {
+    const text = sourceText(bytes);
+    const doc = text === null ? null : markdownDoc(text);
+    if (!doc) return null;
+    const starts = doc.headings.filter(item => item.level <= 2);
+    const list = [];
+    const head = doc.lines.slice(0, starts.length ? starts[0].index : doc.lines.length).join('\n').trim();
+    if (head) list.push(head);
+    starts.forEach((heading, position) => {
+      if (heading.level === 2 && (contractSections.has(heading.title) || runSections.has(heading.title) || /^Status:/.test(heading.title))) return;
+      const end = position + 1 < starts.length ? starts[position + 1].index : doc.lines.length;
+      list.push(doc.lines.slice(heading.index, end).join('\n').trimEnd());
+    });
+    return list;
+  };
+  const kept = blocks(root);
+  const have = new Set(blocks(next) ?? []);
+  return Boolean(kept) && kept.every(block => have.has(block));
+}
+
+/** 수집 순서 8: 옮길 대상(내용 포함)과 쓰기 직전에 다시 할 출처 대조다. */
+function planCollect(ctx, item, space, env, built, prior, registry) {
+  const { memory } = ctx;
+  const { record } = built;
+  const cache = newCache();
+  const located = locateTask(memory, item.key, cache);
+  if (!located.task) throw holdOn('blocked', 'root-task-unreadable');
+  const rootTask = located.task;
+  const after = predecessorsOf(memory, rootTask, cache);
+  const contract = after.missing.length ? null : contractHashOf(memory, rootTask, after.list.map(value => value.key), cache);
+  if (!contract?.hash) throw holdOn('blocked', 'root-task-unreadable');
+  if (contract.hash !== record.contractHash) throw holdOn('stale', 'contract-changed');
+  const folder = path.relative(memory, rootTask.dir).split(path.sep).join('/');
+  if (!relativeParts(folder)) throw holdOn('blocked', 'path-mismatch');
+  const targets = [];
+  const checks = [];
+  const files = [];
+  let events;
+  let status = rootTask.status;
+  if (space.role === 'root') {
+    // 루트의 Task 기록과 history는 이미 루트에 있다. 다시 복사하지 않는다.
+    for (const file of record.files) files.push({ path: file.path, source: file.sha256, sha256: file.sha256 });
+    events = record.events.map(event => ({ date: event.date, record: event.record, sha256: event.sha256, rootRecord: event.record }));
+  } else {
+    const changed = () => holdOn('retry', 'source-changed');
+    const local = () => holdOn('blocked', 'local-change');
+    const sourceTask = locateTask(env.memory, item.key, newCache()).task;
+    if (!sourceTask) throw changed();
+    if (path.relative(env.memory, sourceTask.dir).split(path.sep).join('/') !== folder) throw holdOn('blocked', 'path-mismatch');
+    status = sourceTask.status;
+    const seed = readSeed(env.control, item);
+    // Task 기준 경로마다 이전 수신 기록이 적은 루트 지문들이다.
+    const earlier = new Map();
+    for (const receipt of prior) {
+      for (const file of receipt.files) earlier.set(file.path, (earlier.get(file.path) ?? new Set()).add(file.sha256));
+    }
+    for (const file of record.files) {
+      const sourceFile = path.join(sourceTask.dir, ...file.path.split('/'));
+      const verify = () => {
+        const bytes = readPlain(sourceFile, contentLimit, changed);
+        if (!bytes || digest(bytes) !== file.sha256) throw changed();
+        return bytes;
+      };
+      const bytes = verify();
+      checks.push(verify);
+      const relative = `${folder}/${file.path}`;
+      const current = readPlain(targetPath(memory, relative, local), contentLimit, local);
+      const before = current ? digest(current) : null;
+      let next = bytes;
+      if (file.path === 'task.md') {
+        next = mergeChangeLog(bytes, current);
+        if (!next) throw local();
+        const known = before === digest(next) || seed.get(relative) === before || earlier.get(file.path)?.has(before);
+        if (!known && !(rootTask.status === 'pending' && keepsRootText(current, next))) throw local();
+      } else if (before !== null && before !== file.sha256 && seed.get(relative) !== before && !earlier.get(file.path)?.has(before)) {
+        throw local();
+      }
+      const afterDigest = digest(next);
+      if (before !== afterDigest) targets.push({ path: relative, before, after: afterDigest, bytes: next });
+      files.push({ path: file.path, source: file.sha256, sha256: afterDigest });
+    }
+    events = planEvents(ctx, item, env, record, prior, targets, checks);
+  }
+  planProgress(ctx, item, rootTask, status, targets);
+  const receipt = { version: 1, resultId: built.resultId, rootId: record.rootId, batchId: record.batchId, workspaceId: record.workspaceId,
+    task: taskKeyOf(item.key), revision: record.revision, commitOid: record.commitOid, result: digest(built.bytes), files, events,
+    receivedAt: stampOf(ctx.now) };
+  const receiptBytes = Buffer.from(JSON.stringify(receipt, null, 2) + '\n');
+  targets.push({ path: `worktrees/receipts/${built.resultId}.json`, before: null, after: digest(receiptBytes), bytes: receiptBytes });
+  const registryBytes = Buffer.from(JSON.stringify({ ...registry.value, generation: registry.value.generation + 1 }, null, 2) + '\n');
+  targets.push({ path: 'worktrees/registry.json', before: digest(registry.bytes), after: digest(registryBytes), bytes: registryBytes });
+  return { targets, checks };
+}
+
+/**
+ * 결과의 events마다 루트의 대응 기록을 정한다. 같은 출처를 이미 옮긴 기록(이전 수신 기록이나 `- Collected From:` 줄)은 다시 쓰고,
+ * 나머지는 출처 기록을 읽어 루트 history의 오늘 파일에 새 번호로 덧붙일 대상을 targets에 더한다.
+ */
+function planEvents(ctx, item, env, record, prior, targets, checks) {
+  const earlier = new Map();
+  for (const receipt of prior) {
+    for (const event of receipt.events) earlier.set(`${event.date} ${event.record} ${event.sha256}`, event.rootRecord);
+  }
+  const marked = collectedRecords(ctx.memory);
+  const events = [];
+  const bodies = [];
+  for (const event of record.events) {
+    const line = collectedFrom(item.workspaceId, event);
+    const known = earlier.get(`${event.date} ${event.record} ${event.sha256}`) ?? marked.get(line) ?? null;
+    const entry = { date: event.date, record: event.record, sha256: event.sha256, rootRecord: known };
+    events.push(entry);
+    if (known !== null) continue;
+    const block = sourceEvent(env.memory, event);
+    // 근거 파일과 같은 비밀 형태 검사다. 걸린 기록은 루트로 옮기지 않는다.
+    if (secretPatterns.some(pattern => pattern.test(secretText(null, block.join('\n'))))) throw holdOn('blocked', 'history-secret');
+    checks.push(() => sourceEvent(env.memory, event));
+    bodies.push({ entry, text: [`title: ${event.title}`, ...block.slice(1), line, ''].join('\n') });
+  }
+  if (!bodies.length) return events;
+  let plan;
+  try { plan = planAppendAll(ctx.memory, bodies.map(body => body.text), ctx.now); }
+  catch { throw holdOn('blocked', 'history-unreadable'); }
+  plan.records.forEach((value, index) => { bodies[index].entry.rootRecord = value.record; });
+  targets.push({ path: plan.file, before: plan.old ? digest(plan.old) : null, after: digest(plan.bytes), bytes: plan.bytes });
+  return events;
+}
+
+/** history 폴더의 `YYYY-MM-DD.md` 파일 글이다. 폴더가 없으면 빈 배열, 읽을 수 없으면 bad()를 던진다. */
+function historyTexts(memory, bad) {
+  const folder = path.join(memory, 'history');
+  let stat, names;
+  try { stat = lstat(folder); }
+  catch { throw bad(); }
+  if (!stat) return [];
+  if (stat.isSymbolicLink() || !stat.isDirectory() || !isCanonical(folder)) throw bad();
+  try { names = fs.readdirSync(folder); }
+  catch { throw bad(); }
+  return names.filter(name => historyFileName.test(name)).sort().map(name => {
+    const bytes = readPlain(path.join(folder, name), contentLimit, bad);
+    const text = bytes === null ? null : sourceText(bytes);
+    if (text === null) throw bad();
+    return { name, text };
+  });
+}
+
+/** 루트 history의 `- Collected From:` 줄마다 그 줄이 든 기록의 번호다. */
+function collectedRecords(memory) {
+  const found = new Map();
+  for (const { text } of historyTexts(memory, () => holdOn('blocked', 'history-unreadable'))) {
+    for (const block of historyBlocks(text)) {
+      for (const line of block.lines) if (line.startsWith('- Collected From: ')) found.set(line.trimEnd(), block.record);
+    }
+  }
+  return found;
+}
+
+/**
+ * 출처 history에서 events 항목 하나의 기록 줄이다(제목 줄부터, 끝의 빈 줄 제외).
+ * 읽을 수 없으면 history-unreadable, 그 기록을 찾지 못하거나 지문이 다르면 source-changed다.
+ */
+function sourceEvent(memory, event) {
+  const changed = () => holdOn('retry', 'source-changed');
+  if (!dateText.test(event.date)) throw changed();
+  const file = historyTexts(memory, () => holdOn('blocked', 'history-unreadable')).find(item => item.name === `${event.date}.md`);
+  if (!file) throw changed();
+  const found = historyBlocks(file.text).find(block => block.record === event.record && block.title === event.title &&
+    blockDigest(block.lines) === event.sha256);
+  if (!found) throw changed();
+  return found.lines;
+}
+
+/** 표 줄에서 index번째 칸(0부터)의 글을 바꾼다. 이스케이프한 `\|`는 칸을 나누지 않는다. 그 칸이 없으면 null이다. */
+function replaceCell(line, index, value) {
+  const pipes = [];
+  for (let at = 0; at < line.length; at++) {
+    if (line[at] === '\\' && line[at + 1] === '|') { at++; continue; }
+    if (line[at] === '|') pipes.push(at);
+  }
+  if (index + 1 >= pipes.length) return null;
+  return line.slice(0, pipes[index] + 1) + ` ${value} ` + line.slice(pipes[index + 1]);
+}
+
+/** 상태들을 모은 진행 상태다. 모두 done이면 done, pending이 아닌 것이 있으면 in_progress, 아니면 null(그대로 둠)이다. */
+const rollUp = statuses => statuses.length && statuses.every(value => value === 'done') ? 'done'
+  : statuses.some(value => value !== 'pending') ? 'in_progress' : null;
+
+/** 집계할 기록 파일이다. 줄 끝은 LF로 읽고 쓸 때 원래 줄바꿈으로 돌린다. */
+function progressDoc(memory, file, bad) {
+  const relative = path.relative(memory, file).split(path.sep).join('/');
+  if (!relativeParts(relative)) throw bad();
+  const bytes = readPlain(targetPath(memory, relative, bad), sourceLimit, bad);
+  const text = bytes === null ? null : sourceText(bytes);
+  const doc = text === null ? null : markdownDoc(text);
+  if (!doc) throw bad();
+  const eol = bytes.includes('\r\n') ? '\r\n' : '\n';
+  return { relative, bytes, doc, lines: [...doc.lines], encode: lines => Buffer.from(lines.join('\n').replace(/\n/g, eol), 'utf8') };
+}
+
+/** 절 안 첫 표의 머리 칸과, 링크가 target을 가리키는 행 하나의 줄 번호다. 하나로 찾지 못하면 bad()를 던진다. */
+function linkedRow(record, title, dir, target, bad) {
+  const { doc } = record;
+  const headings = doc.headings.filter(heading => heading.level === 2 && heading.title === title);
+  if (headings.length !== 1) throw bad();
+  let header = null;
+  const rows = [];
+  const data = [];
+  sectionLines(doc, headings[0]).forEach((line, offset) => {
+    const index = headings[0].index + offset;
+    if (offset === 0 || !doc.plain.has(index)) return;
+    const cells = tableCells(line);
+    if (!cells) return;
+    if (!header) { header = cells; return; }
+    if (cells.every(cell => /^:?-+:?$/.test(cell))) return;
+    data.push(index);
+    if (linkTargets([line], dir).some(link => !link.broken && samePath(link.file, target))) rows.push(index);
+  });
+  if (!header || rows.length !== 1 || !header.includes('Status')) throw bad();
+  return { header, index: rows[0], data };
+}
+
+/** 머리(첫 `##` 제목 전)의 `- Status:` 줄 하나의 번호와 값이다. 하나가 아니면 bad()를 던진다. */
+function headerStatus(record, bad) {
+  const { doc } = record;
+  const end = doc.headings.find(heading => heading.level === 2)?.index ?? doc.lines.length;
+  const found = [];
+  for (let index = 0; index < end; index++) {
+    if (doc.plain.has(index) && /^- Status:/.test(doc.lines[index])) found.push(index);
+  }
+  if (found.length !== 1) throw bad();
+  return { index: found[0], value: doc.lines[found[0]].slice('- Status:'.length).trim() };
+}
+
+/** Plan ID 줄이 같은 Plan 파일 하나다. */
+function planFileOf(memory, planId, bad) {
+  const folder = path.join(memory, 'plans');
+  let entries;
+  try {
+    rejectLinks(folder);
+    entries = fs.readdirSync(folder, { withFileTypes: true });
+  } catch { throw bad(); }
+  const found = [];
+  for (const entry of entries) {
+    if (!entry.name.endsWith('.md') || !entry.isFile()) continue;
+    const file = path.join(folder, entry.name);
+    const bytes = readPlain(file, sourceLimit, bad);
+    if (bytes && planIdOf(bytes) === planId) found.push(file);
+  }
+  if (found.length !== 1) throw bad();
+  return found[0];
+}
+
+/** 옮긴 뒤의 Task 상태로 Phase·Plan 진행률을 다시 세어 바뀐 파일을 targets에 더한다([옮기는 기록]의 진행 집계). */
+function planProgress(ctx, item, rootTask, status, targets) {
+  const { memory } = ctx;
+  const bad = () => holdOn('blocked', 'progress-unreadable');
+  const phase = phaseTasks(memory, item.key.planId, item.key.phaseId, newCache());
+  if (phase.missing || phase.unreadable.length) throw bad();
+  const statuses = phase.tasks.map(task => sameTask(task.key, item.key) ? status : task.status);
+  const count = `${statuses.filter(value => value === 'done').length}/${statuses.length}`;
+  const phaseFile = path.join(path.dirname(rootTask.dir), 'phase.md');
+  const phaseDoc = progressDoc(memory, phaseFile, bad);
+  const row = linkedRow(phaseDoc, 'Tasks', path.dirname(phaseFile), path.join(rootTask.dir, 'task.md'), bad);
+  const cell = replaceCell(phaseDoc.lines[row.index], row.header.indexOf('Status'), status);
+  if (cell === null) throw bad();
+  phaseDoc.lines[row.index] = cell;
+  const progress = phaseDoc.doc.headings.filter(heading => heading.level === 2 && heading.title === 'Progress');
+  if (progress.length !== 1) throw bad();
+  const doneLines = sectionLines(phaseDoc.doc, progress[0]).map((line, offset) => progress[0].index + offset)
+    .filter(index => phaseDoc.doc.plain.has(index) && /^- done: \d+\/\d+[ \t]*$/.test(phaseDoc.lines[index]));
+  if (doneLines.length !== 1) throw bad();
+  phaseDoc.lines[doneLines[0]] = `- done: ${count}`;
+  const phaseHead = headerStatus(phaseDoc, bad);
+  const phaseStatus = rollUp(statuses) ?? phaseHead.value;
+  phaseDoc.lines[phaseHead.index] = `- Status: ${phaseStatus}`;
+
+  const planFile = planFileOf(memory, item.key.planId, bad);
+  const planDoc = progressDoc(memory, planFile, bad);
+  const phaseRow = linkedRow(planDoc, 'Phases', path.dirname(planFile), phaseFile, bad);
+  let line = replaceCell(planDoc.lines[phaseRow.index], phaseRow.header.indexOf('Status'), phaseStatus);
+  if (line === null) throw bad();
+  const summaryAt = phaseRow.header.indexOf('Summary');
+  const summary = summaryAt < 0 ? null : tableCells(line)[summaryAt];
+  if (summary && (summary.match(/\(\d+\/\d+\)/g) ?? []).length === 1) {
+    line = replaceCell(line, summaryAt, summary.replace(/\(\d+\/\d+\)/, `(${count})`));
+    if (line === null) throw bad();
+  }
+  planDoc.lines[phaseRow.index] = line;
+  const statusAt = phaseRow.header.indexOf('Status');
+  const phaseStatuses = phaseRow.data.map(index => tableCells(planDoc.lines[index])[statusAt] ?? '');
+  const planHead = headerStatus(planDoc, bad);
+  planDoc.lines[planHead.index] = `- Status: ${rollUp(phaseStatuses) ?? planHead.value}`;
+
+  for (const record of [phaseDoc, planDoc]) {
+    const bytes = record.encode(record.lines);
+    if (!bytes.equals(record.bytes)) targets.push({ path: record.relative, before: digest(record.bytes), after: digest(bytes), bytes });
+  }
+}
+
+/** 수집 순서 9: journal(preparing) → pending → 출처 재대조 → prepared → 교체 → done → 잠금 해제. */
+function writeCollect(ctx, plan) {
+  const { memory, control, request, step } = ctx;
+  const targets = plan.targets.map(target => ({ path: target.path, before: target.before, after: target.after }));
+  const journal = { version: 1, operationId: request.operationId, kind: 'collect', workspaceId: request.workspaceId, step: 'preparing',
+    targets, history: null };
+  // journal 판독 한도(대상 수·경로·크기)를 넘으면 쓰지 않는다. 쓴 뒤 읽지 못하면 루트의 모든 기록 쓰기가 멈추기 때문이다.
+  if (targets.length > maxEntries * 2 + 4 || targets.some(target => !relativeParts(target.path)) ||
+      Buffer.byteLength(JSON.stringify(journal, null, 2) + '\n') > recordLimit) throw holdOn('blocked', 'record-too-large');
+  ctx.phase = 'preparing';
+  ctx.targets = targets;
+  ctx.created = [];
+  writeJournal(control, journal);
+  step('journal-preparing');
+  for (const target of plan.targets) {
+    // pending을 쓰려고 새로 만드는 폴더다. 중단 없이 멈추면 비어 있는 것만 지운다.
+    const parts = target.path.split('/');
+    for (let depth = 1; depth < parts.length; depth++) {
+      const folder = path.join(memory, ...parts.slice(0, depth));
+      if (!ctx.created.includes(folder) && !lstat(folder)) ctx.created.push(folder);
+    }
+    writePending(memory, request.operationId, target.path, target.bytes);
+    step('pending', { path: target.path });
+  }
+  // 작업 공간의 근거는 잠그지 않는다. 대상을 바꾸기 전에 출처 파일과 history 기록을 한 번 더 대조한다.
+  for (const check of plan.checks) check();
+  checkOwn(ctx.own);
+  writeJournal(control, { ...journal, step: 'prepared' });
+  ctx.phase = 'prepared';
+  step('journal-prepared');
+  applyCollect(ctx, { ...journal, step: 'prepared' });
+}
+
+/** prepared journal의 대상을 순서대로 교체하고 done으로 바꾼 뒤 잠금을 푼다. */
+function applyCollect(ctx, journal) {
+  checkOwn(ctx.own);
+  // registry는 다른 프로세스가 읽는 중이면 Windows에서 교체가 잠깐 거부된다. 배정과 같이 짧게 다시 한다.
+  const replaceRegistry = (pending, file) => renameRetrying(pending, file, () => checkOwn(ctx.own));
+  journal.targets.forEach((target, index) => {
+    applyTarget(ctx.memory, journal.operationId, target, target.path === 'worktrees/registry.json' ? replaceRegistry : undefined);
+    ctx.step('applied', { index, path: target.path });
+  });
+  writeJournal(ctx.control, { ...journal, step: 'done' });
+  ctx.phase = 'done';
+  ctx.step('journal-done');
+  ctx.step('releasing');
+  release(ctx.own);
+  ctx.phase = 'released';
+  ctx.step('released');
+}
+
+/**
+ * 완료한 배정 Task의 결과를 루트로 수집한다(worktrees.md의 Collection).
+ * @param {string[]} args ['collect', 프로젝트 절대 경로] 또는 ['collect', 프로젝트 절대 경로, Plan ID, Phase ID, Task ID]
+ * @param {{onStep?:(name:string, detail?:object)=>void}} [hooks] 테스트가 단계 경계를 관측하거나 중단하려고 넘기는 콜백이다.
+ */
+export function collect(args, hooks = {}) {
+  try {
+    if (![2, 5].includes(args.length) || args[0] !== 'collect' || typeof args[1] !== 'string' || args[1].includes('\0') ||
+        !path.isAbsolute(args[1])) throw broken('usage');
+    const key = args.length === 5 ? { planId: args[2], phaseId: args[3], taskId: args[4] } : null;
+    if (key && !isTaskKey(key)) throw broken('usage');
+    const scope = collectScope(projectPath(args[1]), key);
+    const results = scope.items.map(item => collectTask(scope, item, hooks));
+    const single = key && results.length === 1 ? results[0] : null;
+    return { exit: results.every(item => collectExit.has(item.status)) ? 0 : 1,
+      result: { status: single ? single.status : 'listed', reasons: single ? single.reasons : [], results } };
+  } catch (caught) {
+    if (caught instanceof Hold) return { exit: 1, result: { status: caught.status, reasons: caught.reasons, results: [] } };
+    const outcome = outcomeOf(caught);
+    const failed = outcome.status === 'error';
+    return { exit: failed ? 2 : 1, result: { status: failed ? 'error' : 'blocked', reasons: [outcome.reason], results: [] } };
+  }
+}
+
 // 가져오기만 하면 실행하지 않는다. 링크·junction으로 설치된 경로에서 직접 실행해도 실제 경로로 대조한다.
 const invoked = (() => {
   try {
@@ -5724,7 +6419,7 @@ const invoked = (() => {
 })();
 if (invoked) {
   const args = process.argv.slice(2);
-  const commands = { write, status, propose, impact, assign, provision, readiness, result, 'result-status': resultStatus };
+  const commands = { write, status, propose, impact, assign, provision, readiness, result, 'result-status': resultStatus, collect };
   const { exit, result: output } = (Object.hasOwn(commands, args[0]) ? commands[args[0]] : inspect)(args);
   process.stdout.write(JSON.stringify(output) + '\n');
   process.exitCode = exit;

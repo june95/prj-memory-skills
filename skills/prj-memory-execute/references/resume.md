@@ -123,7 +123,7 @@ current Status의 보류 줄이 가리키는 실제 task.md의 `Status: done`을
 
 ### 관리 공간의 중단된 쓰기
 
-제어 폴더가 있는 공간에서 쓰기 관문이 `busy`(`interrupted`·`running`)나 쓰기 도중 실패를 돌려주면 [중단과 복구](worktrees.md#중단과-복구)를 따른다. 그 요청 파일이 남아 있으면 그대로 다시 실행한다. 받은 operation이 [결과 상태](worktrees.md#결과-상태)의 어느 항목 operation과 같으면 요청 파일 대신 그 Task의 결과 기록(`result`)을 다시 실행한다. 요청 파일이 없거나 복구가 차단되면 잠금·이양 기록·journal·pending을 지우지 않고, 상태와 다음 행동을 사용자에게 알린다.
+제어 폴더가 있는 공간에서 쓰기 관문이 `busy`(`interrupted`·`running`)나 쓰기 도중 실패를 돌려주면 [중단과 복구](worktrees.md#중단과-복구)를 따른다. 그 요청 파일이 남아 있으면 그대로 다시 실행한다. 받은 operation이 [결과 상태](worktrees.md#결과-상태)의 어느 항목 operation과 같으면 요청 파일 대신 그 Task의 결과 기록(`result`)을 다시 실행한다. 루트에서 받은 operation이 [수집](worktrees.md#수집-결과)의 operation이면 루트에서 수집(`collect`)을 다시 실행해 이어 마친다. 요청 파일이 없거나 복구가 차단되면 잠금·이양 기록·journal·pending을 지우지 않고, 상태와 다음 행동을 사용자에게 알린다.
 
 ### 커밋 실패 또는 미시도
 
@@ -190,7 +190,7 @@ Task Status가 done인데 그 뒤의 완료 처리가 끝나지 않았으면 적
 - 마지막 Task 완료 시 Phase와 Plan done, current Active Task·Active Stage 없음. 작업 공간(`worker`)은 Phase·Plan을 done으로 바꾸지 않고, 그 공간의 마지막 Task 뒤 current만 없음으로 둔다. 다른 pending Plan을 임의로 시작하지 않는다.
 - 복구 시 Task 기록과 확인한 Git 결과를 정본으로 삼아 요약을 다시 계산한다. 다른 단계의 blocker를 임의로 지우지 않는다.
 - 제어 폴더가 있는 공간에서는 위 각 쓰기를 [쓰기 관문](worktrees.md#writes)으로 한다. 순서(Task done → 재검사 → history → Phase·Plan → current)는 같다. Task 기록 history(`task-done`·`task-blocked`·`task-unblocked`)는 실행 세션의 `task` 요청에 담는다(결과 수집은 `result`). 종류별로 담을 수 있는 기록은 [Writes](worktrees.md#writes)의 종류 표를 따르며, 아니면 관문이 `invalid`(`history-body`)로 거부한다. 늦게 남기는 완료 기록도 그 Task의 실행 세션에서 쓴다. 다른 Task의 세션이 실행 중이면(`session-active`) 그 세션이 끝난 뒤에 한다.
-- 제어 폴더가 있는 공간의 배정 Task는 current 갱신까지 마친 뒤 [결과 기록](worktrees.md#result)을 한다. 기록이 보류되거나 실패해도 done과 완료 기록을 되돌리지 않고, 사유와 다음 행동을 보고한다. 원인을 고친 뒤 같은 명령을 다시 실행하며, 기록을 놓친 Task는 [결과 상태](worktrees.md#결과-상태)로 다시 찾는다. 기록한 결과의 근거(task.md·기록 md·인용 증거)는 루트의 수집과 수신 확인 전에 정리하지 않는다.
+- 제어 폴더가 있는 공간의 배정 Task는 current 갱신까지 마친 뒤 [결과 기록](worktrees.md#result)을 한다. 기록이 보류되거나 실패해도 done과 완료 기록을 되돌리지 않고, 사유와 다음 행동을 보고한다. 원인을 고친 뒤 같은 명령을 다시 실행하며, 기록을 놓친 Task는 [결과 상태](worktrees.md#결과-상태)로 다시 찾는다. 기록한 결과의 근거(task.md·기록 md·인용 증거)는 루트의 수집과 수신 확인 전에 정리하지 않고, 결과를 기록한 뒤에는 고치지 않는다. 작업 공간(`worker`)은 결과를 기록하고 실행 세션을 놓은 뒤 그 Task의 [수집](worktrees.md#collection)을 요청한다. `retry`·`stale`·`blocked`여도 done과 완료 기록을 되돌리지 않고 사유와 다음 행동을 보고한다. 루트의 다음 전체 수집이 다시 찾는다.
 - Task·의도 파일·current 기록은 같은 디렉터리의 임시 파일에 완성 내용을 쓴 뒤 교체한다. 원본부터 삭제하지 않는다. 여러 문서의 교체를 단일 트랜잭션이라고 주장하지 않으며 중간 중단은 위 근거로 복구한다.
 
 
