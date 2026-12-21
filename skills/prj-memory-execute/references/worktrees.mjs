@@ -5165,16 +5165,21 @@ const taskEventKindsInOrder = ['registered', 'revision', 'blocked', 'unblocked',
 const historyFileName = /^\d{4}-\d{2}-\d{2}\.md$/;
 const historyRecordTitle = /^## \[기록 (\d+)\] (.*)$/;
 // 링크가 아닌 Task 기준 경로 언급이다. 다른 경로의 일부(`../T01/evidence/…`)는 앞 글자로 거른다.
-// 후보는 공백·괄호·따옴표 전까지(한글 파일 이름 포함)와, 그 안에서 ASCII 경로 글자가 끝나는 곳까지(뒤에 붙은 조사·구두점 제외) 둘이다.
+// 후보는 공백·괄호·따옴표 전까지(한글 파일 이름 포함), 그 안에서 \를 포함한 ASCII 경로 글자가 끝나는 곳까지, \ 앞의 ASCII 경로 글자가 끝나는 곳까지
+// 셋이다(뒤에 붙은 조사·구두점 제외, 겹치면 하나). 끝의 \는 경로가 아니다(Markdown 줄 끝 강제 줄바꿈).
 const evidenceMention = /(?<![A-Za-z0-9_.\/\\-])(?:\.\/)?((?:evidence|captures)\/[^\s`'"()<>[\]{}|,;*]+)/g;
 const mentionCandidates = raw => {
-  const whole = raw.replace(/[.:!?]+$/, '');
-  const ascii = /^[A-Za-z0-9._\/-]+/.exec(raw)[0].replace(/[.]+$/, '');
-  return whole === ascii ? [whole] : [whole, ascii];
+  const trim = value => value.replace(/[.\\]+$/, '');
+  const whole = raw.replace(/[.:!?\\]+$/, '');
+  return [...new Set([whole, trim(/^[A-Za-z0-9._\/\\-]+/.exec(raw)[0]), trim(/^[A-Za-z0-9._\/-]+/.exec(raw)[0])])];
 };
 // 비밀 형태 값이다. 기존 Secret Check의 이름 키워드는 보고서 문구(예: Secret Check 결과)에도 걸리므로 값의 형태로 한정한다.
-// 이름 규칙은 앞뒤에 이름 글자가 붙은 형태(DB_PASSWORD, client_secret, access_token, aws_secret_access_key, secretKey)도 본다.
+// 이름 앞에는 다른 이름 글자가 붙어도 된다(DB_PASSWORD, client_secret, access_token).
+// 이름 뒤에는 비밀 접미 key·access key·value(앞에 _·- 허용)와 복수형 s만 붙는다(secretKey, aws_secret_access_key, token_value).
+// 그래서 tokenizer·secretName·secret_check·TOKEN_LIMIT 같은 설정·평가 키는 비밀 이름이 아니다.
 // 값은 placeholder(<…>·*…·${…}·(…)·{…}·[…])로 시작하지 않는 공백 없는 ASCII 8자 이상이다. 그래서 "Secret Check: 0건"·"토큰 336798(누적)" 같은 보고 문구는 걸리지 않는다.
+// token 계열 값은 숫자·쉼표만이면 비밀로 보지 않는다(total_tokens: 12345678 같은 개수 제외). 값 끝의 . ; ) ] }는 값으로 보지 않는다(문장 끝, JSON).
+// 숫자에 다른 기호가 섞이면(1234-5678-9012) 비밀로 본다. 다른 이름은 숫자만인 값도 비밀로 본다.
 const secretPatterns = [
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
   /(?<![A-Za-z0-9])(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,}/,
@@ -5188,10 +5193,14 @@ const secretPatterns = [
   /(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\./,
   /\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@"'<>]+:[^\s/@"'<>]+@/i,
   /\bAuthorization\s*:\s*(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/i,
-  /(?:password|passwd|secret|token|api[_-]?key|private[_-]?key|credential)[A-Za-z0-9_-]*["']?\s*[:=]\s*["']?(?![<*$({[])(?:(?!["'`<>])[\x21-\x7e]){8,}/i,
+  /(?:password|passwd|secret|api[_-]?key|private[_-]?key|credential)(?:[_-]?(?:access[_-]?)?key|[_-]?value)?s?["']?\s*[:=]\s*["']?(?![<*$({[])(?:(?!["'`<>])[\x21-\x7e]){8,}/i,
+  /token(?:[_-]?(?:access[_-]?)?key|[_-]?value)?s?["']?\s*[:=]\s*["']?(?![<*$({[])(?![0-9,]+[.;)\]}]*(?:["'`<>]|[^\x21-\x7e]|$))(?:(?!["'`<>])[\x21-\x7e]){8,}/i,
 ];
-/** 비밀 검사에 쓸 글이다. UTF-8로 읽히지 않으면(UTF-16·CP949 캡처 등) latin1로 풀고 NUL을 지워 ASCII 값을 본다. */
-const secretText = (bytes, text) => text ?? bytes.toString('latin1').replaceAll('\0', '');
+/**
+ * 비밀 검사에 쓸 글이다. UTF-8로 읽히지 않으면(BOM 있는 UTF-16·CP949 캡처 등) latin1로 푼다.
+ * 어느 쪽이든 NUL을 지운다. 그래서 UTF-8로도 읽히는 BOM 없는 UTF-16의 ASCII 값도 이어진 글로 본다.
+ */
+const secretText = (bytes, text) => (text ?? bytes.toString('latin1')).replaceAll('\0', '');
 const recordChecker = path.join(path.dirname(fileURLToPath(import.meta.url)), 'check-task-record.mjs');
 const resultExit = status => ['recorded', 'exists', 'listed'].includes(status) ? 0 : status === 'error' ? 2 : 1;
 const newCache = () => ({ phases: new Map(), tasks: new Map(), docs: new Map() });
@@ -5363,9 +5372,9 @@ function taskFileAt(dir, parts) {
 
 /**
  * 형식이 맞지 않는 언급 후보가 실제 항목 이름과 글자 그대로 같은지 본다. 폴더 목록의 이름만 대조하고 그 이름으로 파일을 열지 않는다
- * (장치 이름·대체 스트림 표기를 파일 시스템에 넘기지 않는다).
+ * (장치 이름·대체 스트림 표기를 파일 시스템에 넘기지 않는다). fileOnly면 마지막 항목이 폴더일 때 없는 것으로 본다.
  */
-function entryExists(dir, parts) {
+function entryExists(dir, parts, fileOnly = false) {
   let current = dir;
   for (const [index, part] of parts.entries()) {
     let entries;
@@ -5374,6 +5383,7 @@ function entryExists(dir, parts) {
     const entry = entries.find(item => item.name === part);
     if (!entry) return false;
     if (index < parts.length - 1 && !entry.isDirectory()) return false;
+    if (fileOnly && index === parts.length - 1 && entry.isDirectory()) return false;
     current = path.join(current, part);
   }
   return true;
@@ -5426,7 +5436,8 @@ function citedPath(dir, raw, linked) {
   const relative = parts.join('/');
   if (!relativeParts(relative)) return { issue: 'path-escape', path: null, parts };
   if (parts[0] !== folder) return { issue: 'path-alias', path: relative };
-  if (slashed !== text) return { issue: 'path-escape', path: relative };
+  // \가 섞인 인용이다. 링크는 / 경로(path)를 보고하고, 언급은 parts(\를 구분자로 읽은 경로)와 literal(글자 그대로의 이름)로 실제 파일을 대조한다.
+  if (slashed !== text) return { issue: 'path-escape', path: relative, parts, literal: text.split('/') };
   return { path: relative, parts, purpose: evidenceFolders[folder] };
 }
 
@@ -5471,11 +5482,18 @@ function evidenceList(task) {
   // 인용 증거: 기록 md의 상대 링크와 Task 기준 경로 언급.
   // 링크는 형식·별칭·누락을 issues에 둔다. 언급은 후보마다 형식이 맞고 파일(또는 걸린 항목)이 있을 때만 인용이다.
   // 형식이 맞지 않는 언급 후보가 실제 항목 이름과 같으면 옮길 수 없는 인용이므로 그 기록 md를 path-escape로 둔다.
+  // \가 섞인 언급은 \를 구분자로 읽은 경로나 글자 그대로의 이름에 실제 파일이 있을 때 같다(폴더만 가리키면 건너뛴다).
   for (const { record, text } of texts) {
     for (const line of text.split('\n')) {
-      const links = [...line.matchAll(inlineLink)].map(match => match[1]);
+      const linkMatches = [...line.matchAll(inlineLink)];
+      const links = linkMatches.map(match => match[1]);
+      // 링크 대상의 글자 범위다. \가 섞인 링크는 링크 쪽이 / 경로로 보고하므로, 같은 글을 언급으로 한 번 더 보고하지 않는다.
+      // 링크 글·제목·참조 정의의 이름은 대상이 아니므로 그 안의 \ 언급은 언급으로 본다.
+      const span = (start, target) => [start, start + target.length];
+      const linkSpans = linkMatches.map(match => span(match.index + match[0].indexOf(match[1], 2), match[1]));
       const definition = line.match(referenceDefinition);
-      if (definition) links.push(definition[2]);
+      if (definition) { links.push(definition[2]); linkSpans.push(span(definition[0].lastIndexOf(definition[2]), definition[2])); }
+      const inLink = index => linkSpans.some(([start, end]) => index >= start && index < end);
       for (const raw of links) {
         const found = citedPath(dir, raw, true);
         if (!found) continue;
@@ -5487,7 +5505,10 @@ function evidenceList(task) {
           const found = citedPath(dir, raw, false);
           if (!found) continue;
           if (found.issue) {
-            if (found.path === null && entryExists(dir, found.parts)) { issue('path-escape', record); break; }
+            const real = found.path === null ? entryExists(dir, found.parts)
+              : Boolean(found.literal) && !inLink(match.index) &&
+                (entryExists(dir, found.parts, true) || entryExists(dir, found.literal, true));
+            if (real) { issue('path-escape', record); break; }
             continue;
           }
           if (take(found.path, found.parts, found.purpose)) break;

@@ -597,6 +597,105 @@ test('the evidence list is held for missing, aliased, linked, over-budget or sec
   assert.deepEqual(outboxOf(a), []);
 });
 
+test('general setting keys are not secret names, and backslash mentions or UTF-16 secrets are still held', () => {
+  const { spaceOf } = setup();
+  const a = spaceOf('A').path;
+  const { dir } = complete(a, 'A');
+  const test = path.join(dir, 'test.md');
+  const base = fs.readFileSync(test, 'utf8');
+  const held = (text, expected) => {
+    put(test, base + text);
+    const out = run(a, 'A');
+    assert.deepEqual(out.result, { status: 'blocked', reasons: ['files'], resultId: null, operation: null, issues: expected },
+      JSON.stringify(out.result));
+    put(test, base);
+    return out;
+  };
+  const recorded = text => {
+    put(test, base + text);
+    const out = run(a, 'A');
+    assert.equal(out.result.status, 'recorded', JSON.stringify(out.result));
+    const record = JSON.parse(recordOf(a, out.result.resultId));
+    fs.rmSync(path.join(a, '.memory', 'worktrees', 'outbox'), { recursive: true });
+    put(test, base);
+    return record;
+  };
+  // 설정·평가 출력의 일반 키는 비밀 이름이 아니다: 접미가 비밀 접미가 아니거나, token 계열 값이 숫자·쉼표만이다.
+  // JSON·문장 끝의 } . ;는 값이 아니다.
+  const general = [
+    '"total_tokens": 12345678',
+    'tokens: 1,234,567',
+    'tokenizer: cl100k_base',
+    'secretName: tls-cert-prod',
+    '"token_type_hint": "access_token"',
+    'secret_check: completed',
+    'TOKEN_LIMIT=100000000',
+    '{"prompt_tokens": 12345678, "total_tokens": 23456789}',
+    '총 total_tokens: 12345678.',
+  ].join('\n') + '\n';
+  const metrics = Buffer.from(general, 'utf8');
+  const wide = Buffer.from(general.replaceAll('\n', '\r\n'), 'utf16le');
+  put(path.join(dir, 'evidence', 'metrics.txt'), metrics);
+  put(path.join(dir, 'evidence', 'wide-metrics.log'), wide);
+  const record = recorded('[지표](./evidence/metrics.txt)\n[넓은 지표](./evidence/wide-metrics.log)\n' + general);
+  // 근거 목록의 bytes·sha256은 원본 바이트 그대로다(BOM 없는 UTF-16LE·CRLF 근거도 바꾸지 않는다).
+  for (const [name, bytes] of [['metrics.txt', metrics], ['wide-metrics.log', wide]]) {
+    assert.deepEqual(record.files.find(item => item.path === `evidence/${name}`),
+      { path: `evidence/${name}`, purpose: 'evidence', bytes: bytes.length, sha256: hash(bytes) });
+    fs.rmSync(path.join(dir, 'evidence', name));
+  }
+  // 비밀 접미·복수형과 숫자만인 비밀번호·비밀·자격 증명 값, 숫자·쉼표만이 아닌 token 계열 값은 계속 비밀이다.
+  const forms = {
+    'digits-password.env': 'password: 12345678\n',
+    'digits-secret.env': 'APP_SECRET=87654321\n',
+    'digits-credential.env': 'credential = 11223344\n',
+    'digits-api.env': 'api_key=55667788\n',
+    'refresh.env': 'refresh_token=Rt7kq2Lm9xWb\n',
+    'plural.env': 'tokens: Mx3pQ8rLw2Zk\n',
+    'value.env': 'SECRET_VALUE=Vb6nT1yHq4Ps\n',
+    'access.env': 'secretAccessKey: Hd5wE9kRm2Qx\n',
+    'passwords.env': 'passwords=Pw8sZ3cVn6Lm\n',
+    'dashed-token.env': 'refresh_token=1234-5678-9012\n',
+    'dotted-token.env': 'token=12.34.56.78\n',
+  };
+  for (const [name, content] of Object.entries(forms)) {
+    put(path.join(dir, 'evidence', name), content);
+    const out = held(`[값](./evidence/${name})\n`, [{ reason: 'secret', path: `evidence/${name}` }]);
+    const value = content.split(/[:=]\s*/)[1].trim();
+    assert.equal(JSON.stringify(out).includes(value), false);
+    fs.rmSync(path.join(dir, 'evidence', name));
+  }
+  // BOM 없는 UTF-16LE 증거는 UTF-8로도 읽히지만 NUL을 지운 뒤 비밀 형태를 찾는다.
+  fs.writeFileSync(path.join(dir, 'evidence', 'wide-nobom.log'), Buffer.from('password=Zq8xLm2Pw7rT\r\n', 'utf16le'));
+  held('[로그](./evidence/wide-nobom.log)\n', [{ reason: 'secret', path: 'evidence/wide-nobom.log' }]);
+  fs.rmSync(path.join(dir, 'evidence', 'wide-nobom.log'));
+  // 링크가 아닌 언급에 \가 섞이면, 그 경로에 실제 파일이 있을 때 옮길 수 없는 인용이므로 기록 md를 path-escape로 둔다.
+  put(path.join(dir, 'evidence', 'run1', 'out.txt'), 'out\n');
+  const escaped = held('출력은 evidence/run1\\out.txt 참고.\n', [{ reason: 'path-escape', path: 'test.md' }]);
+  assert.equal(JSON.stringify(escaped).includes('run1'), false);
+  // 조사가 붙은 \ 언급도 같다.
+  const particle = held('출력은 evidence/run1\\out.txt에 남겼다.\n', [{ reason: 'path-escape', path: 'test.md' }]);
+  assert.equal(JSON.stringify(particle).includes('run1'), false);
+  // 링크 대상이 아닌 링크 글·제목 안의 \ 언급도 언급이다.
+  held('[evidence/run1\\out.txt](./evidence/run1/out.txt)\n', [{ reason: 'path-escape', path: 'test.md' }]);
+  held('[로그](./evidence/run1/out.txt "evidence/run1\\out.txt")\n', [{ reason: 'path-escape', path: 'test.md' }]);
+  // 줄 끝 \(Markdown 강제 줄바꿈)는 경로가 아니다.
+  const hardBreak = recorded('결과는 evidence/run1/out.txt\\\n다음 줄.\n');
+  assert.ok(hardBreak.files.some(item => item.path === 'evidence/run1/out.txt'), JSON.stringify(hardBreak.files));
+  // 실제 파일이 없거나 폴더만 가리키면 지금처럼 건너뛴다. 링크 인용은 \를 /로 바꾼 경로를 그대로 보고한다.
+  put(path.join(dir, 'evidence', 'run1', 'sub', 'a.txt'), 'a\n');
+  recorded('없는 evidence/run2\\none.txt, 폴더 evidence/run1\\ 참고, 하위 폴더 evidence/run1\\sub 참고.\n');
+  held('[역슬래시](./evidence/run1\\out.txt)\n', [{ reason: 'path-escape', path: 'evidence/run1/out.txt' }]);
+  fs.rmSync(path.join(dir, 'evidence', 'run1'), { recursive: true });
+  // \가 이름의 한 글자인 파일(POSIX)도 같은 사유다.
+  if (process.platform !== 'win32') {
+    put(path.join(dir, 'evidence', 'sub\\x.txt'), 'literal\n');
+    held('이름 evidence/sub\\x.txt 참고.\n', [{ reason: 'path-escape', path: 'test.md' }]);
+    fs.rmSync(path.join(dir, 'evidence', 'sub\\x.txt'));
+  }
+  assert.deepEqual(outboxOf(a), []);
+});
+
 test('the root records its own assigned task, and an interrupted or concurrent run converges', () => {
   const { project, spaceOf } = setup({ root: true });
   const rootTask = ['A', 'B', 'C'].find(name => spaceOf(name).role === 'root');
