@@ -5200,10 +5200,11 @@ function historyBlocks(text) {
 }
 /** 기록의 지문이다. 줄을 LF로 이은 UTF-8 바이트의 SHA-256이다. */
 const blockDigest = lines => digest(Buffer.from(lines.join('\n'), 'utf8'));
-// 링크가 아닌 Task 기준 경로 언급이다. 다른 경로의 일부(`../T01/evidence/…`)는 앞 글자로 거른다.
+// 링크가 아닌 Task 기준 경로 언급이다. 근거 폴더 이름 바로 뒤는 / 또는 \이고, 앞에 ./ 또는 .\가 붙어도 된다(앞 꼴은 1번, 경로는 2번 묶음).
+// 다른 경로의 일부(`../T01/evidence/…`·`..\T01\evidence\…`·`x\evidence\…`)는 앞 글자로 거른다.
 // 후보는 공백·괄호·따옴표 전까지(한글 파일 이름 포함), 그 안에서 \를 포함한 ASCII 경로 글자가 끝나는 곳까지, \ 앞의 ASCII 경로 글자가 끝나는 곳까지
 // 셋이다(뒤에 붙은 조사·구두점 제외, 겹치면 하나). 끝의 \는 경로가 아니다(Markdown 줄 끝 강제 줄바꿈).
-const evidenceMention = /(?<![A-Za-z0-9_.\/\\-])(?:\.\/)?((?:evidence|captures)\/[^\s`'"()<>[\]{}|,;*]+)/g;
+const evidenceMention = /(?<![A-Za-z0-9_.\/\\-])(\.[\/\\])?((?:evidence|captures)[\/\\][^\s`'"()<>[\]{}|,;*]+)/g;
 const mentionCandidates = raw => {
   const trim = value => value.replace(/[.\\]+$/, '');
   const whole = raw.replace(/[.:!?\\]+$/, '');
@@ -5211,11 +5212,18 @@ const mentionCandidates = raw => {
 };
 // 비밀 형태 값이다. 기존 Secret Check의 이름 키워드는 보고서 문구(예: Secret Check 결과)에도 걸리므로 값의 형태로 한정한다.
 // 이름 앞에는 다른 이름 글자가 붙어도 된다(DB_PASSWORD, client_secret, access_token).
-// 이름 뒤에는 비밀 접미 key·access key·value(앞에 _·- 허용)와 복수형 s만 붙는다(secretKey, aws_secret_access_key, token_value).
-// 그래서 tokenizer·secretName·secret_check·TOKEN_LIMIT 같은 설정·평가 키는 비밀 이름이 아니다.
+// 이름 뒤에는 이 순서로만 붙는다: 비밀 접미 key·access key·value(앞에 _·- 허용), 복수형 s, 키 재료 base64·base·passphrase·hash·salt,
+// 환경 이름 prod·production·dev·development·test·staging·local(이 둘은 앞에 _·- 필요), 숫자(앞에 _·- 허용).
+// 예: secretKey, aws_secret_access_key, token_value, SECRET_KEY_BASE, PRIVATE_KEY_PASSPHRASE, DB_PASSWORD_PROD, DB_PASSWORD_2, password1.
+// 그래서 tokenizer·secretName·secret_check·TOKEN_LIMIT·passwordless·password_policy 같은 설정·평가 키는 비밀 이름이 아니다.
+const secretSuffix = /(?:[_-]?(?:access[_-]?)?key|[_-]?value)?s?(?:[_-](?:base64|base|passphrase|hash|salt))?(?:[_-](?:prod|production|dev|development|test|staging|local))?(?:[_-]?[0-9]+)?/.source;
 // 값은 placeholder(<…>·*…·${…}·(…)·{…}·[…])로 시작하지 않는 공백 없는 ASCII 8자 이상이다. 그래서 "Secret Check: 0건"·"토큰 336798(누적)" 같은 보고 문구는 걸리지 않는다.
-// token 계열 값은 숫자·쉼표만이면 비밀로 보지 않는다(total_tokens: 12345678 같은 개수 제외). 값 끝의 . ; ) ] }는 값으로 보지 않는다(문장 끝, JSON).
-// 숫자에 다른 기호가 섞이면(1234-5678-9012) 비밀로 본다. 다른 이름은 숫자만인 값도 비밀로 본다.
+const secretAssign = /["']?\s*[:=]\s*["']?(?![<*$({[])/.source;
+const secretValue = /(?:(?!["'`<>])[\x21-\x7e]){8,}/.source;
+// token 계열(이름 뒤 접미를 모두 뺀 이름이 token으로 끝남. ACCESS_TOKEN_PROD 포함) 값은 숫자·쉼표만이면 비밀로 보지 않는다(total_tokens: 12345678 같은 개수 제외). 숫자·쉼표 뒤에 . ; ) ] } * _ | ! ? \만 이어지고
+// 값이 끝나면 그 기호는 값이 아니다(문장 끝, JSON, Markdown 강조·표·줄 끝). 숫자에 다른 기호가 섞이면(1234-5678-9012, 1234.5678, -12345678, 12345678%) 비밀로 본다.
+// 다른 이름은 숫자만인 값도 비밀로 본다.
+const tokenCount = /(?![0-9,]+[.;)\]}*_|!?\\]*(?:["'`<>]|[^\x21-\x7e]|$))/.source;
 const secretPatterns = [
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
   /(?<![A-Za-z0-9])(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,}/,
@@ -5229,8 +5237,8 @@ const secretPatterns = [
   /(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\./,
   /\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@"'<>]+:[^\s/@"'<>]+@/i,
   /\bAuthorization\s*:\s*(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/i,
-  /(?:password|passwd|secret|api[_-]?key|private[_-]?key|credential)(?:[_-]?(?:access[_-]?)?key|[_-]?value)?s?["']?\s*[:=]\s*["']?(?![<*$({[])(?:(?!["'`<>])[\x21-\x7e]){8,}/i,
-  /token(?:[_-]?(?:access[_-]?)?key|[_-]?value)?s?["']?\s*[:=]\s*["']?(?![<*$({[])(?![0-9,]+[.;)\]}]*(?:["'`<>]|[^\x21-\x7e]|$))(?:(?!["'`<>])[\x21-\x7e]){8,}/i,
+  new RegExp(`(?:password|passwd|secret|api[_-]?key|private[_-]?key|credential)${secretSuffix}${secretAssign}${secretValue}`, 'i'),
+  new RegExp(`token${secretSuffix}${secretAssign}${tokenCount}${secretValue}`, 'i'),
 ];
 /**
  * 비밀 검사에 쓸 글이다. UTF-8로 읽히지 않으면(BOM 있는 UTF-16·CP949 캡처 등) latin1로 푼다.
@@ -5389,18 +5397,20 @@ function taskFileAt(dir, parts) {
 /**
  * 형식이 맞지 않는 언급 후보가 실제 항목 이름과 글자 그대로 같은지 본다. 폴더 목록의 이름만 대조하고 그 이름으로 파일을 열지 않는다
  * (장치 이름·대체 스트림 표기를 파일 시스템에 넘기지 않는다). fileOnly면 마지막 항목이 폴더일 때 없는 것으로 본다.
+ * caseless면 대소문자만 다른 이름도 같은 항목으로 본다(`/` 언급의 path-alias와 같은 기준. \가 섞인 언급의 대조에 쓴다).
+ * 다음 단계는 언급 글자가 아니라 찾은 항목의 실제 이름으로 이어 가므로, 대소문자를 구분하는 파일 시스템에서도 중간 폴더가 같다.
  */
-function entryExists(dir, parts, fileOnly = false) {
+function entryExists(dir, parts, fileOnly = false, caseless = false) {
   let current = dir;
   for (const [index, part] of parts.entries()) {
     let entries;
     try { entries = fs.readdirSync(current, { withFileTypes: true }); }
     catch { return false; }
-    const entry = entries.find(item => item.name === part);
+    const entry = entries.find(item => item.name === part) ?? (caseless ? entries.find(item => samePath(item.name, part)) : undefined);
     if (!entry) return false;
     if (index < parts.length - 1 && !entry.isDirectory()) return false;
     if (fileOnly && index === parts.length - 1 && entry.isDirectory()) return false;
-    current = path.join(current, part);
+    current = path.join(current, entry.name);
   }
   return true;
 }
@@ -5474,8 +5484,9 @@ function evidenceList(task) {
     const text = sourceText(found.bytes);
     const scanned = secretText(found.bytes, text);
     if (secretPatterns.some(pattern => pattern.test(scanned))) issue('secret', relative);
+    // 기록 md는 UTF-8로 읽히고 NUL이 없어야 한다. BOM 없는 UTF-16은 UTF-8로 읽혀도 NUL이 끼어 인용을 찾을 수 없다.
     if (['task', 'report'].includes(purpose)) {
-      if (text === null) issue('unreadable', relative);
+      if (text === null || text.includes('\0')) issue('unreadable', relative);
       else texts.push({ record: relative, text });
     }
     return true;
@@ -5498,7 +5509,8 @@ function evidenceList(task) {
   // 인용 증거: 기록 md의 상대 링크와 Task 기준 경로 언급.
   // 링크는 형식·별칭·누락을 issues에 둔다. 언급은 후보마다 형식이 맞고 파일(또는 걸린 항목)이 있을 때만 인용이다.
   // 형식이 맞지 않는 언급 후보가 실제 항목 이름과 같으면 옮길 수 없는 인용이므로 그 기록 md를 path-escape로 둔다.
-  // \가 섞인 언급은 \를 구분자로 읽은 경로나 글자 그대로의 이름에 실제 파일이 있을 때 같다(폴더만 가리키면 건너뛴다).
+  // \가 섞인 언급(앞에 붙은 .\ 포함)은 \를 구분자로 읽은 경로나 글자 그대로의 이름에 실제 파일이 있을 때 같다.
+  // 이름이 대소문자만 다른 실제 파일도 같고, 폴더만 가리키면 건너뛴다.
   for (const { record, text } of texts) {
     for (const line of text.split('\n')) {
       const linkMatches = [...line.matchAll(inlineLink)];
@@ -5517,13 +5529,15 @@ function evidenceList(task) {
         if (!take(found.path, found.parts, found.purpose)) issue('missing', found.path);
       }
       for (const match of line.matchAll(evidenceMention)) {
-        for (const raw of mentionCandidates(match[1])) {
+        // 앞의 .\는 \가 섞인 언급이므로 후보에 남긴다. ./는 지금처럼 뗀다.
+        const mention = match[1] === '.\\' ? match[1] + match[2] : match[2];
+        for (const raw of mentionCandidates(mention)) {
           const found = citedPath(dir, raw, false);
           if (!found) continue;
           if (found.issue) {
             const real = found.path === null ? entryExists(dir, found.parts)
               : Boolean(found.literal) && !inLink(match.index) &&
-                (entryExists(dir, found.parts, true) || entryExists(dir, found.literal, true));
+                (entryExists(dir, found.parts, true, true) || entryExists(dir, found.literal, true, true));
             if (real) { issue('path-escape', record); break; }
             continue;
           }

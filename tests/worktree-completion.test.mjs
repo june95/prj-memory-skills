@@ -696,6 +696,132 @@ test('general setting keys are not secret names, and backslash mentions or UTF-1
   assert.deepEqual(outboxOf(a), []);
 });
 
+test('backslash folder mentions, NUL record md, token end marks and extra secret suffixes follow the evidence rules', () => {
+  const { spaceOf } = setup();
+  const a = spaceOf('A').path;
+  const { dir } = complete(a, 'A');
+  const test = path.join(dir, 'test.md');
+  const base = fs.readFileSync(test, 'utf8');
+  const held = (text, expected) => {
+    put(test, base + text);
+    const out = run(a, 'A');
+    assert.deepEqual(out.result, { status: 'blocked', reasons: ['files'], resultId: null, operation: null, issues: expected },
+      JSON.stringify(out.result));
+    put(test, base);
+    return out;
+  };
+  const recorded = text => {
+    put(test, base + text);
+    const out = run(a, 'A');
+    assert.equal(out.result.status, 'recorded', JSON.stringify(out.result));
+    const record = JSON.parse(recordOf(a, out.result.resultId));
+    fs.rmSync(path.join(a, '.memory', 'worktrees', 'outbox'), { recursive: true });
+    put(test, base);
+    return record;
+  };
+  put(path.join(dir, 'evidence', 'out.txt'), 'out\n');
+  put(path.join(dir, 'evidence', 'run1', 'out.txt'), 'run\n');
+  put(path.join(dir, 'captures', 'a.png'), 'png\n');
+  // 근거 폴더 이름 바로 뒤가 \이거나 앞에 .\가 붙은 언급은 \가 섞인 언급이다. 실제 파일이 있으면 그 기록 md를 path-escape로 둔다.
+  for (const mention of ['evidence\\out.txt', 'captures\\a.png', '.\\evidence\\run1\\out.txt', '.\\evidence/run1/out.txt',
+    '`evidence\\out.txt`', '(captures\\a.png)']) {
+    const out = held(`출력은 ${mention} 참고.\n`, [{ reason: 'path-escape', path: 'test.md' }]);
+    for (const part of ['out.txt', 'a.png', 'run1']) assert.equal(JSON.stringify(out).includes(part), false, mention);
+  }
+  // 이름이 대소문자만 다른 실제 파일을 가리키는 \ 언급도 같다(/만 쓴 언급의 path-alias와 같은 기준).
+  held('출력은 evidence/run1\\OUT.TXT 참고.\n', [{ reason: 'path-escape', path: 'test.md' }]);
+  held('출력은 evidence\\Out.txt 참고.\n', [{ reason: 'path-escape', path: 'test.md' }]);
+  // 중간 폴더 이름만 대소문자가 다른 \ 언급도 같다. 대소문자를 구분하는 파일 시스템에서도 찾은 실제 이름으로 따라간다.
+  for (const mention of ['evidence\\RUN1\\out.txt', '.\\evidence\\Run1\\out.txt', 'evidence/RUN1\\out.txt']) {
+    held(`출력은 ${mention} 참고.\n`, [{ reason: 'path-escape', path: 'test.md' }]);
+  }
+  // \가 이름의 한 글자인 파일(POSIX)을 대소문자만 다르게 언급해도 같다.
+  if (process.platform !== 'win32') {
+    put(path.join(dir, 'evidence', 'sub\\x.txt'), 'literal\n');
+    held('이름 evidence/sub\\X.TXT 참고.\n', [{ reason: 'path-escape', path: 'test.md' }]);
+    fs.rmSync(path.join(dir, 'evidence', 'sub\\x.txt'));
+  }
+  // 파일이 없거나 다른 경로의 일부이면 언급이 아니다.
+  const other = recorded('없는 evidence\\none.txt와 .\\evidence\\run9\\x.txt, 다른 Task의 ..\\T01\\evidence\\out.txt·' +
+    'x\\evidence\\out.txt·../T01/evidence/out.txt·C:\\work\\evidence\\out.txt 참고.\n');
+  assert.equal(other.files.some(item => item.path === 'evidence/out.txt'), false, JSON.stringify(other.files));
+  // /만 쓴 언급과 ./ 꼴은 지금처럼 인용이다.
+  const plain = recorded('출력은 ./evidence/out.txt와 captures/a.png 참고.\n');
+  for (const name of ['evidence/out.txt', 'captures/a.png']) {
+    assert.ok(plain.files.some(item => item.path === name), JSON.stringify(plain.files));
+  }
+  // 참조 정의: 대상 안의 \는 링크 경로의 path-escape 하나, 정의 이름 안의 \ 언급은 기록 md의 path-escape다.
+  held('[r]: ./evidence/run1\\out.txt\n', [{ reason: 'path-escape', path: 'evidence/run1/out.txt' }]);
+  held('[evidence/run1\\out.txt]: ./evidence/run1/out.txt\n', [{ reason: 'path-escape', path: 'test.md' }]);
+  // NUL을 담은 기록 md(ASCII만 있는 BOM 없는 UTF-16LE)는 UTF-8로 읽혀도 unreadable이고 인용을 찾지 않는다.
+  const guide = path.join(dir, 'guide-update.md');
+  fs.writeFileSync(guide, Buffer.from('# Guide\r\n\r\nSee [run](./evidence/out.txt) and evidence/run1/out.txt.\r\n', 'utf16le'));
+  {
+    const out = run(a, 'A');
+    assert.deepEqual(out.result, { status: 'blocked', reasons: ['files'], resultId: null, operation: null,
+      issues: [{ reason: 'unreadable', path: 'guide-update.md' }] }, JSON.stringify(out.result));
+  }
+  fs.rmSync(guide);
+  // token 계열 숫자·쉼표 값 끝의 Markdown·문장 기호는 값이 아니다.
+  const marks = ['**total_tokens: 12345678**', '|total_tokens:12345678|', 'total_tokens: 12345678!', 'total_tokens: 12345678?',
+    'total_tokens: 12345678_', 'total_tokens: 12345678\\', '_tokens: 1,234,567_', '"total_tokens": 12345678}*'].join('\n') + '\n';
+  put(path.join(dir, 'evidence', 'marks.txt'), marks);
+  const markRecord = recorded('[지표](./evidence/marks.txt)\n' + marks);
+  assert.ok(markRecord.files.some(item => item.path === 'evidence/marks.txt'), JSON.stringify(markRecord.files));
+  fs.rmSync(path.join(dir, 'evidence', 'marks.txt'));
+  // 일반 키는 접미 확대 뒤에도 비밀 이름이 아니다. ASCII만 있는 BOM 없는 UTF-16LE 근거는 UTF-8 경로로 읽혀도 비밀이 아니고 바이트는 그대로다.
+  const general = ['"total_tokens": 12345678', 'tokens: 1,234,567', 'tokenizer: cl100k_base', 'secretName: tls-cert-prod',
+    '"token_type_hint": "access_token"', 'secret_check: completed', 'TOKEN_LIMIT=100000000',
+    'passwordless: enabled_by_default', 'password_policy: strong_policy_v2', 'secret_scanning: enabled_everywhere'].join('\n') + '\n';
+  const narrow = Buffer.from(general, 'utf8');
+  const wide = Buffer.from(general.replaceAll('\n', '\r\n'), 'utf16le');
+  put(path.join(dir, 'evidence', 'general.txt'), narrow);
+  put(path.join(dir, 'evidence', 'general-wide.log'), wide);
+  const generalRecord = recorded('[일반](./evidence/general.txt)\n[넓은 일반](./evidence/general-wide.log)\n' + general);
+  for (const [name, bytes] of [['general.txt', narrow], ['general-wide.log', wide]]) {
+    assert.deepEqual(generalRecord.files.find(item => item.path === `evidence/${name}`),
+      { path: `evidence/${name}`, purpose: 'evidence', bytes: bytes.length, sha256: hash(bytes) });
+    fs.rmSync(path.join(dir, 'evidence', name));
+  }
+  // 더한 비밀 접미(키 재료·환경 이름·숫자)의 이름, 숫자·쉼표만이 아닌 token 값, token 계열 밖 이름의 숫자 값은 비밀이다.
+  const value = 'Zq8x' + 'Lm2P' + 'w7rT';
+  const forms = {
+    'key-base.env': `SECRET_KEY_BASE=${value}\n`,
+    'key-base-lower.env': `secret_key_base: ${value}\n`,
+    'digit-sep.env': `DB_PASSWORD_2=${value}\n`,
+    'digit.env': `password1: ${value}\n`,
+    'digit-upper.env': `ADMIN_PASSWORD2=${value}\n`,
+    'env-name.env': `DB_PASSWORD_PROD=${value}\n`,
+    'passphrase.env': `PRIVATE_KEY_PASSPHRASE=${value}\n`,
+    'base64.env': `PRIVATE_KEY_BASE64=${value}\n`,
+    'api-base64.env': `API_KEY_BASE64=${value}\n`,
+    'hash.env': `password_hash: ${value}\n`,
+    'chain.env': `SECRET_KEY_BASE_STAGING_2=${value}\n`,
+    'salt.env': `DB_PASSWORD_SALT=${value}\n`,
+    'env-production.env': `DB_PASSWORD_PRODUCTION=${value}\n`,
+    'env-development.env': `API_KEY_DEVELOPMENT=${value}\n`,
+    'env-test.env': `API_KEY_TEST=${value}\n`,
+    'env-local.env': `SECRET_LOCAL=${value}\n`,
+    'token-env.env': `ACCESS_TOKEN_DEV=${value}\n`,
+    'token-decimal.env': 'session_token: 1234.5678\n',
+    'token-negative.env': 'session_token: -12345678\n',
+    'token-percent.env': 'session_token: 12345678%\n',
+    'token-letters.env': 'session_token: 12345678_abc\n',
+    'secret-mark.env': 'APP_SECRET=12345678!\n',
+  };
+  for (const [name, content] of Object.entries(forms)) {
+    put(path.join(dir, 'evidence', name), content);
+    const out = held(`[값](./evidence/${name})\n`, [{ reason: 'secret', path: `evidence/${name}` }]);
+    assert.equal(JSON.stringify(out).includes(content.split(/[:=]\s*/)[1].trim()), false, name);
+    fs.rmSync(path.join(dir, 'evidence', name));
+  }
+  // 수치형 token 계열 값의 숫자·쉼표만인 꼴은 더한 접미에도 지금처럼 값으로 보지 않는다.
+  put(path.join(dir, 'evidence', 'token-count.txt'), 'ACCESS_TOKEN_PROD: 12345678\ntokens_2: 1,234,567.\n');
+  recorded('[개수](./evidence/token-count.txt)\n');
+  fs.rmSync(path.join(dir, 'evidence', 'token-count.txt'));
+  assert.deepEqual(outboxOf(a), []);
+});
+
 test('the root records its own assigned task, and an interrupted or concurrent run converges', () => {
   const { project, spaceOf } = setup({ root: true });
   const rootTask = ['A', 'B', 'C'].find(name => spaceOf(name).role === 'root');

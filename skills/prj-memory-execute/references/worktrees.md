@@ -1087,8 +1087,8 @@ Task 키 세 값은 [Task 키](#제어-경로와-형식) 형식이며 각각 개
 - 막지 않는 대상(보장 밖):
   - 기록·Git을 일부러 위조·조작하는 행위자.
   - 기록한 뒤의 변경. 옮기기 직전에 [결과 상태](#결과-상태)로 다시 확인한다.
-  - 검사 형태 밖의 비밀 값(token 계열 이름에 숫자·쉼표만 붙은 값, `SECRET_KEY_BASE`·`DB_PASSWORD_2`처럼 허용 접미 밖의 이름 등)과, ASCII로 드러나지 않는 값(압축·암호화된 파일, NUL을 지워도 ASCII 글자가 이어지지 않는 인코딩의 값 등).
-  - `evidence\out.txt`·`.\evidence\run1\out.txt`처럼 근거 폴더 이름 바로 뒤가 `\`인 표기. 언급으로 보지 않으므로 인용도 보류도 하지 않는다.
+  - 검사 형태 밖의 비밀 값(token 계열 이름에 숫자·쉼표만 붙은 값, `DB_PASSWORD_BACKUP`·`SECRET_KEY_ID`처럼 아래 접미 목록 밖의 이름 등)과, ASCII로 드러나지 않는 값(압축·암호화된 파일, NUL을 지워도 ASCII 글자가 이어지지 않는 인코딩의 값 등).
+  - Markdown 이스케이프로 `\`를 겹쳐 쓴 앞 꼴(`.\\evidence\\run1\\out.txt`)의 언급. 근거 폴더 이름 앞이 `\`이므로 언급이 아니다.
   - 결과 내용의 정확성. 기록은 완료 근거와 지문만 확인한다.
 - 보장:
   1. [Git 조회 전제](#git-조회-전제)를 먼저 확인한다. 기록이 끝난 뒤 남는 파일은 제어 폴더 `outbox/` 아래의 새 파일 하나(필요하면 그 폴더)뿐이다. 잠금·이양 기록과 `.memory` 바로 아래의 임시 파일은 [쓰기 관문](#처리-순서)과 같이 잠시 생겼다가 지워진다. Task 기록·history·current·Git을 바꾸지 않는다.
@@ -1159,8 +1159,8 @@ files는 `{path,purpose,bytes,sha256}` 배열이다. path는 Task 폴더 기준 
 - 넣는 파일:
   - `task.md`(`task`).
   - Task 폴더 바로 아래에 있는 [기록 md](conventions.md#working-files)(`report`): 표준 단계 보고 이름의 파일과, Workflow Evidence 열이 상대 링크로 가리키는 md다.
-  - 위 파일들이 [인용](conventions.md#working-files)한 `evidence/`·`captures/` 아래의 파일(`evidence`·`capture`)이다. 상대 링크와 참조 정의, Task 기준 경로(`evidence/…`·`captures/…`) 언급을 본다.
-    - 링크가 아닌 언급은 파일이 있을 때만 인용이다. 경로 후보는 공백·괄호·따옴표 전까지의 글, 그 안에서 `\`를 포함한 ASCII 경로 글자(`A-Z`·`a-z`·`0-9`·`.`·`_`·`/`·`-`·`\`)가 끝나는 곳까지의 글, `\` 앞에서 ASCII 경로 글자가 끝나는 곳까지의 글 셋이다(같으면 하나). 끝의 `.`과 `\`(Markdown 줄 끝 강제 줄바꿈)는 경로가 아니다. 앞에서부터 형식이 맞고 파일이 있는 첫 후보를 쓴다. 그래서 `evidence/results.txt에`·`evidence/run1\out.txt에`의 조사는 경로가 아니다. 형식이 맞지 않는 후보가 폴더 목록의 실제 이름과 글자 그대로 같으면(예: 한글 이름 파일) 옮길 수 없는 인용이므로 그 언급을 담은 기록 md를 `path-escape`로 둔다. 후보에 `\`가 있으면(예: `evidence/run1\out.txt`), `\`를 구분자로 읽은 경로나 글자 그대로의 이름에 실제 파일이 있을 때 같은 `path-escape`다. 링크 대상 안의 `\`는 링크 쪽에서 한 번만 보고하고, 링크 글·제목·참조 정의 이름 안의 `\` 언급은 언급으로 본다. 그 밖에 맞는 후보가 없으면 언급을 건너뛰고 issues에 두지 않는다.
+  - 위 파일들이 [인용](conventions.md#working-files)한 `evidence/`·`captures/` 아래의 파일(`evidence`·`capture`)이다. 상대 링크와 참조 정의, Task 기준 경로(`evidence/…`·`captures/…`) 언급을 본다. 언급은 근거 폴더 이름 바로 뒤가 `/`나 `\`이고, 앞에 `./`나 `.\`가 붙어도 된다(`evidence\out.txt`·`.\evidence/run1/out.txt`). 다른 경로의 일부(`../T01/evidence/…`·`..\T01\evidence\…`·`x\evidence\…`)는 언급이 아니다.
+    - 링크가 아닌 언급은 파일이 있을 때만 인용이다. 경로 후보는 공백·괄호·따옴표 전까지의 글, 그 안에서 `\`를 포함한 ASCII 경로 글자(`A-Z`·`a-z`·`0-9`·`.`·`_`·`/`·`-`·`\`)가 끝나는 곳까지의 글, `\` 앞에서 ASCII 경로 글자가 끝나는 곳까지의 글 셋이다(같으면 하나). 끝의 `.`과 `\`(Markdown 줄 끝 강제 줄바꿈)는 경로가 아니다. 앞에서부터 형식이 맞고 파일이 있는 첫 후보를 쓴다. 그래서 `evidence/results.txt에`·`evidence/run1\out.txt에`의 조사는 경로가 아니다. 형식이 맞지 않는 후보가 폴더 목록의 실제 이름과 글자 그대로 같으면(예: 한글 이름 파일) 옮길 수 없는 인용이므로 그 언급을 담은 기록 md를 `path-escape`로 둔다. 후보나 앞에 붙은 `.\`에 `\`가 있으면(예: `evidence/run1\out.txt`·`evidence\out.txt`·`.\evidence/run1/out.txt`), `\`를 구분자로 읽은 경로나 글자 그대로의 이름에 실제 파일이 있을 때 같은 `path-escape`다. 이름이 대소문자만 다른 실제 파일도 같다(`/`만 쓴 언급이 `path-alias`인 것과 같은 기준). 링크 대상 안의 `\`는 링크 쪽에서 한 번만 보고하고, 링크 글·제목·참조 정의 이름 안의 `\` 언급은 언급으로 본다. 그 밖에 맞는 후보가 없으면 언급을 건너뛰고 issues에 두지 않는다.
 - 넣지 않는 파일: `work/`, 인용하지 않은 파일, Task 폴더 밖의 파일(다른 Task의 보고 포함)과 저장소 파일. 다른 Task를 가리키는 링크는 그 Task의 결과가 다룬다.
   - Task 폴더 안이지만 근거 폴더 밖에 있는 인용(Task 바로 아래의 비기록 파일, `work/` 아래 파일 등)도 넣지 않는다. files는 옮길 근거의 목록일 뿐이다. 여기에 없다는 이유로 Task 폴더의 다른 파일을 지워도 된다는 뜻이 아니다. 수집과 정리는 [작업 파일 정리](commit-check.md#working-file-cleanup)의 보존 규칙을 따로 적용한다.
 - 걸린 파일의 사유(issues):
@@ -1169,11 +1169,11 @@ files는 `{path,purpose,bytes,sha256}` 배열이다. path는 Task 폴더 기준 
 | :--- | :--- |
 | `missing` | 링크로 인용한 증거 파일이 없다. 링크가 아닌 경로 언급은 파일이 있을 때만 인용으로 본다 |
 | `link` | 경로 구성 요소가 링크·junction이거나, 파일이 일반 파일이 아니거나, 하드 링크가 둘 이상이다 |
-| `path-escape` | 근거 폴더를 가리키는 링크 경로가 [요청](#요청)의 path 형식이 아니다(`\` 구분자, 허용 밖 글자, 장치 이름 등). `\`를 `/`로 바꿔 형식이 맞으면 그 경로를, 아니면 그 링크를 담은 기록 md의 경로를 path로 둔다(링크 원문은 옮기지 않는다). Workflow Evidence 링크의 이름이 형식에 맞지 않으면 path는 `task.md`다. 형식에 맞지 않는 이름의 실제 파일을 언급만 한 경우도 같은 사유이고 path는 그 기록 md다. `\`가 섞인 언급이 실제 파일을 가리킬 때도 path는 그 기록 md다(언급은 `\`를 `/`로 바꾼 경로를 쓰지 않는다). 근거 폴더 밖을 가리키는 인용과 폴더 인용은 목록에 넣지 않는다 |
+| `path-escape` | 근거 폴더를 가리키는 링크 경로가 [요청](#요청)의 path 형식이 아니다(`\` 구분자, 허용 밖 글자, 장치 이름 등). `\`를 `/`로 바꿔 형식이 맞으면 그 경로를, 아니면 그 링크를 담은 기록 md의 경로를 path로 둔다(링크 원문은 옮기지 않는다). Workflow Evidence 링크의 이름이 형식에 맞지 않으면 path는 `task.md`다. 형식에 맞지 않는 이름의 실제 파일을 언급만 한 경우도 같은 사유이고 path는 그 기록 md다. `\`가 섞인 언급(앞에 붙은 `.\` 포함)이 실제 파일을 가리킬 때도 path는 그 기록 md다. 이름이 대소문자만 다른 실제 파일도 같다(언급은 `\`를 `/`로 바꾼 경로를 쓰지 않는다). 근거 폴더 밖을 가리키는 인용과 폴더 인용은 목록에 넣지 않는다 |
 | `path-alias` | 인용 경로가 실제 항목 이름과 글자 그대로 같지 않다(대소문자·짧은 이름 등) |
-| `unreadable` | 파일을 읽을 수 없거나 32 MiB를 넘는다. 기록 md가 UTF-8로 읽히지 않아도 같다 |
+| `unreadable` | 파일을 읽을 수 없거나 32 MiB를 넘는다. 기록 md가 UTF-8로 읽히지 않거나 NUL을 담아도 같다(BOM 없는 UTF-16 등). 그 기록 md에서는 인용을 찾지 않는다 |
 | `budget` | `evidence/`·`captures/`의 파일이 합계 100개 또는 20MB(20,000,000바이트, [prj-memory-tidy](bundled/memory-tidy/guide.md)와 같은 10진수)를 넘는다([증거 예산](conventions.md#working-files)). 인용 여부와 관계없이 센다 |
-| `secret` | 비밀 형태 값이 있다: 개인 키 블록, 알려진 토큰 접두어(`ghp_`·`github_pat_`·`glpat-`·`npm_`·`xox?-`·`AKIA`·`ASIA`·`AIza`·`sk-` 등), JWT(`eyJ…`), 사용자 정보가 든 URL, `Authorization: Bearer`·`Basic` 값, 비밀 이름(password·passwd·secret·token·api key·private key·credential)에 `=`·`:`로 붙은 공백 없는 ASCII 8자 이상의 값(placeholder `<…>`·`*…`·`${…}` 등으로 시작하면 제외). 이름 앞에는 다른 이름 글자가 붙어도 같다(`DB_PASSWORD`·`client_secret`·`access_token`). 이름 뒤에는 비밀 접미 `key`·`access key`·`value`(앞에 `_`·`-`를 둘 수 있다)와 복수형 `s`만 붙을 수 있다(`secretKey`·`secret_access_key`·`token_value`·`passwords`). 그래서 `tokenizer`·`secretName`·`secret_check`·`TOKEN_LIMIT`은 비밀 이름이 아니다. token 계열 이름(비밀 접미·복수형을 뺀 이름이 token으로 끝나는 이름, `SECRET_TOKEN` 포함)은 값이 숫자·쉼표만이면 제외한다(`total_tokens: 12345678`·`tokens: 1,234,567`. 값 끝의 `.`·`;`·`)`·`]`·`}`는 값으로 보지 않는다). 숫자에 다른 기호가 섞인 값(`refresh_token=1234-5678-9012`)은 비밀이다. 다른 비밀 이름은 숫자만인 값도 같다. 검사 전에 NUL을 지운다. UTF-8로 읽히지 않는 파일은 latin1로 푼다 |
+| `secret` | 비밀 형태 값이 있다: 개인 키 블록, 알려진 토큰 접두어(`ghp_`·`github_pat_`·`glpat-`·`npm_`·`xox?-`·`AKIA`·`ASIA`·`AIza`·`sk-` 등), JWT(`eyJ…`), 사용자 정보가 든 URL, `Authorization: Bearer`·`Basic` 값, 비밀 이름(password·passwd·secret·token·api key·private key·credential)에 `=`·`:`로 붙은 공백 없는 ASCII 8자 이상의 값(placeholder `<…>`·`*…`·`${…}` 등으로 시작하면 제외). 이름 앞에는 다른 이름 글자가 붙어도 같다(`DB_PASSWORD`·`client_secret`·`access_token`). 이름 뒤에는 다음만 이 순서로 붙을 수 있다: 비밀 접미 `key`·`access key`·`value`(앞에 `_`·`-`를 둘 수 있다), 복수형 `s`, 키 재료 `base64`·`base`·`passphrase`·`hash`·`salt`, 환경 이름 `prod`·`production`·`dev`·`development`·`test`·`staging`·`local`(키 재료와 환경 이름은 앞에 `_`·`-`가 있어야 한다), 숫자(앞에 `_`·`-`를 둘 수 있다). 예: `secretKey`·`secret_access_key`·`token_value`·`passwords`·`SECRET_KEY_BASE`·`PRIVATE_KEY_PASSPHRASE`·`API_KEY_BASE64`·`password_hash`·`DB_PASSWORD_PROD`·`DB_PASSWORD_2`·`password1`. 그래서 `tokenizer`·`secretName`·`secret_check`·`TOKEN_LIMIT`·`passwordless`·`password_policy`·`secret_scanning`은 비밀 이름이 아니다. token 계열 이름(위 접미를 모두 뺀 이름이 token으로 끝나는 이름, `SECRET_TOKEN`·`ACCESS_TOKEN_PROD` 포함)은 값이 숫자·쉼표만이면 제외한다(`total_tokens: 12345678`·`tokens: 1,234,567`·`ACCESS_TOKEN_PROD: 12345678`). 숫자·쉼표 뒤에 `.`·`;`·`)`·`]`·`}`·`*`·`_`·`|`·`!`·`?`·`\`만 이어지고 값이 끝나면 그 기호는 값으로 보지 않는다(`**total_tokens: 12345678**`·`|total_tokens:12345678|`·`total_tokens: 12345678!`). 숫자에 다른 기호가 섞인 값(`refresh_token=1234-5678-9012`)과 소수·음수·`%` 값은 비밀이다. 다른 비밀 이름은 숫자만인 값도 같다. 검사 전에 NUL을 지운다. UTF-8로 읽히지 않는 파일은 latin1로 푼다 |
 
 - issues와 출력에는 Task 기준 경로와 사유만 둔다. 파일 내용·줄·값과 기록 md의 인용 원문은 옮기지 않는다.
 
