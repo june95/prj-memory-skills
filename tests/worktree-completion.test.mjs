@@ -966,3 +966,30 @@ test('another request that meets an interrupted result lock can find the task to
   // 루트 자신의 기록도 Task 기록·history·current를 바꾸지 않는다.
   assert.deepEqual([path.join(dir, 'task.md'), ...memoryFiles].map(file => fs.readFileSync(file)), before);
 });
+
+test('a task history record with a secret-looking value is held before the result is recorded, and the same command records it once fixed', () => {
+  const { spaceOf } = setup();
+  const a = spaceOf('A').path;
+  // 실제 비밀 형태가 아닌 합성 값이다(조각을 잇는다).
+  const value = ['Zq8x', 'Lm2P', 'w7rT', 'k3Vn'].join('');
+  const secret = ['pass', 'word=', value].join('');
+  const clean = `# 2026-01-02\n\n${historyRecord(1, 'registered', 'A')}\n${historyRecord(2, 'done', 'A')}`;
+  const tainted = clean.replace(/- Evidence: 없음\n- Status: 완료\n$/, `- Evidence: ${secret}\n- Status: 완료\n`);
+  assert.notEqual(tainted, clean);
+  complete(a, 'A', { history: tainted });
+  const held = run(a, 'A');
+  expectBlocked(held, ['history-secret']);
+  assert(!JSON.stringify(held.result).includes(value));
+  assert.deepEqual(outboxOf(a), []);
+  // 결과 상태도 같은 사유로 보류한다. 값은 출력에 없다.
+  const listed = resultStatus(['result-status', a]);
+  const itemA = listed.result.results.find(item => sameKey(item.key, T.A.key));
+  assert.deepEqual([itemA.state, itemA.reasons], ['held', ['history-secret']]);
+  assert(!JSON.stringify(listed.result).includes(value));
+  // 다른 Task의 기록은 이 Task의 events가 아니다. 이 Task 기록을 바로잡으면 같은 명령이 기록한다.
+  const other = historyRecord(3, 'done', 'B').replace('- Evidence: 없음', `- Evidence: ${secret}`);
+  put(path.join(a, '.memory', 'history', '2026-01-02.md'), `${clean}\n${other}`);
+  const fixed = run(a, 'A');
+  assert.equal(fixed.result.status, 'recorded', JSON.stringify(fixed.result));
+  assert.equal(outboxOf(a).length, 1);
+});

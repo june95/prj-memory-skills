@@ -5174,7 +5174,7 @@ const resultKeys = ['version', 'resultId', 'rootId', 'batchId', 'workspaceId', '
   'commitOid', 'fromOid', 'noCommitReason', 'files', 'events'];
 // 5부터 모으는 사유의 순서다. 1~4의 사유는 하나로 멈춘다.
 const resultReasonOrder = ['evidence-missing', 'record-check', 'intent-open', 'history-missing', 'pointer-pending', 'commit-mismatch',
-  'commit-unsupported', 'head-missing', 'contract-unreadable', 'files'];
+  'commit-unsupported', 'head-missing', 'contract-unreadable', 'files', 'history-secret'];
 const reportNames = ['reference.md', 'design-guide-update.md', 'implementation.md', 'review.md', 'review-action.md', 'test.md',
   'guide-update.md', 'final-review.md', 'commit.md'];
 const evidenceFolders = { evidence: 'evidence', captures: 'capture' };
@@ -5245,6 +5245,8 @@ const secretPatterns = [
  * 어느 쪽이든 NUL을 지운다. 그래서 UTF-8로도 읽히는 BOM 없는 UTF-16의 ASCII 값도 이어진 글로 본다.
  */
 const secretText = (bytes, text) => (text ?? bytes.toString('latin1')).replaceAll('\0', '');
+/** history 기록 하나(제목 줄부터의 줄 배열)에 근거 목록과 같은 비밀 형태 값이 있는지다. 결과 기록 순서 8과 수집 순서 8이 쓴다. */
+const historySecret = lines => secretPatterns.some(pattern => pattern.test(secretText(null, lines.join('\n'))));
 const recordChecker = path.join(path.dirname(fileURLToPath(import.meta.url)), 'check-task-record.mjs');
 const resultExit = status => ['recorded', 'exists', 'listed'].includes(status) ? 0 : status === 'error' ? 2 : 1;
 const newCache = () => ({ phases: new Map(), tasks: new Map(), docs: new Map() });
@@ -5303,8 +5305,9 @@ function currentPointsTo(memory, taskFile) {
 /**
  * 이 Task의 history 기록이다. 제목이 Task 기록이고 기록 안의 링크가 이 task.md를 가리키는 것만 둔다.
  * 지문은 제목 줄부터 다음 기록 제목 전까지(끝의 빈 줄 제외, 줄 끝 LF)의 UTF-8 바이트다. 읽을 수 없으면 history-unreadable이다.
+ * blocks를 넘기면 고른 기록마다 그 줄 배열을 더한다(비밀 형태 검사용).
  */
-function taskEvents(memory, key, taskFile) {
+function taskEvents(memory, key, taskFile, blocks = null) {
   const folder = path.join(memory, 'history');
   const titles = new Set(taskEventKindsInOrder.map(kind => `task-${kind}-${key.planId}-${key.taskId}`));
   const events = [];
@@ -5313,6 +5316,7 @@ function taskEvents(memory, key, taskFile) {
       if (!titles.has(block.title)) continue;
       if (!linkTargets(block.lines.slice(1), folder).some(target => !target.broken && samePath(target.file, taskFile))) continue;
       events.push({ record: block.record, date: name.slice(0, 10), title: block.title, sha256: blockDigest(block.lines) });
+      blocks?.push(block.lines);
     }
   }
   return events.sort((a, b) => a.record - b.record || (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
@@ -5561,7 +5565,7 @@ function evidenceList(task) {
  * 기록 순서 4~8이다. 아무것도 쓰지 않는다. 1~4의 사유는 Outcome으로 던지고, 5부터는 reasons에 모은다.
  * 사유가 없으면 record(기록 객체)·bytes(기록할 바이트)·resultId를 돌려준다.
  */
-function buildResult(env, key) {
+function buildResult(env, key, seen = {}) {
   const cache = newCache();
   const located = locateTask(env.memory, key, cache);
   if (!located.task) throw blocked('task-unreadable');
@@ -5569,9 +5573,12 @@ function buildResult(env, key) {
   if (task.status !== 'done') throw blocked('not-done');
   const taskFile = path.join(task.dir, 'task.md');
   const reasons = new Set();
+  // 수집 순서 6이 결과 ID 전에 멈춘 경우(사유든 예외든)의 새 완료 대조에 쓴다. 커밋은 완료 근거를 읽은 뒤에만 정한다.
+  seen.revision = task.revision;
 
   // 5. 완료 확인.
   const evidence = completionEvidence(env.project, task);
+  seen.commitOid = evidence ? evidence.commit : undefined;
   let integrationRequired = true, noCommitReason = null, fromOid = null;
   if (!evidence) reasons.add('evidence-missing');
   else if (evidence.commit === null) {
@@ -5583,7 +5590,8 @@ function buildResult(env, key) {
   if (!recordCheckPasses(taskFile)) reasons.add('record-check');
   try { if (lstat(path.join(task.dir, 'work', 'commit-intent.json'))) reasons.add('intent-open'); }
   catch { reasons.add('intent-open'); }
-  const events = taskEvents(env.memory, key, taskFile);
+  const blocks = [];
+  const events = taskEvents(env.memory, key, taskFile, blocks);
   if (events.filter(event => event.title === `task-done-${key.planId}-${key.taskId}`).length !== 1) reasons.add('history-missing');
   if (currentPointsTo(env.memory, taskFile)) reasons.add('pointer-pending');
   if (evidence?.commit) {
@@ -5602,6 +5610,9 @@ function buildResult(env, key) {
   // 7. 근거 목록.
   const listing = evidenceList(task);
   if (listing.issues.length) reasons.add('files');
+
+  // 8. events로 옮길 history 기록의 비밀 형태 검사다(수집 순서 8과 같은 검사). 수집이 루트로 옮기므로 기록 전에 막는다.
+  if (blocks.some(historySecret)) reasons.add('history-secret');
   if (reasons.size) return { reasons: resultReasonOrder.filter(code => reasons.has(code)), issues: listing.issues };
 
   // 9. 결과 ID와 기록.
@@ -5886,11 +5897,13 @@ function collectLocked(ctx, scope, item, entry) {
   const prior = receipts.filter(receipt => sameTask(receipt.task, item.key));
   if (prior.some(receipt => receipt.workspaceId !== item.workspaceId || receipt.batchId !== item.batchId)) throw holdOn('blocked', 'task-conflict');
 
-  // 5·6. 출처를 확인하고 결과를 다시 만든다. 이미 받은 Task면 출처가 없어졌거나 바뀌어도 받은 결과로 보고한다.
-  let env, built;
+  // 5·6. 출처를 확인하고 결과를 다시 만든다. 이미 받은 Task면 출처를 대조하지 못했거나 같은 완료일 때만 받은 결과로 보고한다.
+  // 출처에 받은 결과와 다른 새 완료가 있거나 예상하지 못한 오류(internal)면 원래 보류를 낸다.
+  let env, built, seen = null;
   try {
     env = sourceSpace(scope, item, space);
-    built = rebuildResult(env, item.key);
+    ctx.step('source-checked');
+    built = rebuildResult(env, item.key, value => { seen = value; });
     entry.resultId = built.resultId;
     const verdict = outboxVerdict(readOutbox(env.control), built);
     if (verdict === 'none') throw holdOn('retry', 'unrecorded');
@@ -5898,8 +5911,8 @@ function collectLocked(ctx, scope, item, entry) {
   } catch (caught) {
     if (!prior.length) throw caught;
     const hold = holdOf(caught);
-    const latest = prior.reduce((a, b) => b.receivedAt > a.receivedAt ? b : a);
-    entry.resultId = latest.resultId;
+    if (hold.reasons.includes('internal') || newCompletion(prior, seen)) throw hold;
+    entry.resultId = latestReceipt(prior).resultId;
     throw new Hold('duplicate', hold.status === 'pending' ? ['not-done'] : hold.reasons);
   }
 
@@ -5948,19 +5961,50 @@ function sourceSpace(scope, item, space) {
   return env;
 }
 
-/** 수집 순서 6: 결과를 기록 순서 4~9와 같이 다시 만든다(쓰지 않음). */
-function rebuildResult(env, key) {
+/**
+ * 수집 순서 6: 결과를 기록 순서 4~9와 같이 다시 만든다(쓰지 않음).
+ * observe는 출처 Task를 찾아 완료를 확인한 뒤면 { resultId, revision, commitOid }를 받는다. 결과 ID 전에 멈췄으면(사유든 예외든)
+ * resultId는 null이고, 커밋은 완료 근거를 읽었을 때만 있다. Task를 찾기 전이나 완료가 아니면 부르지 않는다.
+ */
+function rebuildResult(env, key, observe) {
+  const seen = {};
+  const report = resultId => {
+    if (seen.revision !== undefined) observe?.({ resultId, revision: seen.revision, commitOid: seen.commitOid });
+  };
   let built;
   try {
-    built = buildResult(assignedSpace(env, key), key);
+    built = buildResult(assignedSpace(env, key), key, seen);
   } catch (caught) {
     const outcome = outcomeOf(caught);
     if (outcome.reason === 'not-done') throw new Hold('pending');
     if (outcome.reason === 'not-assigned') throw holdOn('blocked', 'source-mismatch');
+    report(null);
     throw holdOn('retry', outcome.reason ?? 'internal');
   }
+  report(built.resultId ?? null);
   if (built.reasons.length) throw new Hold('retry', built.reasons);
   return built;
+}
+
+/** 가장 늦은 수신 기록이다. receivedAt이 나타내는 시각으로 고르고, 같으면 결과 ID 순(수신 기록 목록 순)으로 앞인 기록이다. */
+function latestReceipt(receipts) {
+  const time = receipt => {
+    const value = Date.parse(receipt.receivedAt);
+    return Number.isNaN(value) ? -Infinity : value;
+  };
+  return receipts.reduce((a, b) => time(b) > time(a) ? b : a);
+}
+
+/**
+ * 이미 받은 Task의 출처에 받은 결과와 다른 새 완료가 있는지다(수집 순서 6). 다시 만든 결과 ID가 있으면 받은 결과 ID들과 대조한다.
+ * 결과 ID를 만들기 전에 멈췄으면(사유든 예외든) 출처 Task의 Revision이나 커밋이 가장 늦은 수신 기록과 다른지 본다.
+ * 커밋을 정할 수 없으면 Revision만 본다. 출처 공간이나 Task를 확인하기 전에 멈췄으면(built 없음) false다.
+ */
+function newCompletion(prior, built) {
+  if (!built) return false;
+  if (built.resultId) return !prior.some(receipt => receipt.resultId === built.resultId);
+  const latest = latestReceipt(prior);
+  return built.revision !== latest.revision || built.commitOid !== undefined && built.commitOid !== latest.commitOid;
 }
 
 /** 수신 기록 하나의 형식이다. */
@@ -6014,20 +6058,25 @@ function readSeed(control, item) {
 
 /**
  * 출처 task.md에 루트 Change Log에만 있는 항목(앞뒤 공백을 뺀 줄로 비교)을 출처 Change Log 끝에 덧붙인 내용이다.
- * 덧붙일 항목이 없으면 출처 바이트 그대로다. 출처에 Change Log 절이 없는데 덧붙일 항목이 있으면 null이다.
+ * 덧붙일 항목이 없으면 출처 바이트 그대로다. 병합할 수 없으면 null이다: 어느 쪽에 같은 이름의 실행 상태 `##` 절이 둘 이상이거나
+ * (어느 절을 옮기거나 남길지 정할 수 없다), UTF-8로 읽을 수 없거나, 출처 구조를 읽을 수 없거나, 출처에 Change Log 절이 없는데
+ * 덧붙일 항목이 있다.
  */
 function mergeChangeLog(source, root) {
-  if (!root) return source;
   const logOf = doc => {
-    const heading = doc?.headings.find(item => item.level === 2 && item.title === 'Change Log');
+    const heading = doc.headings.find(item => item.level === 2 && item.title === 'Change Log');
     return heading ? { heading, lines: sectionLines(doc, heading) } : null;
   };
-  const rootText = sourceText(root);
-  const rootLog = rootText === null ? null : logOf(markdownDoc(rootText));
-  if (rootText === null) return null;
   const text = sourceText(source);
   const doc = text === null ? null : markdownDoc(text);
-  if (!doc) return null;
+  if (!doc || repeatsRunSection(doc)) return null;
+  if (!root) return source;
+  const rootText = sourceText(root);
+  if (rootText === null) return null;
+  // 구조를 읽지 못한 루트(닫히지 않은 펜스 등)는 지금처럼 덧붙일 항목이 없다고 본다. 루트에만 있는 글은 keepsRootText가 지킨다.
+  const rootDoc = markdownDoc(rootText);
+  if (rootDoc && repeatsRunSection(rootDoc)) return null;
+  const rootLog = rootDoc ? logOf(rootDoc) : null;
   const log = logOf(doc);
   const have = new Set((log ? log.lines.slice(1) : []).map(line => line.trim()).filter(Boolean));
   const missing = (rootLog ? rootLog.lines.slice(1) : []).filter(line => line.trim() && !have.has(line.trim()));
@@ -6041,6 +6090,11 @@ function mergeChangeLog(source, root) {
 
 // 수집이 출처 것으로 두는 task.md의 실행 상태 절이다. Workflow의 Stage·Applicability 칸은 계약 지문이 대조한다.
 const runSections = new Set(['Workflow', 'Completion Check', 'Progress', 'Change Log']);
+/** 같은 이름의 실행 상태 `##` 절이 둘 이상인지다. 템플릿 밖 구조라 어느 절을 옮기거나 남길지 정할 수 없다. */
+const repeatsRunSection = doc => {
+  const titles = doc.headings.filter(item => item.level === 2 && runSections.has(item.title)).map(item => item.title);
+  return new Set(titles).size !== titles.length;
+};
 
 /**
  * 준비 뒤 루트에서 바뀐 pending task.md를 새 내용으로 바꿔도 루트에만 있는 글을 잃지 않는지 본다.
@@ -6136,6 +6190,9 @@ function planCollect(ctx, item, space, env, built, prior, registry) {
     task: taskKeyOf(item.key), revision: record.revision, commitOid: record.commitOid, result: digest(built.bytes), files, events,
     receivedAt: stampOf(ctx.now) };
   const receiptBytes = Buffer.from(JSON.stringify(receipt, null, 2) + '\n');
+  // 수신 기록의 판독 한도(readReceipts)를 넘으면 쓰지 않는다. 쓴 뒤 읽지 못하면 이후 모든 수집이 receipt-unreadable로 멈추기 때문이다.
+  // 수신 기록은 files마다 지문을 하나 더 적으므로 결과 기록이 한도 안이어도 넘을 수 있다.
+  if (receiptBytes.length > recordLimit) throw holdOn('blocked', 'record-too-large');
   targets.push({ path: `worktrees/receipts/${built.resultId}.json`, before: null, after: digest(receiptBytes), bytes: receiptBytes });
   const registryBytes = Buffer.from(JSON.stringify({ ...registry.value, generation: registry.value.generation + 1 }, null, 2) + '\n');
   targets.push({ path: 'worktrees/registry.json', before: digest(registry.bytes), after: digest(registryBytes), bytes: registryBytes });
@@ -6161,8 +6218,8 @@ function planEvents(ctx, item, env, record, prior, targets, checks) {
     events.push(entry);
     if (known !== null) continue;
     const block = sourceEvent(env.memory, event);
-    // 근거 파일과 같은 비밀 형태 검사다. 걸린 기록은 루트로 옮기지 않는다.
-    if (secretPatterns.some(pattern => pattern.test(secretText(null, block.join('\n'))))) throw holdOn('blocked', 'history-secret');
+    // 근거 파일과 같은 비밀 형태 검사다. 걸린 기록은 루트로 옮기지 않는다. 결과 기록과 수집 순서 6이 먼저 막으므로 이중 확인이다.
+    if (historySecret(block)) throw holdOn('blocked', 'history-secret');
     checks.push(() => sourceEvent(env.memory, event));
     bodies.push({ entry, text: [`title: ${event.title}`, ...block.slice(1), line, ''].join('\n') });
   }

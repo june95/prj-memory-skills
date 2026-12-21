@@ -9,7 +9,7 @@ Project Memory의 인터뷰, 등록, 계획, 실행이 공유하는 계약이다
 | 공통 규칙 | 상세 소유자 | 소비자가 남길 요약 |
 | :--- | :--- | :--- |
 | ID·로컬 경로·상태·활성 위치 | [Paths](#paths), [Task Fields](#task-fields), [State Ownership](#state-ownership) | 실제 대상과 현재/마지막 완료를 구분, 사용자 위치 보존 |
-| 병렬 작업 공간 신원·제어 기록·쓰기·완료 결과 기록·수집 | [Parallel Worktrees](worktrees.md#identity)·[Writes](worktrees.md#writes)·[Result](worktrees.md#result)·[Collection](worktrees.md#collection) | 제어 폴더가 없으면 단일 흐름. 있으면 판별 뒤 모든 `.memory` 쓰기를 쓰기 관문으로 하고, 판별이 막히면 쓰지 않음. 배정 Task는 완료 처리 뒤 결과 기록과 수집 요청, 루트는 실행 시작 때 전체 수집 |
+| 병렬 작업 공간 신원·제어 기록·쓰기·완료 결과 기록·수집 | [Parallel Worktrees](worktrees.md#identity)·[Writes](worktrees.md#writes)·[Result](worktrees.md#result)·[Collection](worktrees.md#collection) | 제어 폴더가 없으면 단일 흐름. 있으면 판별 뒤 모든 `.memory` 쓰기를 쓰기 관문으로 하고, 판별이 막히면 쓰지 않음. 배정 Task는 완료 처리 뒤 결과 기록, 작업 공간은 이어서 그 Task의 수집 요청, 루트는 실행 시작 때 전체 수집 |
 | 작업 파일·증거 예산·완료 시 정리 | [Working Files](#working-files), [Working File Cleanup](commit-check.md#working-file-cleanup) | 작업 파일은 `.memory` 밖 OS 임시 폴더, 재개 상태만 `work/`, 인용 증거는 `evidence/`·`captures/`와 그 합계 예산, `.memory` 안 코드 실행·링크·인증 정보 금지, 완료 때 소유 확인된 작업 항목만 정리, 기록·인용 증거·미확인 항목 보존, 링크 미추적 |
 | 등록·분할·확정 선택 | [Registration and Planning](#registration-and-planning), [Change Boundaries](#change-boundaries) | 계획/등록 구현 금지, 미결정만 질문, 충돌 선택은 한 번 지적 |
 | 단계 선택·단독 실행 경계 | [Workflow](#workflow), [Stage Isolation](#stage-isolation) | 요청한 단계만 수행, 자동 완료/전진 금지 |

@@ -1122,7 +1122,7 @@ Task 키 세 값은 [재개 판정](#판정-요청)과 같이 각각 개별 인�
    - 커밋한 Task는 그 커밋 메시지의 마지막 trailer 블록에 `Plan`·`Phase`·`Task`가 각각 하나이고 Task 키와 같아야 한다. 또 배정 기준 커밋(baseOid)에 이미 들어 있는 커밋이 아니어야 한다(둘 다 `commit-mismatch`. 형식은 [Commit Message Identity](resume.md#commit-message-identity)의 신규 형식). 부모 커밋이 정확히 하나여야 하고(`commit-unsupported`), 실행 HEAD에 포함돼야 한다(`head-missing`). commitOid는 Task 기록의 Commit Hash이고 HEAD가 아니다. 같은 공간의 뒤 Task 커밋이 쌓여도 그대로다.
 6. 이 공간의 기록으로 [계약 지문](#계약-지문)을 계산한다(`contract-unreadable`). 루트 기록과의 대조는 수집 절차가 한다.
 7. [근거 목록](#근거-목록)을 만든다. 걸린 파일이 있으면 `files`이고, 파일마다 사유와 Task 기준 상대 경로를 issues에 둔다. 예산 초과와 폴더 판독 실패처럼 파일 하나에 묶이지 않는 사유는 path가 null이다.
-8. 이 Task의 history 기록으로 events를 만든다.
+8. 이 Task의 history 기록으로 events를 만든다. 기록마다 [근거 목록](#근거-목록)과 같은 비밀 형태 검사를 하고, 걸린 기록이 있으면 `history-secret`이다. 값과 기록 원문은 출력하지 않는다. 수집은 이 기록을 루트로 옮기므로 기록 전에 막는다.
 9. 사유가 있으면 기록하지 않고 `blocked`로 멈춘다. 없으면 [결과 ID](#결과-기록)를 정하고 `outbox/`를 대조한다.
    - 같은 이름의 기록이 있으면 바이트가 같을 때 `exists`, 다를 때 `conflict`다.
    - 같은 Task 키의 다른 기록이 같은 커밋(커밋 없는 완료는 같은 Revision의 커밋 없는 기록)이면 `conflict`다.
@@ -1220,6 +1220,7 @@ files는 `{path,purpose,bytes,sha256}` 배열이다. path는 Task 폴더 기준 
 | `head-missing` | 커밋이 실행 HEAD에 없다. 사용자가 브랜치와 기록을 확인한다 |
 | `contract-unreadable` | 이 공간의 기록으로 계약 지문을 계산할 수 없다 |
 | `files` | [근거 목록](#근거-목록)에 걸린 파일이 있다. issues를 고친 뒤 다시 실행한다 |
+| `history-secret` | 이 Task의 history 기록(events로 옮길 기록)에 비밀 형태 값이 있다(순서 8). 값과 기록 원문은 출력하지 않는다. 그 history 기록을 바로잡은 뒤 같은 `result`를 다시 실행한다 |
 
 ## Collection
 
@@ -1301,11 +1302,17 @@ node "<이 문서가 있는 디렉터리>/worktrees.mjs" collect "<프로젝트 
      - 기록이 없으면 `retry`(`unrecorded`)다. 그 공간에서 `result`를 실행한다.
      - 같은 ID의 다른 바이트면 `blocked`(`changed`)다.
      - 같은 Task·커밋의 다른 기록이면 `blocked`(`conflict`)다.
-   - 이 Task의 수신 기록이 이미 있는데 5·6이 `retry`·`blocked`·`pending`으로 멈추면 받은 결과로 본다. 가장 늦은 수신 기록의 결과 ID로 `duplicate`를 내고, reasons에 멈춘 사유를 둔다(`pending`이면 `not-done`). 수집한 뒤 작업 공간을 지웠거나 옮겼거나 기록을 고친 경우다. 출처가 새 결과를 기록했으면 5·6을 지나 새 결과로 수집한다.
+   - 이 Task의 수신 기록이 이미 있는데 5·6이 `retry`·`blocked`·`pending`으로 멈추면, 출처에 받은 결과와 다른 새 완료가 있는지 본다.
+     - 새 완료: 다시 만든 결과 ID가 이 Task의 받은 결과 ID 어느 것과도 다르다. 결과 ID를 만들기 전에 멈췄으면(출처 Task를 찾아 완료를 확인한 뒤의 사유나 오류. 예: `pointer-pending`·`history-unreadable`) 출처 Task의 Blueprint Revision이나 커밋(커밋 없는 완료는 커밋 없음)이 가장 늦은 수신 기록과 다르다. 이때는 원래 보류(`retry`(`unrecorded`)·`blocked`(`conflict`) 등)를 그대로 낸다. 출처 공간에서 원인을 고친 뒤 다시 수집한다.
+     - 그 밖에는 받은 결과로 본다. 가장 늦은 수신 기록의 결과 ID로 `duplicate`를 내고, reasons에 멈춘 사유를 둔다(`pending`이면 `not-done`). 출처를 대조하지 못했거나(`unreachable`·`source-mismatch`처럼 출처 공간이나 Task를 확인하기 전에 멈춤. Revision이 같은데 완료 근거가 없어 커밋을 정할 수 없는 경우도 같다) 같은 완료로 확인된 경우다. 수집한 뒤 작업 공간을 지웠거나 옮겼거나 같은 완료의 기록을 고친 경우가 이렇다.
+     - 가장 늦은 수신 기록은 receivedAt이 나타내는 시각으로 고른다. 시각이 같으면 결과 ID 글자 순으로 앞인 기록이다.
+     - 사유가 `internal`이면 `duplicate`로 바꾸지 않고 원래 보류를 낸다.
+     - 출처가 새 결과를 기록했으면 5·6을 지나 새 결과로 수집한다.
 7. 수신 기록을 대조한다. 같은 결과 ID의 수신 기록이 있고 그 result 지문이 지금 결과 기록과 같으면 `duplicate`다. 다르면 `blocked`(`receipt-mismatch`)다.
 8. 옮길 내용을 정한다. [옮기는 기록](#옮기는-기록)을 따르며, 걸리면 그 사유로 멈춘다.
 9. 쓴다. [처리 순서](#처리-순서) 5~7과 같다.
-   - journal이 판독 한도를 넘으면 쓰지 않고 `blocked`(`record-too-large`)다. 대상이 516개(256 × 2 + 4)를 넘거나, 대상 경로가 경로 규칙(1,024자 등)에 맞지 않거나, journal이 1 MiB를 넘는 경우다. 쓴 뒤 읽지 못하면 루트의 모든 기록 쓰기가 멈추기 때문이다.
+   - journal이 판독 한도를 넘으면 쓰지 않고 `blocked`(`record-too-large`)다. 대상이 516개(256 × 2 + 4)를 넘거나, 대상 경로가 경로 규칙(1,024자 등)에 맞지 않거나, journal이 1 MiB를 넘는 경우다. 쓴 뒤 읽지 못하면 루트의 모든 기록 쓰기가 멈추기 때문이다. 크기 조건은 앞 두 조건을 지난 journal에는 닿지 않는 안전망이다(대상 516개가 모두 1,024자 경로여도 630,243바이트).
+   - 새 수신 기록이 수신 기록의 판독 한도(1 MiB)를 넘어도 쓰지 않고 `blocked`(`record-too-large`)다. 쓴 뒤 읽지 못하면 이후 모든 수집이 `receipt-unreadable`로 멈추기 때문이다. 수신 기록은 결과의 files마다 지문을 하나 더 적으므로, 결과 기록이 한도 안이어도 넘을 수 있다.
    - journal(`preparing`)을 쓰고 대상마다 pending을 쓴다.
    - 출처 파일과 history 기록의 지문을 다시 대조한다. 다르면 이 요청의 pending과 journal, pending을 쓰려고 새로 만든 빈 폴더를 지우고 잠금을 푼다(`retry`(`source-changed`)). 다른 사유로 멈출 때도 같다.
    - journal을 `prepared`로 바꾸고 순서대로 교체한다. 다 끝나면 `done`으로 바꾸고 잠금을 푼다(`collected`).
@@ -1327,8 +1334,9 @@ node "<이 문서가 있는 디렉터리>/worktrees.mjs" collect "<프로젝트 
       - 이 Task의 이전 수신 기록이 적은 지문이다.
       - 아래 새 내용과 같다.
       - `## Status: pending`이고(루트가 실행하지 않은 사본) 루트에만 있는 글이 없다. 첫 `#`·`##` 제목 앞의 글, `#` 절, 그리고 계약 절·실행 상태 절(Workflow·Completion Check·Progress·Change Log)·`## Status:` 밖의 `##` 절이 새 내용에 같은 글로 있어야 한다. 루트 Revision 뒤 계약 사본 반영을 한 결과가 이 경우다.
-    - 그래서 `pending` 사본의 실행 상태 부분(`## Status:` 줄, Workflow의 Stage·Applicability 밖 칸, Completion Check, Progress)은 출처 것으로 바뀐다. 계약 절은 지문이 같고 Change Log의 루트 항목은 아래처럼 남는다.
-    - 새 내용은 출처 task.md의 바이트다. 루트 Change Log에만 있는 항목은 출처 Change Log 절의 끝에 덧붙인다. 항목은 앞뒤 공백을 뺀 줄로 비교한다. 예를 들면 계약 사본 반영이 옮기지 않은 루트의 Revision 기록이다.
+    - 그래서 `pending` 사본의 실행 상태 부분(`## Status:` 절 전체, Workflow의 Stage·Applicability 밖 칸, Completion Check, Progress)은 출처 것으로 바뀐다. 계약 절은 지문이 같고 Change Log의 루트 항목은 아래처럼 남는다.
+    - 루트나 출처 task.md에 같은 이름의 실행 상태 `##` 절(Workflow·Completion Check·Progress·Change Log)이 둘 이상이면 `local-change`다. 어느 절을 옮기거나 남길지 정할 수 없는 템플릿 밖 구조라서다. 출처 쪽은 [Task 기록 검사](commit-check.md#task-기록-검사)가 같은 절의 중복을 먼저 막으므로, 수집은 결과 기록 사유(`retry`(`record-check`))로 먼저 멈춘다. 이 검사는 이중 확인이다.
+    - 새 내용은 출처 task.md의 바이트다. 루트 Change Log 절에만 있는 항목은 출처 Change Log 절의 끝에 덧붙인다. 항목은 앞뒤 공백을 뺀 줄로 비교한다. 예를 들면 계약 사본 반영이 옮기지 않은 루트의 Revision 기록이다.
     - 출처에 Change Log 절이 없는데 루트에 항목이 있으면 `local-change`다. 계약 절은 지문이 같으므로 루트의 최신 계약이 그대로 남는다.
   - 그 밖의 파일(보고·증거·캡처):
     - 루트에 없으면 만든다. 내용이 같으면 그대로 둔다.
@@ -1339,7 +1347,7 @@ node "<이 문서가 있는 디렉터리>/worktrees.mjs" collect "<프로젝트 
   - 결과의 events마다 루트의 대응 기록을 정한다.
   - 같은 출처(workspaceId·날짜·번호·지문)를 가리키는 기록이 있으면 그 번호를 다시 쓴다. 이 Task의 이전 수신 기록이 그 출처를 적었거나, 루트 history의 기록에 그 출처를 적은 `- Collected From:` 줄이 있는 경우다.
   - 없으면 출처 공간의 그 날짜 history 파일에서 그 기록을 읽는다. 그 기록이 없거나 지문이 다르면 `source-changed`다. 읽을 수 없거나, 본문 형식이 [History](conventions.md#history)와 다르거나, 루트 오늘 파일에 덧붙일 수 없으면(크기 한도 등) `history-unreadable`이다.
-  - 옮길 기록에 [근거 목록](#근거-목록)의 비밀 형태 값이 있으면 `blocked`(`history-secret`)다. 값은 출력하지 않는다. 출처 공간에서 그 기록을 확인한다.
+  - 옮길 기록에 [근거 목록](#근거-목록)의 비밀 형태 값이 있으면 `blocked`(`history-secret`)다. 값은 출력하지 않는다. 출처 공간에서 그 기록을 확인한다. 결과 기록([기록 순서](#기록-순서) 8)과 수집 순서 6이 같은 검사를 먼저 하므로 이 검사는 이중 확인이다.
   - 새 기록은 루트 history의 오늘 파일에 events 순서대로 덧붙인다.
     - 번호는 루트가 정한다(History 도우미 규칙, 전체 최대 + 1). 원문 번호는 옮기지 않는다.
     - 제목과 필드는 원문 그대로 둔다. 끝에 `- Collected From: <workspaceId> <날짜> 기록 <번호> sha256:<지문>`을 더한다.
@@ -1354,7 +1362,7 @@ node "<이 문서가 있는 디렉터리>/worktrees.mjs" collect "<프로젝트 
     - 머리의 `- Status:` 줄 하나를 고친다. Phases 표의 행이 모두 done이면 done, pending이 아닌 행이 있으면 in_progress, 아니면 그대로 둔다.
   - 행이나 줄을 하나로 찾지 못하거나 Phase의 Task 기록을 읽을 수 없으면 `progress-unreadable`이다.
   - 그 밖의 글(Plan Next Step, Phase Progress의 active 등)과 current는 바꾸지 않는다. current에 요약 집계가 있어도 루트가 다음 자기 실행에서 고친다.
-  - 수집으로 Phase가 done이 되어도 [Phase 종료 정리](resume.md#completion)(Shared Environments의 Phase 소유 폴더 정리)는 하지 않는다. 루트의 다음 실행이 사전 점검에서 done인 Phase의 정리 기록을 확인하고, 정리하지 않았으면 그 절차를 하거나 다음 행동으로 보고한다.
+  - 수집으로 Phase가 done이 되어도 [Phase 종료 정리](resume.md#completion)(Shared Environments의 Phase 소유 폴더 정리)는 하지 않는다. 루트의 다음 실행이 [사전 점검](resume.md#점검-범위)에서 done인 Phase의 정리 기록을 확인하고, 정리하지 않았으면 그 절차를 하거나 다음 행동으로 보고한다.
 - 루트 공간의 Task:
   - Task 기록과 history는 이미 루트에 있으므로 옮기지 않는다. 확인(3~7)·계약 대조·진행 집계·수신 기록만 한다.
   - 수신 기록의 files는 출처와 루트의 지문이 같고, events는 같은 번호에 대응한다.
@@ -1398,7 +1406,7 @@ node "<이 문서가 있는 디렉터리>/worktrees.mjs" collect "<프로젝트 
 | status | 뜻 |
 | :--- | :--- |
 | `collected` | 이번 실행이 옮기고 수신 기록을 만들었다. 끊긴 같은 수집을 마친 경우도 포함한다 |
-| `duplicate` | 같은 결과의 수신 기록이 이미 있다. 아무것도 쓰지 않았다(응답을 잃은 재요청 포함). 수집한 뒤 출처를 확인할 수 없거나 출처가 바뀌었으면 reasons에 그 사유가 있다(순서 6) |
+| `duplicate` | 같은 결과의 수신 기록이 이미 있다. 아무것도 쓰지 않았다(응답을 잃은 재요청 포함). 수집한 뒤 출처를 확인할 수 없거나 같은 완료의 기록이 바뀌었으면 reasons에 그 사유가 있다. 출처에 받은 결과와 다른 새 완료가 있으면 `duplicate`가 아니라 원래 보류다(순서 6) |
 | `pending` | Task가 아직 done이 아니다 |
 | `retry` | 아무것도 쓰지 않았다. 원인이 풀리면 같은 명령으로 다시 수집한다. 루트의 다음 전체 수집도 다시 찾는다 |
 | `stale` | 결과의 설계가 루트의 지금 계약보다 낡았다. 아무것도 쓰지 않았다 |
@@ -1414,7 +1422,7 @@ node "<이 문서가 있는 디렉터리>/worktrees.mjs" collect "<프로젝트 
 | `unreachable` | `retry` | registry의 출처 경로를 판독할 수 없다(경로 없음·권한 부족 포함) |
 | `session-active` | `retry` | 출처 공간의 실행 세션이 이 Task를 아직 쥐고 있다. 세션을 놓은 뒤 다시 실행한다 |
 | `unrecorded` | `retry` | 결과 기록이 없다. 출처 공간에서 `result`를 실행한다 |
-| 결과 기록 사유 | `retry` | [기록 결과](#기록-결과)의 순서 4~7 사유(`task-unreadable`·`evidence-missing`·`record-check`·`intent-open`·`history-missing`·`pointer-pending`·`commit-mismatch`·`commit-unsupported`·`head-missing`·`contract-unreadable`·`files`, 판독 오류). 출처 공간에서 원인을 고친다 |
+| 결과 기록 사유 | `retry` | [기록 결과](#기록-결과)의 순서 4~8 사유(`task-unreadable`·`evidence-missing`·`record-check`·`intent-open`·`history-missing`·`pointer-pending`·`commit-mismatch`·`commit-unsupported`·`head-missing`·`contract-unreadable`·`files`·`history-secret`, 판독 오류). 출처 공간에서 원인을 고친다 |
 | `source-changed` | `retry` | 확인한 뒤 출처 근거가 바뀌었다. 출처 공간의 결과 상태를 확인하고 다시 실행한다 |
 | `write-failed` | `retry` | 쓰기 도중 실패했다. 같은 명령으로 다시 실행해 이어 간다 |
 | `contract-changed` | `stale` | 루트의 계약 지문이 결과와 다르다. 출처 공간이 재개 판정과 계약 사본 반영을 거쳐 다시 완료한다 |
@@ -1428,7 +1436,7 @@ node "<이 문서가 있는 디렉터리>/worktrees.mjs" collect "<프로젝트 
 | `path-mismatch` | `blocked` | 출처와 루트의 Task 폴더 상대 경로가 다르다 |
 | `local-change` | `blocked` | 루트의 Task 기록이나 같은 경로의 파일이 출처·준비 때·이전 수신과 다르다(`pending` task.md면 루트에만 있는 글이 있다). 루트 파일을 보존한다 |
 | `history-unreadable` | `blocked` | 옮길 history 기록을 읽을 수 없거나 형식이 다르다 |
-| `history-secret` | `blocked` | 옮길 history 기록에 비밀 형태 값이 있다. 값은 출력하지 않는다 |
-| `record-too-large` | `blocked` | 이 수집의 journal이 판독 한도를 넘는다(순서 9). 근거 파일·기록 md 수나 경로 길이를 줄인다 |
+| `history-secret` | `blocked` | 옮길 history 기록에 비밀 형태 값이 있다(순서 8). 값은 출력하지 않는다. 결과를 다시 만드는 순서 6이 같은 기록을 먼저 검사하므로 결과 기록 사유(`retry`(`history-secret`))로 먼저 멈춘다. 순서 8은 이중 확인이다 |
+| `record-too-large` | `blocked` | 이 수집의 journal이나 새 수신 기록이 판독 한도를 넘는다(순서 9). 근거 파일·기록 md 수나 경로 길이를 줄인다 |
 | `progress-unreadable` | `blocked` | Phase·Plan의 집계 행이나 줄을 하나로 찾을 수 없다 |
 | `owner-unknown`·`external-change`·`recovery-data-missing` | `blocked` | [쓰기 결과](#결과)의 같은 사유다. 잠금·journal·pending을 남긴다 |

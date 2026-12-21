@@ -772,14 +772,20 @@ test('the root re-checks the registered source, its receipts, root-only edits an
   assert.equal(collectOne(project, 'B').result.status, 'collected');
 
   // C: 다른 공간의 같은 Task 수신 기록, 그다음 비밀 형태 값이 든 history 기록. 값은 출력에 없다.
+  // 출처의 result가 기록 전에 막으므로(기록 순서 8), 수집은 결과를 다시 만들 때 같은 사유로 기다린다(수집 순서 6).
   const secret = ['pass', 'word=', 'q'.repeat(12)].join('');
-  complete(c, 'C', { history: historyRecord(1, 'done', 'C').replace('- Evidence: 없음', `- Evidence: ${secret}`) });
+  complete(c, 'C', { history: historyRecord(1, 'done', 'C').replace('- Evidence: 없음', `- Evidence: ${secret}`), record: false });
+  const refused = result(['result', c, ...keyArgs('C')]);
+  assert.deepEqual([refused.exit, refused.result.status, refused.result.reasons], [1, 'blocked', ['history-secret']]);
+  assert(!JSON.stringify(refused.result).includes(secret));
+  const outboxC = path.join(c, '.memory', 'worktrees', 'outbox');
+  assert(!fs.existsSync(outboxC) || fs.readdirSync(outboxC).length === 0, 'no result record');
   const conflict = fakeReceipt('C', { workspaceId: id() });
   held('C', 'blocked', ['task-conflict']);
   fs.rmSync(conflict);
   const before = still();
   const out = collectOne(project, 'C');
-  assert.deepEqual([out.result.status, out.result.reasons], ['blocked', ['history-secret']]);
+  assert.deepEqual([out.result.status, out.result.reasons], ['retry', ['history-secret']]);
   assert(!JSON.stringify(out.result).includes(secret));
   assert.deepEqual(still(), before);
 
@@ -816,4 +822,160 @@ test('a collection whose journal would exceed the read limit is held without wri
   const out = collectOne(a, 'A');
   assert.deepEqual([out.exit, out.result.status, out.result.reasons], [1, 'blocked', ['record-too-large']], JSON.stringify(out.result));
   assert.deepEqual(snapshot(project, { control: true, dirs: true }), before);
+
+  // B: Task 기준 경로는 경로 규칙(1,024자) 안이지만 루트의 `.memory` 기준 대상 경로가 넘는 인용 증거다.
+  const b = pathOf('B');
+  const long = ['evidence', ...['a', 'b', 'c'].map(letter => letter.repeat(250)), `${'d'.repeat(220)}.txt`].join('/');
+  const rootPath = `${folderOf('B')}/${long}`;
+  assert(long.length <= 1024 && rootPath.length > 1024, `${long.length} ${rootPath.length}`);
+  const { dir: dirB } = complete(b, 'B', { record: false });
+  put(path.join(dirB, ...long.split('/')), 'pass 3\n');
+  fs.appendFileSync(path.join(dirB, 'implementation.md'), `\n[긴 근거](./${long})\n`);
+  const recordedB = result(['result', b, ...keyArgs('B')]);
+  assert.equal(recordedB.result.status, 'recorded', JSON.stringify(recordedB.result));
+  const beforeB = snapshot(project, { control: true, dirs: true });
+  const outB = collectOne(b, 'B');
+  assert.deepEqual([outB.exit, outB.result.status, outB.result.reasons], [1, 'blocked', ['record-too-large']], JSON.stringify(outB.result));
+  assert.deepEqual(snapshot(project, { control: true, dirs: true }), beforeB);
+});
+
+test('an already received task with a new completion keeps its hold, while an unverifiable source or the same completion stays a duplicate', () => {
+  const { project, rootId, batchId, spaceOf, pathOf } = setup({ tasks: ['A', 'B', 'C', 'D'] });
+  const [a, b, c, d] = ['A', 'B', 'C', 'D'].map(pathOf);
+  const still = () => snapshot(project, { control: true, dirs: true });
+  const held = (name, status, reasons, hooks) => {
+    const before = still();
+    const out = collectOne(project, name, hooks);
+    assert.deepEqual([out.exit, out.result.status, out.result.reasons], [status === 'duplicate' ? 0 : 1, status, reasons], JSON.stringify(out.result));
+    assert.deepEqual(still(), before, `nothing written for ${name}`);
+    return out.result.results[0];
+  };
+  const receivedOf = name => receiptsOf(project).filter(item => sameKey(item.task, T[name].key));
+  const pointAt = (space, name) => put(path.join(space, '.memory', 'current.md'),
+    `# Current Context\n\n## Active Task\n\n- [${name}](./${folderOf(name)}/task.md)\n`);
+  /** 커밋 없는 완료다. commit 행의 사유가 결과 ID에 들어간다. */
+  const completeWithoutCommit = (space, name, reason) => {
+    const dir = taskDir(space, name);
+    put(path.join(dir, 'task.md'), swap(taskDoc(name), '바꿀 파일이 없어 커밋하지 않았다.', reason));
+    for (const [file, content] of Object.entries(reportFiles(null, name))) put(path.join(dir, ...file.split('/')), content);
+    put(path.join(space, '.memory', 'history', '2026-01-02.md'), `# 2026-01-02\n\n${historyRecord(1, 'done', name)}`);
+    put(path.join(space, '.memory', 'current.md'), '# Current Context\n\n## Active Task\n\n없음\n');
+  };
+
+  // A: 받은 뒤 출처가 새 커밋으로 다시 완료했다. 결과를 기록하기 전에는 원래 보류(unrecorded)이고, 기록하면 새 결과로 모은다.
+  complete(a, 'A');
+  assert.equal(collectOne(project, 'A').result.status, 'collected');
+  const firstA = receiptOf(project, 'A');
+  complete(a, 'A', { record: false });
+  const freshA = held('A', 'retry', ['unrecorded']);
+  assert.notEqual(freshA.resultId, firstA.resultId);
+  assert.equal(result(['result', a, ...keyArgs('A')]).result.status, 'recorded');
+  assert.equal(collectOne(project, 'A').result.status, 'collected');
+  assert.deepEqual(receivedOf('A').map(item => item.resultId).sort(), [firstA.resultId, freshA.resultId].sort());
+
+  // B: 커밋 없는 완료를 받은 뒤 같은 Revision에서 다른 사유로 다시 완료했다. 새 결과 ID가 받은 기록과 같은 Task·커밋 없음이면 conflict다.
+  completeWithoutCommit(b, 'B', '바꿀 파일이 없어 커밋하지 않았다.');
+  assert.equal(result(['result', b, ...keyArgs('B')]).result.status, 'recorded');
+  assert.equal(collectOne(project, 'B').result.status, 'collected');
+  completeWithoutCommit(b, 'B', '다시 확인해도 바꿀 파일이 없어 커밋하지 않았다.');
+  const clashB = held('B', 'blocked', ['conflict']);
+  assert.notEqual(clashB.resultId, receiptOf(project, 'B').resultId);
+
+  // C: 결과 ID를 만들기 전에 멈추면(current가 아직 이 Task) 출처의 커밋을 가장 늦은 수신 기록과 대조한다.
+  complete(c, 'C');
+  assert.equal(collectOne(project, 'C').result.status, 'collected');
+  const firstC = receiptOf(project, 'C');
+  pointAt(c, 'C');
+  assert.equal(held('C', 'duplicate', ['pointer-pending']).resultId, firstC.resultId);
+  // Task를 찾은 뒤 예외로 멈춰도(UTF-8이 아닌 history 파일) 같은 대조다. 같은 완료면 받은 결과, 새 커밋 완료면 원래 보류다.
+  const unreadable = path.join(c, '.memory', 'history', '2026-01-03.md');
+  fs.writeFileSync(unreadable, Buffer.from([0x23, 0x20, 0xff, 0xfe, 0x0a]));
+  assert.equal(held('C', 'duplicate', ['history-unreadable']).resultId, firstC.resultId);
+  complete(c, 'C', { record: false });
+  assert.equal(held('C', 'retry', ['history-unreadable']).resultId, null);
+  fs.rmSync(unreadable);
+  pointAt(c, 'C');
+  assert.equal(held('C', 'retry', ['pointer-pending']).resultId, null);
+
+  // D: 시간대 오프셋이 다른 수신 기록 둘. 글자 순으로는 앞이지만 시각이 늦은 쪽이 가장 늦은 수신 기록이다.
+  const control = path.join(project, '.memory', 'worktrees');
+  const fake = receivedAt => {
+    const value = { version: 1, resultId: id() + id(), rootId, batchId, workspaceId: spaceOf('D').workspaceId, task: T.D.key, revision: 1,
+      commitOid: null, result: hash(Buffer.from(receivedAt)), files: [], events: [], receivedAt };
+    put(path.join(control, 'receipts', `${value.resultId}.json`), JSON.stringify(value, null, 2) + '\n');
+    return value;
+  };
+  fake('2026-01-02T10:00:00+09:00');
+  const later = fake('2026-01-02T02:00:00+00:00');
+  assert.equal(held('D', 'duplicate', ['not-done']).resultId, later.resultId);
+  const away = `${d}-away`;
+  fs.renameSync(d, away);
+  assert.equal(held('D', 'duplicate', ['unreachable']).resultId, later.resultId);
+  fs.renameSync(away, d);
+  // 예상하지 못한 오류(internal)는 받은 결과로 가리지 않는다.
+  const boom = { onStep(name) { if (name === 'source-checked') throw new Error('boom'); } };
+  assert.equal(held('D', 'retry', ['internal'], boom).resultId, null);
+  assert.deepEqual(pendingFiles(project), []);
+});
+
+test('a receipt over the read limit and a task record with repeated run sections are held without writing', () => {
+  const { project, pathOf } = setup({ tasks: ['A', 'B', 'C'] });
+  const [a, b, c] = ['A', 'B', 'C'].map(pathOf);
+  const still = () => snapshot(project, { control: true, dirs: true });
+  const held = (space, name, status, reasons) => {
+    const before = still();
+    const out = collectOne(space, name);
+    assert.deepEqual([out.exit, out.result.status, out.result.reasons], [1, status, reasons], JSON.stringify(out.result));
+    assert.deepEqual(still(), before, `nothing written for ${name}`);
+  };
+
+  // A: 수신 기록의 files 항목은 결과 기록의 항목보다 크다(지문 하나 더). 결과 기록은 판독 한도 안이고 수신 기록은 넘도록
+  // 이름이 긴 기록 md를 둔다. 루트에도 같은 파일을 두어 바뀌는 대상(journal)은 한도 안에 둔다. 빈 보고는 Task 기록 검사가 막는다.
+  const { dir } = complete(a, 'A', { record: false });
+  const extra = Array.from({ length: 2450 }, (_, index) => `r${String(index).padStart(4, '0')}-${'x'.repeat(242)}.md`);
+  for (const name of extra) {
+    put(path.join(dir, name), `# 보고 ${name}\n\n확인했다.\n`);
+    put(path.join(taskDir(project, 'A'), name), `# 보고 ${name}\n\n확인했다.\n`);
+  }
+  const task = path.join(dir, 'task.md');
+  put(task, swap(fs.readFileSync(task, 'utf8'), '| [구현](./implementation.md) |',
+    `| [구현](./implementation.md) ${extra.map((name, index) => `[${index}](./${name})`).join(' ')} |`));
+  const recorded = result(['result', a, ...keyArgs('A')]);
+  assert.equal(recorded.result.status, 'recorded', JSON.stringify(recorded.result));
+  const outbox = fs.readFileSync(path.join(a, '.memory', 'worktrees', 'outbox', `${recorded.result.resultId}.json`));
+  const record = JSON.parse(outbox.toString('utf8'));
+  // 수집이 쓸 수신 기록의 크기다. 루트 기록 번호와 시각만 자리를 채운다.
+  const receiptSize = Buffer.byteLength(JSON.stringify({ version: 1, resultId: record.resultId, rootId: record.rootId, batchId: record.batchId,
+    workspaceId: record.workspaceId, task: record.task, revision: record.revision, commitOid: record.commitOid, result: hash(outbox),
+    files: record.files.map(file => ({ path: file.path, source: file.sha256, sha256: file.sha256 })),
+    events: record.events.map(event => ({ date: event.date, record: event.record, sha256: event.sha256, rootRecord: 9 })),
+    receivedAt: '2026-01-02T10:00:00+09:00' }, null, 2) + '\n');
+  assert(outbox.length <= 1024 * 1024 && receiptSize > 1024 * 1024, `result ${outbox.length} bytes, receipt ${receiptSize} bytes`);
+  held(a, 'A', 'blocked', ['record-too-large']);
+  assert.deepEqual(receiptsOf(project), []);
+
+  // B: 루트 task.md에 같은 이름의 실행 상태 절이 둘이다(두 번째 절에만 루트에서 쓴 글). 어느 절을 남길지 정할 수 없다.
+  complete(b, 'B');
+  const rootB = path.join(taskDir(project, 'B'), 'task.md');
+  const registered = fs.readFileSync(rootB, 'utf8');
+  for (const section of ['## Change Log\n\n- 루트에서만 남긴 항목\n', '## Progress\n\n- 루트에서만 남긴 진행 메모\n']) {
+    put(rootB, `${registered}\n${section}`);
+    held(project, 'B', 'blocked', ['local-change']);
+  }
+  fs.writeFileSync(rootB, registered);
+  assert.equal(collectOne(project, 'B').result.status, 'collected');
+  assertCollected(project, 'B', b);
+
+  // C: registry의 출처 공간이 prepared가 아니면 기다린다.
+  complete(c, 'C');
+  const registryFile = path.join(project, '.memory', 'worktrees', 'registry.json');
+  const stored = fs.readFileSync(registryFile);
+  const value = JSON.parse(stored.toString('utf8'));
+  const spaceC = value.batches.flatMap(batch => batch.spaces).find(space => space.tasks.some(item => sameKey(item.key, T.C.key)));
+  spaceC.state = 'preparing';
+  fs.writeFileSync(registryFile, JSON.stringify(value, null, 2) + '\n');
+  held(project, 'C', 'retry', ['not-prepared']);
+  fs.writeFileSync(registryFile, stored);
+  assert.equal(collectOne(project, 'C').result.status, 'collected');
+  assert.deepEqual(pendingFiles(project), []);
 });
