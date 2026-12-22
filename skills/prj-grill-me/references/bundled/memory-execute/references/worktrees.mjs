@@ -2340,6 +2340,30 @@ const insideFolder = (folder, file) => {
   return Boolean(relative) && !path.isAbsolute(relative) && relative.split(path.sep)[0] !== '..';
 };
 
+// path.resolve에 .. 대신 넘기는 표식이다. 서로게이트 쌍의 앞 절반이 둘 이어진 꼴은 UTF-8로 읽은 글에도 %XX를 푼 글에도 나올 수 없어 실제 이름과 겹치지 않는다.
+// 하나만 쓰면 U+10000~U+103FF 글자의 앞 절반과 겹친다.
+const parentMark = String.fromCharCode(0xd800, 0xd800);
+const parentPart = process.platform === 'win32' ? /(^(?:[a-z]:)?|[\\/])\.\.(?=[\\/]|$)/gi : /(^|\/)\.\.(?=\/|$)/g;
+const rootedPart = process.platform === 'win32' ? /^(?:[a-z]:|[\\/])/i : /^\//;
+
+/**
+ * path.resolve(fromDir, ...parts)와 같은 경로를 길이에 비례하는 시간으로 푼다. path.resolve는 이름 뒤에 ..가 올 때마다 앞의 경로를 모두 다시 읽으므로,
+ * 긴 이름 뒤에 짧은 이름과 ..가 되풀이되면 길이의 제곱이 걸린다. ..를 표식으로 바꿔 넘기고, 푼 경로에서 바로 앞 이름과 함께 지운다.
+ */
+function resolveParts(fromDir, parts) {
+  const marked = parts.map(part => part.replace(parentPart, `$1${parentMark}`));
+  // 드라이브나 구분자로 시작하는 구성 요소가 없으면 한 글로 이어도 결과가 같고, 인자 수 한도에 걸리지 않는다.
+  const file = marked.some(part => rootedPart.test(part)) ? path.resolve(fromDir, ...marked) : path.resolve(fromDir, `./${marked.join('/')}`);
+  if (!file.includes(parentMark)) return file;
+  const root = path.resolve(file, path.sep);
+  const names = [];
+  for (const name of file.slice(root.length).split(path.sep)) {
+    if (name === parentMark) names.pop();
+    else names.push(name);
+  }
+  return (root + names.join(path.sep)).replaceAll(parentMark, '..');
+}
+
 const linkScheme = /^[a-z][a-z0-9+.-]*:/i;
 
 /** 링크 대상 하나를 푼다. 스킴·절대 경로·문서 안 앵커는 null, 풀 수 없는 표기는 broken이다. */
@@ -2347,7 +2371,7 @@ function linkTarget(target, fromDir) {
   if (linkScheme.test(target) || target.startsWith('/') || target.startsWith('#')) return null;
   const hash = target.indexOf('#');
   try {
-    const file = path.resolve(fromDir, ...decodeURIComponent(hash < 0 ? target : target.slice(0, hash)).split('/'));
+    const file = resolveParts(fromDir, decodeURIComponent(hash < 0 ? target : target.slice(0, hash)).split('/'));
     return { raw: target, file, anchor: hash < 0 ? null : decodeURIComponent(target.slice(hash + 1)) };
   } catch {
     return { raw: target, broken: true };
@@ -2357,6 +2381,8 @@ function linkTarget(target, fromDir) {
 const inlineLink = /\]\(\s*<?([^()<>\s]+)>?[^)]*\)/g;
 // 링크 글(대괄호 한 단계까지)과 대상을 함께 읽는 인라인 링크다.
 const fullInlineLink = /\[((?:[^[\]]|\[[^[\]]*\])*)\]\(\s*<?([^()<>\s]+)>?[^)]*\)/g;
+// 두 꼴의 링크는 모두 )로 끝나므로 줄의 마지막 )까지만 찾아도 결과가 같다. 그 뒤까지 찾으면 닫히지 않은 링크의 긴 대상에서 길이의 제곱이 걸린다.
+const linkSearchText = line => line.slice(0, line.lastIndexOf(')') + 1);
 const referenceDefinition = /^ {0,3}\[([^\]]+)\]:[ \t]*<?([^\s<>]+)>?/;
 const referenceLabel = label => label.trim().replace(/\s+/g, ' ').toLowerCase();
 
@@ -2364,7 +2390,7 @@ const referenceLabel = label => label.trim().replace(/\s+/g, ' ').toLowerCase();
 function linkTargets(lines, fromDir) {
   const targets = [];
   for (const line of lines) {
-    for (const match of line.matchAll(inlineLink)) {
+    for (const match of linkSearchText(line).matchAll(inlineLink)) {
       const target = linkTarget(match[1], fromDir);
       if (target) targets.push(target);
     }
@@ -2433,8 +2459,9 @@ function externalDestination(line, start, definitions) {
 /** 선행 선언의 인라인 링크를 읽고, 링크 밖의 글만 돌려준다. */
 function readInlineDeclarations(line, pattern, add, definitions) {
   const re = new RegExp(pattern, 'gd');
+  const searched = linkSearchText(line);
   let rest = '', at = 0, match;
-  while ((match = re.exec(line))) {
+  while ((match = re.exec(searched))) {
     let raw = match.at(-1);
     if (externalAddress(raw)) {
       const destination = externalDestination(line, match.indices.at(-1)[0], definitions);
@@ -2772,7 +2799,7 @@ function contractHashOf(memory, task, after, cache) {
     for (const match of line.matchAll(/\[(CV\d+)\]\(\s*<?([^()<>\s#]+)#common-validation>?\s*\)/g)) {
       let file;
       const cv = { missing: `cv:${match[1]}` };
-      try { file = path.resolve(task.dir, ...decodeURIComponent(match[2]).split('/')); }
+      try { file = resolveParts(task.dir, decodeURIComponent(match[2]).split('/')); }
       catch { return cv; }
       if (path.basename(file) !== 'phase.md' || !insideFolder(phases, file)) return cv;
       const source = sourceDoc(file, cache);
@@ -5202,14 +5229,20 @@ function historyBlocks(text) {
 const blockDigest = lines => digest(Buffer.from(lines.join('\n'), 'utf8'));
 // 링크가 아닌 Task 기준 경로 언급이다. 근거 폴더 이름 바로 뒤는 / 또는 \이고, 앞에 ./ 또는 .\가 붙어도 된다(앞 꼴은 1번, 경로는 2번 묶음).
 // 다른 경로의 일부(`../T01/evidence/…`·`..\T01\evidence\…`·`x\evidence\…`)는 앞 글자로 거른다.
-// 후보는 공백·괄호·따옴표 전까지(한글 파일 이름 포함), 그 안에서 \를 포함한 ASCII 경로 글자가 끝나는 곳까지, \ 앞의 ASCII 경로 글자가 끝나는 곳까지
+// 후보는 공백·괄호·따옴표·백틱·,·;·*·| 전까지(한글 파일 이름 포함), 그 안에서 \를 포함한 ASCII 경로 글자가 끝나는 곳까지, \ 앞의 ASCII 경로 글자가 끝나는 곳까지
 // 셋이다(뒤에 붙은 조사·구두점 제외, 겹치면 하나). 끝의 \는 경로가 아니다(Markdown 줄 끝 강제 줄바꿈).
 const evidenceMention = /(?<![A-Za-z0-9_.\/\\-])(\.[\/\\])?((?:evidence|captures)[\/\\][^\s`'"()<>[\]{}|,;*]+)/g;
-const mentionCandidates = raw => {
-  const trim = value => value.replace(/[.\\]+$/, '');
-  const whole = raw.replace(/[.:!?\\]+$/, '');
-  return [...new Set([whole, trim(/^[A-Za-z0-9._\/\\-]+/.exec(raw)[0]), trim(/^[A-Za-z0-9._\/-]+/.exec(raw)[0])])];
+/** 끝에 이어진 marks 글자를 뗀다. 끝에서부터 한 번만 훑는다. 끝 고정 정규식은 글 중간의 긴 기호 런에서 시작 위치마다 다시 훑어 런 길이의 제곱이 걸린다. */
+const trimMarks = (value, marks) => {
+  let end = value.length;
+  while (end > 0 && marks.includes(value[end - 1])) end--;
+  return value.slice(0, end);
 };
+const mentionCandidates = raw => [...new Set([
+  trimMarks(raw, '.:!?\\'),
+  trimMarks(/^[A-Za-z0-9._\/\\-]+/.exec(raw)[0], '.\\'),
+  trimMarks(/^[A-Za-z0-9._\/-]+/.exec(raw)[0], '.\\'),
+])];
 // 비밀 형태 값이다. 기존 Secret Check의 이름 키워드는 보고서 문구(예: Secret Check 결과)에도 걸리므로 값의 형태로 한정한다.
 // 이름 앞에는 다른 이름 글자가 붙어도 된다(DB_PASSWORD, client_secret, access_token).
 // 이름 뒤에는 이 순서로만 붙는다: 비밀 접미 key·access key·value(앞에 _·- 허용), 복수형 s, 키 재료 base64·base·passphrase·hash·salt,
@@ -5399,24 +5432,35 @@ function taskFileAt(dir, parts) {
 }
 
 /**
- * 형식이 맞지 않는 언급 후보가 실제 항목 이름과 글자 그대로 같은지 본다. 폴더 목록의 이름만 대조하고 그 이름으로 파일을 열지 않는다
+ * 형식이 맞지 않는 언급 후보가 실제 항목에 닿는지 본다. 폴더 목록의 이름만 대조하고 그 이름으로 파일을 열지 않는다
  * (장치 이름·대체 스트림 표기를 파일 시스템에 넘기지 않는다). fileOnly면 마지막 항목이 폴더일 때 없는 것으로 본다.
- * caseless면 대소문자만 다른 이름도 같은 항목으로 본다(`/` 언급의 path-alias와 같은 기준. \가 섞인 언급의 대조에 쓴다).
+ * 단계마다 글자 그대로 같은 항목이 있으면 그 항목만 따라간다. 없고 caseless면 대소문자만 다른 항목을 모두 시도해 하나라도 닿으면 있는 것이다
+ * (`/` 언급의 path-alias와 같은 기준. \가 섞인 언급의 대조에 쓴다). 목록을 읽지 못한 갈래는 닿지 않은 것으로 본다.
  * 다음 단계는 언급 글자가 아니라 찾은 항목의 실제 이름으로 이어 가므로, 대소문자를 구분하는 파일 시스템에서도 중간 폴더가 같다.
+ * caseless면 이름 바로 뒤에 #·?가 이어지는 파일에도 닿은 것이다(뒤는 줄 번호 같은 조각이고, 이름 자체에도 #·?가 들 수 있다). skip은 부르는 쪽이 따로 보는 경로다.
+ * #·?마다 끊은 이름을 찾지 않고 목록의 이름마다 그 길이에서만 대조하므로, #·?가 길게 이어져도 길이의 제곱이 걸리지 않는다.
  */
-function entryExists(dir, parts, fileOnly = false, caseless = false) {
-  let current = dir;
-  for (const [index, part] of parts.entries()) {
+function entryExists(dir, parts, fileOnly = false, caseless = false, skip = null) {
+  const reaches = (folder, index) => {
     let entries;
-    try { entries = fs.readdirSync(current, { withFileTypes: true }); }
+    try { entries = fs.readdirSync(folder, { withFileTypes: true }); }
     catch { return false; }
-    const entry = entries.find(item => item.name === part) ?? (caseless ? entries.find(item => samePath(item.name, part)) : undefined);
-    if (!entry) return false;
-    if (index < parts.length - 1 && !entry.isDirectory()) return false;
-    if (fileOnly && index === parts.length - 1 && entry.isDirectory()) return false;
-    current = path.join(current, entry.name);
-  }
-  return true;
+    const part = parts[index];
+    const named = text => {
+      const exact = entries.filter(item => item.name === text);
+      return exact.length || !caseless ? exact : entries.filter(item => samePath(item.name, text));
+    };
+    const cut = item => {
+      const text = part.slice(0, item.name.length);
+      return /[#?]/.test(part.charAt(text.length)) && samePath(item.name, text) && !item.isDirectory() && named(text).includes(item) &&
+        [...parts.slice(0, index), text].join('/') !== skip;
+    };
+    if (caseless && entries.some(cut)) return true;
+    const matches = named(part);
+    if (index === parts.length - 1) return matches.some(item => !fileOnly || !item.isDirectory());
+    return matches.some(item => item.isDirectory() && reaches(path.join(folder, item.name), index + 1));
+  };
+  return reaches(dir, 0);
 }
 
 /** `evidence/`·`captures/`의 파일 수와 바이트 합이다. 링크는 따라가지 않고 한 항목으로 센다. */
@@ -5448,26 +5492,30 @@ function evidenceBudgetOf(dir) {
 /**
  * 인용 표기 하나를 Task 폴더 기준 근거 경로로 푼다. 근거 폴더 밖이면 null, 형식이 틀리면 {issue}다.
  * 형식이 틀린 경로는 보고 원문이라 출력하지 않는다(path null. 부르는 쪽이 인용을 담은 기록 md 경로로 바꾼다).
+ * #·? 뒤는 조각·질의라 뺀다. whole이면 빼지 않는다(\가 섞인 언급의 이름에 #·?가 들었는지 볼 때).
  */
-function citedPath(dir, raw, linked) {
+function citedPath(dir, raw, linked, whole = false) {
   if (linkScheme.test(raw) || raw.startsWith('/') || raw.startsWith('#')) return null;
-  let text = raw.split('#')[0].split('?')[0];
+  let text = whole ? raw : raw.split('#')[0].split('?')[0];
   if (linked) {
     try { text = decodeURIComponent(text); }
     catch { return null; }
   }
   if (!text) return null;
   const slashed = text.replaceAll('\\', '/');
-  const file = path.resolve(dir, ...slashed.split('/'));
+  // whole이면 나누지 않고 푼다. 나눠 풀면 Windows에서 C:x 꼴 이름이 드라이브로 읽힌다.
+  const file = resolveParts(dir, whole ? [slashed] : slashed.split('/'));
   if (!insideFolder(dir, file)) return null;
   const parts = path.relative(dir, file).split(path.sep);
   const folder = Object.keys(evidenceFolders).find(name => samePath(name, parts[0]));
   if (!folder || parts.length < 2) return null;
   const relative = parts.join('/');
-  if (!relativeParts(relative)) return { issue: 'path-escape', path: null, parts };
-  if (parts[0] !== folder) return { issue: 'path-alias', path: relative };
-  // \가 섞인 인용이다. 링크는 / 경로(path)를 보고하고, 언급은 parts(\를 구분자로 읽은 경로)와 literal(글자 그대로의 이름)로 실제 파일을 대조한다.
-  if (slashed !== text) return { issue: 'path-escape', path: relative, parts, literal: text.split('/') };
+  // \가 섞인 인용이면 literal(글자 그대로의 이름)을 함께 돌려준다. 링크는 path를 보고하고, 언급은 이름 형식과 관계없이
+  // parts(\를 구분자로 읽은 경로)와 literal로 실제 파일을 대조한다.
+  const literal = slashed === text ? null : text.split('/');
+  if (!relativeParts(relative)) return { issue: 'path-escape', path: null, parts, literal };
+  if (parts[0] !== folder) return { issue: 'path-alias', path: relative, parts, literal };
+  if (literal) return { issue: 'path-escape', path: relative, parts, literal };
   return { path: relative, parts, purpose: evidenceFolders[folder] };
 }
 
@@ -5513,11 +5561,14 @@ function evidenceList(task) {
   // 인용 증거: 기록 md의 상대 링크와 Task 기준 경로 언급.
   // 링크는 형식·별칭·누락을 issues에 둔다. 언급은 후보마다 형식이 맞고 파일(또는 걸린 항목)이 있을 때만 인용이다.
   // 형식이 맞지 않는 언급 후보가 실제 항목 이름과 같으면 옮길 수 없는 인용이므로 그 기록 md를 path-escape로 둔다.
-  // \가 섞인 언급(앞에 붙은 .\ 포함)은 \를 구분자로 읽은 경로나 글자 그대로의 이름에 실제 파일이 있을 때 같다.
-  // 이름이 대소문자만 다른 실제 파일도 같고, 폴더만 가리키면 건너뛴다.
+  // \가 섞인 언급(앞에 붙은 .\ 포함)은 이름 형식과 관계없이 \를 구분자로 읽은 경로나 글자 그대로의 이름에 실제 파일이 있을 때 같다.
+  // 이름이 대소문자만 다른 실제 파일도 같고(여럿이면 하나라도 파일에 닿을 때), 폴더만 가리키면 건너뛴다
+  // (형식이 맞지 않는 이름이 글자 그대로 같으면 위 규칙대로 폴더여도 걸린다).
+  // 이름에도 #·?가 들 수 있으므로 \가 섞인 언급은 #·? 뒤를 빼지 않은 글로도 파일을 찾는다. 뺀 글이 형식에 맞는 / 경로면 그 경로는 / 언급으로 본다.
+  const reachesFile = (item, skip) => entryExists(dir, item.parts, true, true, skip) || entryExists(dir, item.literal, true, true, skip);
   for (const { record, text } of texts) {
     for (const line of text.split('\n')) {
-      const linkMatches = [...line.matchAll(inlineLink)];
+      const linkMatches = [...linkSearchText(line).matchAll(inlineLink)];
       const links = linkMatches.map(match => match[1]);
       // 링크 대상의 글자 범위다. \가 섞인 링크는 링크 쪽이 / 경로로 보고하므로, 같은 글을 언급으로 한 번 더 보고하지 않는다.
       // 링크 글·제목·참조 정의의 이름은 대상이 아니므로 그 안의 \ 언급은 언급으로 본다.
@@ -5535,13 +5586,14 @@ function evidenceList(task) {
       for (const match of line.matchAll(evidenceMention)) {
         // 앞의 .\는 \가 섞인 언급이므로 후보에 남긴다. ./는 지금처럼 뗀다.
         const mention = match[1] === '.\\' ? match[1] + match[2] : match[2];
+        const linked = mention.includes('\\') && inLink(match.index);
         for (const raw of mentionCandidates(mention)) {
           const found = citedPath(dir, raw, false);
+          const whole = !linked && raw.includes('\\') && /[#?]/.test(raw) ? citedPath(dir, raw, false, true) : null;
+          if (whole && reachesFile(whole, found && !found.literal ? found.path : null)) { issue('path-escape', record); break; }
           if (!found) continue;
           if (found.issue) {
-            const real = found.path === null ? entryExists(dir, found.parts)
-              : Boolean(found.literal) && !inLink(match.index) &&
-                (entryExists(dir, found.parts, true, true) || entryExists(dir, found.literal, true, true));
+            const real = (found.path === null && entryExists(dir, found.parts)) || (found.literal && !linked && reachesFile(found));
             if (real) { issue('path-escape', record); break; }
             continue;
           }

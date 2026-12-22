@@ -250,13 +250,42 @@ function expectBlocked(out, reasons, issues = []) {
   assert.equal(out.exit, 1);
 }
 
-/** 실행 파일로 부른다. 출력은 JSON 한 줄이어야 한다. */
-function cli(...args) {
-  const out = spawnSync(process.execPath, [helperSource, ...args], { cwd: fx.base, env: fx.env, encoding: 'utf8', windowsHide: true, timeout: 120000 });
+/** 실행 파일로 부른다. 출력은 JSON 한 줄이어야 한다. 제한 시간(ms)을 넘기면 프로세스를 끝내고 실패한다. */
+function cliWithin(timeout, ...args) {
+  const out = spawnSync(process.execPath, [helperSource, ...args], { cwd: fx.base, env: fx.env, encoding: 'utf8', windowsHide: true, timeout });
   assert.ifError(out.error);
   const lines = out.stdout.split('\n');
   assert.equal(lines.length, 2, 'one JSON line: ' + out.stdout + out.stderr);
   return { exit: out.status, result: JSON.parse(lines[0]) };
+}
+const cli = (...args) => cliWithin(120000, ...args);
+
+/**
+ * 완료한 Task의 test.md 끝에 글을 더해 result를 실행하고 test.md를 되돌린다. held는 files 보류와 그 issues를 대조한다.
+ * recorded는 기록된 결과를 돌려주고, 다음 경우가 같은 결과 ID와 부딪치지 않게 outbox를 지운다.
+ */
+function recordChecks(space, name) {
+  const test = path.join(taskDir(space, name), 'test.md');
+  const base = fs.readFileSync(test, 'utf8');
+  const resultWith = text => {
+    put(test, base + text);
+    const out = run(space, name);
+    put(test, base);
+    return out;
+  };
+  const held = (text, expected) => {
+    const out = resultWith(text);
+    expectBlocked(out, ['files'], expected);
+    return out;
+  };
+  const recorded = text => {
+    const out = resultWith(text);
+    assert.equal(out.result.status, 'recorded', JSON.stringify(out.result));
+    const record = JSON.parse(recordOf(space, out.result.resultId));
+    fs.rmSync(path.join(space, '.memory', 'worktrees', 'outbox'), { recursive: true });
+    return record;
+  };
+  return { held, recorded };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -601,25 +630,7 @@ test('general setting keys are not secret names, and backslash mentions or UTF-1
   const { spaceOf } = setup();
   const a = spaceOf('A').path;
   const { dir } = complete(a, 'A');
-  const test = path.join(dir, 'test.md');
-  const base = fs.readFileSync(test, 'utf8');
-  const held = (text, expected) => {
-    put(test, base + text);
-    const out = run(a, 'A');
-    assert.deepEqual(out.result, { status: 'blocked', reasons: ['files'], resultId: null, operation: null, issues: expected },
-      JSON.stringify(out.result));
-    put(test, base);
-    return out;
-  };
-  const recorded = text => {
-    put(test, base + text);
-    const out = run(a, 'A');
-    assert.equal(out.result.status, 'recorded', JSON.stringify(out.result));
-    const record = JSON.parse(recordOf(a, out.result.resultId));
-    fs.rmSync(path.join(a, '.memory', 'worktrees', 'outbox'), { recursive: true });
-    put(test, base);
-    return record;
-  };
+  const { held, recorded } = recordChecks(a, 'A');
   // 설정·평가 출력의 일반 키는 비밀 이름이 아니다: 접미가 비밀 접미가 아니거나, token 계열 값이 숫자·쉼표만이다.
   // JSON·문장 끝의 } . ;는 값이 아니다.
   const general = [
@@ -700,25 +711,7 @@ test('backslash folder mentions, NUL record md, token end marks and extra secret
   const { spaceOf } = setup();
   const a = spaceOf('A').path;
   const { dir } = complete(a, 'A');
-  const test = path.join(dir, 'test.md');
-  const base = fs.readFileSync(test, 'utf8');
-  const held = (text, expected) => {
-    put(test, base + text);
-    const out = run(a, 'A');
-    assert.deepEqual(out.result, { status: 'blocked', reasons: ['files'], resultId: null, operation: null, issues: expected },
-      JSON.stringify(out.result));
-    put(test, base);
-    return out;
-  };
-  const recorded = text => {
-    put(test, base + text);
-    const out = run(a, 'A');
-    assert.equal(out.result.status, 'recorded', JSON.stringify(out.result));
-    const record = JSON.parse(recordOf(a, out.result.resultId));
-    fs.rmSync(path.join(a, '.memory', 'worktrees', 'outbox'), { recursive: true });
-    put(test, base);
-    return record;
-  };
+  const { held, recorded } = recordChecks(a, 'A');
   put(path.join(dir, 'evidence', 'out.txt'), 'out\n');
   put(path.join(dir, 'evidence', 'run1', 'out.txt'), 'run\n');
   put(path.join(dir, 'captures', 'a.png'), 'png\n');
@@ -735,19 +728,44 @@ test('backslash folder mentions, NUL record md, token end marks and extra secret
   for (const mention of ['evidence\\RUN1\\out.txt', '.\\evidence\\Run1\\out.txt', 'evidence/RUN1\\out.txt']) {
     held(`출력은 ${mention} 참고.\n`, [{ reason: 'path-escape', path: 'test.md' }]);
   }
+  // 이름이 근거 경로의 형식에 맞지 않거나(한글, _·.으로 시작, +·#·?) ..를 거쳐도 같다. 이름 뒤에 #·?로 줄 번호 등을 붙여도 같다.
+  // ?는 Windows 파일 이름에 쓸 수 없다. U+10348은 UTF-16 앞 절반이 경로를 풀 때 쓰는 표식의 글자와 같다.
+  const query = process.platform === 'win32' ? [] : ['why?.txt'];
+  const odd = [['run1', '결과.txt'], ['run1', '_build.log'], ['run1', 'a+b.txt'], ['.cache', 'x.txt'], ['run1', 'issue#3.txt'], ['C#', 'build.log'], ['run1', '\u{10348}.txt'],
+    ...query.map(name => ['run1', name])].map(parts => path.join(dir, 'evidence', ...parts));
+  for (const file of odd) put(file, 'odd\n');
+  fs.mkdirSync(path.join(dir, 'evidence', 'run1', '폴더'));
+  for (const mention of ['evidence\\Run1\\결과.txt', 'evidence/RUN1\\_build.log', 'evidence\\run1\\A+B.txt', '.\\evidence\\.Cache\\x.txt',
+    'evidence\\..\\Evidence\\run1\\out.txt', 'evidence\\Run1\\issue#3.txt', '.\\evidence/c#/build.log', ...query.map(name => 'evidence\\Run1\\' + name),
+    'evidence\\C#\\build.log#L10', 'evidence\\Run1\\ISSUE#3.txt?raw=1#L3/4', 'evidence\\Run1\\결과.txt#L3/../x',
+    'evidence/run1/결과.txt#L3', 'evidence/run1/결과.txt?raw', 'evidence\\Run1\\\u{10348}.txt', 'evidence/run1/\u{10348}.txt']) {
+    held(`출력은 ${mention} 참고.\n`, [{ reason: 'path-escape', path: 'test.md' }]);
+  }
+  // 링크 대상의 \는 링크 쪽이 #·? 앞까지의 경로로 한 번만 보고한다.
+  held('[출력](evidence\\run1\\issue#3.txt)\n', [{ reason: 'path-escape', path: 'evidence/run1/issue' }]);
+  // 파일이 없거나 폴더를 가리키면 걸리지 않는다. /만 쓴 언급은 #·? 앞까지만 본다.
+  recorded('없는 evidence\\Run1\\없음.txt, evidence\\run1\\none#3.txt, evidence\\run1\\issue#3.txtx, 폴더 evidence\\Run1\\폴더, evidence\\C#, evidence\\c##L3, ' +
+    '/ 언급 evidence/run1/issue#3.txt 참고.\n');
+  // #·? 앞까지의 글이 다른 파일의 경로여도 \로 이어진 실제 파일이 있으면 걸린다.
+  put(path.join(dir, 'evidence', 'C'), 'other\n');
+  held('출력은 evidence/C#\\build.log 참고.\n', [{ reason: 'path-escape', path: 'test.md' }]);
+  for (const file of [...odd, path.join(dir, 'evidence', 'C')]) fs.rmSync(file);
   // \가 이름의 한 글자인 파일(POSIX)을 대소문자만 다르게 언급해도 같다.
   if (process.platform !== 'win32') {
-    put(path.join(dir, 'evidence', 'sub\\x.txt'), 'literal\n');
-    held('이름 evidence/sub\\X.TXT 참고.\n', [{ reason: 'path-escape', path: 'test.md' }]);
-    fs.rmSync(path.join(dir, 'evidence', 'sub\\x.txt'));
+    for (const [name, mention] of [['sub\\x.txt', 'sub\\X.TXT'], ['sub\\결과.txt', 'sub\\결과.txt'], ['sub\\결과.txt', 'SUB\\결과.txt'],
+      ['sub\\issue#3.txt', 'sub\\issue#3.txt#L3']]) {
+      put(path.join(dir, 'evidence', name), 'literal\n');
+      held(`이름 evidence/${mention} 참고.\n`, [{ reason: 'path-escape', path: 'test.md' }]);
+      fs.rmSync(path.join(dir, 'evidence', name));
+    }
   }
   // 파일이 없거나 다른 경로의 일부이면 언급이 아니다.
   const other = recorded('없는 evidence\\none.txt와 .\\evidence\\run9\\x.txt, 다른 Task의 ..\\T01\\evidence\\out.txt·' +
     'x\\evidence\\out.txt·../T01/evidence/out.txt·C:\\work\\evidence\\out.txt 참고.\n');
   assert.equal(other.files.some(item => item.path === 'evidence/out.txt'), false, JSON.stringify(other.files));
-  // /만 쓴 언급과 ./ 꼴은 지금처럼 인용이다.
-  const plain = recorded('출력은 ./evidence/out.txt와 captures/a.png 참고.\n');
-  for (const name of ['evidence/out.txt', 'captures/a.png']) {
+  // /만 쓴 언급과 ./ 꼴은 지금처럼 인용이다. \가 #·? 뒤에만 있어도 같다.
+  const plain = recorded('출력은 ./evidence/out.txt와 captures/a.png, evidence/run1/out.txt#a\\b 참고.\n');
+  for (const name of ['evidence/out.txt', 'captures/a.png', 'evidence/run1/out.txt']) {
     assert.ok(plain.files.some(item => item.path === name), JSON.stringify(plain.files));
   }
   // 참조 정의: 대상 안의 \는 링크 경로의 path-escape 하나, 정의 이름 안의 \ 언급은 기록 md의 path-escape다.
@@ -795,6 +813,8 @@ test('backslash folder mentions, NUL record md, token end marks and extra secret
     'passphrase.env': `PRIVATE_KEY_PASSPHRASE=${value}\n`,
     'base64.env': `PRIVATE_KEY_BASE64=${value}\n`,
     'api-base64.env': `API_KEY_BASE64=${value}\n`,
+    // 뒤에 환경 이름이 붙으면 base와 숫자 64로는 맞지 않는다. base64 선택지만 이 이름을 찾는다.
+    'base64-prod.env': `SECRET_KEY_BASE64_PROD=${value}\n`,
     'hash.env': `password_hash: ${value}\n`,
     'chain.env': `SECRET_KEY_BASE_STAGING_2=${value}\n`,
     'salt.env': `DB_PASSWORD_SALT=${value}\n`,
@@ -820,6 +840,114 @@ test('backslash folder mentions, NUL record md, token end marks and extra secret
   recorded('[개수](./evidence/token-count.txt)\n');
   fs.rmSync(path.join(dir, 'evidence', 'token-count.txt'));
   assert.deepEqual(outboxOf(a), []);
+});
+
+test('a backslash mention follows an exact name only, and otherwise every entry that differs only in case', t => {
+  // 대소문자를 구분하는 폴더다. Windows는 폴더별 설정을 켠다.
+  const cased = folder => {
+    fs.mkdirSync(folder, { recursive: true });
+    if (process.platform === 'win32') spawnSync('fsutil.exe', ['file', 'setCaseSensitiveInfo', folder, 'enable'], { windowsHide: true });
+  };
+  const names = ['Run', 'run'];
+  const probe = path.join(fx.base, `cased${++fx.counter}`);
+  cased(probe);
+  for (const name of names) fs.mkdirSync(path.join(probe, name), { recursive: true });
+  if (fs.readdirSync(probe).length !== 2) {
+    t.skip('no case-sensitive folder on this machine');
+    return;
+  }
+  const { spaceOf } = setup();
+  const a = spaceOf('A').path;
+  const { dir } = complete(a, 'A');
+  const { held, recorded } = recordChecks(a, 'A');
+  const evidence = path.join(dir, 'evidence');
+  const mention = text => `출력은 ${text} 참고.\n`;
+  const escape = [{ reason: 'path-escape', path: 'test.md' }];
+  // 두 폴더에 같은 두 이름을 같은 순서로 만들고 파일이 있는 쪽만 바꾼다. 그래서 목록이 이름으로 정해지든 만든 순서로 정해지든, 한쪽은 파일에 닿지 않는 항목이 먼저다.
+  // p1·p2는 중간 폴더 두 단계(다른 쪽은 빈 폴더), q1·q2는 마지막 이름(다른 쪽은 폴더)이다.
+  for (const [folder, full] of [['p1', 'run'], ['p2', 'Run']]) {
+    for (const parent of [path.join(evidence, folder), path.join(evidence, folder, full)]) {
+      cased(parent);
+      for (const name of names) fs.mkdirSync(path.join(parent, name));
+    }
+    for (const name of ['out.txt', '결과.txt']) put(path.join(evidence, folder, full, full, name), 'out\n');
+  }
+  for (const [folder, full] of [['q1', 'run'], ['q2', 'Run']]) {
+    cased(path.join(evidence, folder));
+    for (const name of names) {
+      const entry = path.join(evidence, folder, name);
+      if (name === full) put(entry, 'out\n');
+      else fs.mkdirSync(entry);
+    }
+  }
+  for (const text of ['evidence\\p1\\RUN\\RUN\\out.txt', 'evidence\\p2\\RUN\\RUN\\out.txt', 'evidence\\q1\\RUN', 'evidence\\q2\\RUN',
+    'evidence\\p1\\RUN\\RUN\\결과.txt', 'evidence\\p2\\RUN\\RUN\\결과.txt']) {
+    held(mention(text), escape);
+  }
+  // 어느 갈래도 파일에 닿지 않으면 걸리지 않는다(없는 파일, 폴더만 가리키는 언급).
+  // 글자 그대로 같은 이름이 있으면 그 항목만 따른다. 대소문자만 다른 쪽의 파일은 보지 않는다.
+  recorded(['evidence\\p1\\RUN\\RUN\\none.txt', 'evidence\\p1\\RUN\\RUN', 'evidence\\p1\\Run\\run\\out.txt', 'evidence\\p1\\run\\Run\\out.txt',
+    'evidence\\p2\\run\\Run\\out.txt', 'evidence\\p2\\Run\\run\\out.txt', 'evidence\\q1\\Run', 'evidence\\q2\\run', 'evidence\\q1\\Run#3', 'evidence\\q2\\run#3',
+    'evidence\\p1\\RUN\\RUN\\없음.txt', 'evidence\\p1\\Run\\run\\결과.txt', 'evidence\\p2\\run\\Run\\결과.txt'].map(mention).join(''));
+  // 목록을 읽지 못한 갈래는 닿지 않은 것으로 보고 다른 갈래를 본다(POSIX의 일반 사용자). unreadable은 증거 예산을 세다가 낸다.
+  if (process.platform !== 'win32' && process.getuid() !== 0) {
+    const closed = path.join(evidence, 'p1', 'Run');
+    const unreadable = { reason: 'unreadable', path: null };
+    fs.chmodSync(closed, 0);
+    try {
+      held(mention('evidence\\p1\\RUN\\RUN\\out.txt'), [unreadable, ...escape]);
+      held(mention('evidence\\p1\\RUN\\RUN\\none.txt'), [unreadable]);
+    } finally {
+      fs.chmodSync(closed, 0o755);
+    }
+  }
+  assert.deepEqual(outboxOf(a), []);
+});
+
+test('a record md with long runs of end marks inside mentions is recorded in time with the same evidence', () => {
+  const { spaceOf } = setup();
+  const a = spaceOf('A').path;
+  // 끝 기호 런 뒤에 다른 글자가 붙은 언급이다. 런마다 끝까지 되추적해 떼면 이 길이에서 몇 분이 걸려 제한 시간을 넘긴다.
+  // 조사가 붙은 두 언급은 ASCII 경로까지의 후보로 실제 파일을 찾고, 나머지는 파일이 없는 언급이다.
+  // \는 구분자로도 읽는다. 경로의 구성 요소를 인자로 펼쳐 풀면 이만한 런은 인자 수 한도로 error(internal)가 된다.
+  // #·? 런이 든 \ 언급은 #·?마다 끊은 이름을 찾으면 역시 길이의 제곱이 걸린다. #·? 뒤의 구분자는 몇 개든 한도가 없다.
+  const length = 500_000;
+  const mentions = [`evidence/uncited.txt${'.'.repeat(length)}에`, `captures/more.png${':!?'.repeat(length / 3)}에`,
+    `evidence/none${'.'.repeat(length)}x`, `evidence/none${'\\'.repeat(length)}x`,
+    `evidence\\none${'#?'.repeat(length / 2)}x`, `evidence\\none#${'/'.repeat(length)}x`];
+  // 닫는 괄호가 없는 링크 안의 런이다. 링크를 찾는 세 곳(기록 md의 줄, Workflow Evidence 칸, 선행 선언)에 둔다.
+  const open = `[x](evidence/none${'.'.repeat(length)}x`;
+  const { dir } = complete(a, 'A', { files: { 'guide-update.md': `# 안내\n\n${[...mentions, open].join('\n')}\n`, 'captures/more.png': 'png\n' },
+    doc: { extra: { implementation: ' ' + open } } });
+  const task = path.join(dir, 'task.md');
+  put(task, swap(fs.readFileSync(task, 'utf8'), '## Dependencies\n\n- []', `## Dependencies\n\n- [] ${open}`));
+  const out = cliWithin(30000, 'result', a, ...Object.values(T.A.key));
+  assert.deepEqual([out.exit, out.result.status, out.result.issues], [0, 'recorded', []], JSON.stringify(out.result));
+  assert.deepEqual(JSON.parse(recordOf(a, out.result.resultId)).files.map(item => item.path),
+    ['captures/more.png', 'captures/shot.png', 'commit.md', 'design-guide-update.md', 'evidence/results.txt', 'evidence/summary.json',
+      'evidence/uncited.txt', 'guide-update.md', 'implementation.md', 'review.md', 'task.md', 'test.md']);
+});
+
+test('a long name followed by many short names with parent folders resolves in time to the same evidence', () => {
+  const { spaceOf } = setup();
+  const a = spaceOf('A').path;
+  // 끝 기호 글자만으로 된 긴 이름 뒤에 짧은 이름과 ..가 되풀이된다. ..마다 앞의 경로를 모두 다시 읽으면 길이의 제곱이 걸려 제한 시간을 넘긴다.
+  // 경로를 푸는 세 곳(기록 md의 언급과 링크, task.md 선언 줄의 링크, 공통 검증 링크)에 모두 두어, 한 곳만 옛 풀이여도 실패한다.
+  // climb은 느린 풀이를 제한 시간으로 잡는다. task.md의 두 링크는 선언 줄과 공통 검증에서 한 번씩만 풀려 시간 여유가 작으므로 deep을 쓴다.
+  // deep의 구성 요소는 인자 수 한도(12만 개쯤)보다 많아, 구성 요소를 인자로 펼치는 옛 풀이는 시간과 관계없이 실패한다.
+  const climb = `none${'!'.repeat(750_000)}${'/!/..'.repeat(50_000)}`, deep = `none${'!'.repeat(500_000)}${'/!/..'.repeat(100_000)}`;
+  const back = climb.replaceAll('/', '\\'), dotted = `none${'.'.repeat(750_000)}${'\\...\\..'.repeat(50_000)}`;
+  const records = [`evidence/${climb}x`, `evidence\\${back}x`, `evidence\\?${back}x`, `evidence\\${dotted}x?x`,
+    `[출력](evidence/${climb}/../uncited.txt)`];
+  const { dir } = complete(a, 'A', { files: { 'guide-update.md': `# 안내\n\n${records.join('\n')}\n` } });
+  put(path.join(dir, '..', 'phase.md'), '# Phase: P01 core\n\n## Common Validation\n\n| ID | Command / Method | Cwd |\n| :--- | :--- | :--- |\n| CV1 | 명령 | 루트 |\n');
+  const task = path.join(dir, 'task.md');
+  put(task, swap(swap(fs.readFileSync(task, 'utf8'), '## Decision Summary\n', `## Decision Summary\n\n[출력](evidence/${deep}/../uncited.txt)\n`),
+    '| AC1 | 명령 |', `| AC1 | [CV1](evidence/${deep}/../../../phase.md#common-validation) |`));
+  const out = cliWithin(30000, 'result', a, ...Object.values(T.A.key));
+  assert.deepEqual([out.exit, out.result.status, out.result.issues], [0, 'recorded', []], JSON.stringify(out.result));
+  assert.deepEqual(JSON.parse(recordOf(a, out.result.resultId)).files.map(item => item.path).filter(name => !name.endsWith('.md')),
+    ['captures/shot.png', 'evidence/results.txt', 'evidence/summary.json', 'evidence/uncited.txt']);
 });
 
 test('the root records its own assigned task, and an interrupted or concurrent run converges', () => {
