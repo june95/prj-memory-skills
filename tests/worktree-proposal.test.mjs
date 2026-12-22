@@ -569,13 +569,21 @@ test('declaration link follow-up: an incomplete external link cannot consume a l
     { folder: folders.Y, key: Y, deps: ['- 없음', '- [문서](https://example.invalid/doc "보기 (a) T72")'] },
     { folder: folderOf(key('P01-T05'), 'angle'), key: key('P01-T05'),
       deps: [local, '- [문서](<https://example.invalid/doc [선행](<C:/Project Files/task.md>)'] },
+    // 괄호 안의 구분자는 앞 주소의 구분자가 아니다. 앞 주소는 뒤 링크의 대상 앞 공백이나 줄 끝에서도 끝난다.
+    { folder: folderOf(key('P01-T06'), 'inner'), key: key('P01-T06'),
+      deps: [local, '- [문서](https://example.invalid/doc[외부]·(가/나 뒤)'], changeLog: '[외부]: /p/task.md' },
+    { folder: folderOf(key('P01-T07'), 'space'), key: key('P01-T07'), deps: [local, '- [문서](https://example.invalid/doc]( P01-T99/plan.md)'] },
+    { folder: folderOf(key('P01-T08'), 'end'), key: key('P01-T08'), deps: [local, '- [선행](https://example.invalid/a(b)/task.md'] },
   ]);
   const before = state(fx.plain);
-  const out = runPropose(fx.plain, [A, C, D, Y, key('P01-T05')].map(k => candidate(k)));
+  const out = runPropose(fx.plain, [A, C, D, Y, ...['P01-T05', 'P01-T06', 'P01-T07', 'P01-T08'].map(id => key(id))].map(k => candidate(k)));
   assert.equal(out.exit, 0);
   assert.deepEqual(evidenceOf(out), {
     [`${planX}/P01-T01`]: { 'after-missing': ev({ values: ['link:/…/task.md'] }) },
     [`${planX}/P01-T05`]: { 'after-missing': ev({ values: ['link:C:/…/task.md'] }) },
+    [`${planX}/P01-T06`]: { 'after-missing': ev({ values: ['link:/…/task.md'] }) },
+    [`${planX}/P01-T07`]: { 'after-missing': ev({ values: ['id:P01-T99'] }) },
+    [`${planX}/P01-T08`]: { 'after-missing': ev({ values: ['link:https://…/task.md'] }) },
   });
   const after = out.result.streams.flatMap(s => s.tasks).map(x => [x.key, x.after]);
   assert.deepEqual(after, [[C, [B]], [D, [B]], [Y, []]]);

@@ -2383,9 +2383,10 @@ function linkTarget(target, fromDir) {
 }
 
 const inlineLink = /\]\(\s*<?([^()<>\s]+)>?[^)]*\)/g;
-// 링크 글(대괄호 한 단계까지)과 대상을 함께 읽는 인라인 링크다.
-const fullInlineLink = /\[((?:[^[\]]|\[[^[\]]*\])*)\]\(\s*<?([^()<>\s]+)>?[^)]*\)/g;
-// 두 꼴의 링크는 모두 )로 끝나므로 줄의 마지막 )까지만 찾아도 결과가 같다. 그 뒤까지 찾으면 닫히지 않은 링크의 긴 대상에서 길이의 제곱이 걸린다.
+// 선행 선언의 인라인 링크를 대상까지만 읽는 두 꼴이다. 앞 꼴은 링크 글(대괄호 한 단계까지)도 읽는다. 닫는 괄호까지 읽으면 외부 주소마다 먼 )까지 다시 훑는다.
+const fullLinkHead = /\[((?:[^[\]]|\[[^[\]]*\])*)\]\(\s*<?([^()<>\s]+)/;
+const linkHead = /\]\(\s*<?([^()<>\s]+)/;
+// 인라인 링크는 모두 )로 끝나므로 줄의 마지막 )까지만 찾아도 결과가 같다. 그 뒤까지 찾으면 닫히지 않은 링크의 긴 대상에서 길이의 제곱이 걸린다.
 const linkSearchText = line => line.slice(0, line.lastIndexOf(')') + 1);
 const referenceDefinition = /^ {0,3}\[([^\]]+)\]:[ \t]*<?([^\s<>]+)>?/;
 const referenceLabel = label => label.trim().replace(/\s+/g, ' ').toLowerCase();
@@ -2410,71 +2411,110 @@ function declarationDefinition(line) {
   return enclosed && externalAddress(enclosed[2]) ? enclosed : line.match(referenceDefinition);
 }
 
+/** 목적지 바로 뒤의 공백과 정상적인 제목, 닫는 괄호를 지난 위치다. 이 링크의 닫는 괄호가 아니면 -1이다. */
+function linkTail(line, stop) {
+  const tail = /(?:\s+(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\((?:[^()\\]|\\.)*\)))?\s*\)/y;
+  tail.lastIndex = stop;
+  return tail.test(line) ? tail.lastIndex : -1;
+}
+
+/**
+ * 꺾쇠로 닫지 않은 외부 주소의 끝을 줄 전체에서 한 번에 구한다. 키는 ]( 와 공백 뒤 첫 글자의 위치다.
+ * 주소는 공백이나 짝이 없는 닫는 괄호, 줄 끝에서 끝난다(end). segment는 주소의 마지막 구분자 뒤, next는 이 링크가 닫힌 위치(linkTail)다.
+ * 닫히지 않은 링크가 이어지면 여러 주소의 끝이 같다. 주소마다 끝까지 훑으면 길이의 제곱이 걸린다.
+ */
+function destinationEnds(line) {
+  const ends = new Map();
+  const open = [];
+  let depth = 0;
+  // 안쪽 주소부터 count개를 at에서 끝낸다.
+  const close = (count, at) => {
+    const next = count ? linkTail(line, at) : -1;
+    for (const item of open.splice(open.length - count)) Object.assign(item, { end: at, next });
+  };
+  for (let at = 0; at < line.length; at++) {
+    const c = line[at];
+    if (c === '\\' && /[()\\]/.test(line[at + 1])) { at++; continue; }
+    if (/\s/.test(c)) close(open.length, at);
+    // 주소 중간의 [글][정의]나 [글](값)은 폴더 이름일 수 있다. 괄호 안의 구분자는 뒷 링크에 속할 수 있다.
+    if ((c === '/' || c === '\\') && open.at(-1)?.depth === depth) open.at(-1).segment = at + 1;
+    if (c === ')' && open.at(-1)?.depth === depth) close(1, at);
+    if (c === ')') depth--;
+    if (c !== '(') continue;
+    depth++;
+    if (line[at - 1] !== ']') continue;
+    if (/\s/.test(line[at + 1])) close(open.length, at + 1);
+    while (/\s/.test(line[at + 1])) at++;
+    const item = { depth, segment: at + 1 };
+    open.push(item);
+    ends.set(at + 1, item);
+  }
+  close(open.length, line.length);
+  return ends;
+}
+
 /**
  * 외부 주소를 첫 괄호나 공백에서 자르면 다른 파일을 task.md로 오인하거나 질의가 링크 밖 ID로 남는다.
  * 꺾쇠 안은 닫는 꺾쇠까지, 나머지는 짝이 맞는 괄호를 지나 목적지 끝까지 읽는다.
+ * 돌려주는 함수에는 한 줄의 주소 시작 위치를 앞에서부터 차례로 넘긴다. 주소마다 줄을 다시 훑지 않도록 앞에서 찾은 위치를 이어 쓴다.
  */
-function externalDestination(line, start, definitions) {
-  const angleEnd = line[start - 1] === '<' ? line.indexOf('>', start) : -1;
-  const enclosed = angleEnd >= 0 && !line.slice(start, angleEnd).includes('<');
-  let end = enclosed ? angleEnd : start;
-  let segment = start;
-  if (!enclosed) {
-    let depth = 0;
-    for (; end < line.length; end++) {
-      const c = line[end];
-      if (c === '\\' && /[()\\]/.test(line[end + 1])) { end++; continue; }
-      if (/\s/.test(c) || (c === ')' && !depth)) break;
-      // 주소 중간의 [글][정의]나 [글](값)은 폴더 이름일 수 있다. 괄호 안의 구분자는 뒷 링크에 속할 수 있다.
-      if (!depth && (c === '/' || c === '\\')) segment = end + 1;
-      if (c === '(') depth++;
-      if (c === ')') depth--;
+function externalDestinations(line, definitions) {
+  // 지금 주소부터 처음 나오는 >와 ?·#의 위치다. 없으면 줄 끝이다.
+  const following = pattern => {
+    let at = -1;
+    return start => {
+      if (at < start) { pattern.lastIndex = start; at = pattern.exec(line)?.index ?? line.length; }
+      return at;
+    };
+  };
+  const angleAfter = following(/>/g), queryAfter = following(/[?#]/g);
+  let ends;
+  return start => {
+    const angled = line[start - 1] === '<';
+    const angleEnd = angled ? angleAfter(start) : line.length;
+    if (angleEnd < line.length && !line.slice(start, angleEnd).includes('<')) {
+      // 꺾쇠가 닫혔으면 바깥 괄호의 유무와 관계없이 주소의 끝을 안다.
+      const next = linkTail(line, angleEnd + 1);
+      return { raw: line.slice(start, angleEnd), next: next < 0 ? angleEnd + 1 : next };
     }
-  }
-  // 닫는 괄호가 빠졌을 때 같은 줄의 다음 링크까지 삼키지 않는다.
-  // 목적지 바로 뒤의 공백과 정상적인 제목, 닫는 괄호만 이 링크에 속한다.
-  const tail = /(?:\s+(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\((?:[^()\\]|\\.)*\)))?\s*\)/y;
-  const stop = end + (enclosed ? 1 : 0);
-  tail.lastIndex = stop;
-  const raw = line.slice(start, end);
-  if (tail.test(line)) return { raw, next: tail.lastIndex };
-  // 꺾쇠가 닫혔으면 바깥 괄호의 유무와 관계없이 주소의 끝을 안다.
-  if (enclosed) return { raw, next: stop };
+    ends ??= destinationEnds(line);
+    const { end, segment, next } = ends.get(angled ? start - 1 : start);
+    // 닫는 괄호가 빠졌을 때 같은 줄의 다음 링크까지 삼키지 않는다.
+    if (next >= 0) return { raw: line.slice(start, end), next };
 
-  // 닫히지 않은 주소에 바로 붙은 독립 링크만 다시 읽는다.
-  // 질의·조각 내부는 재검색하지 않고, 참조식은 실제 정의가 있어야 한다.
-  const pathEnd = start + raw.split(/[?#]/, 1)[0].length;
-  const label = /\[((?:[^[\]]|\[[^[\]]*\])*)\](?:\[([^\]]*)\])?/g;
-  label.lastIndex = start;
-  while (label.lastIndex < pathEnd) {
-    const m = label.exec(line);
-    if (!m || m.index >= pathEnd) break;
-    // 구분자가 링크 글이나 참조 이름 안에 있을 수 있다. 앞 경로에서 끝난 후보만 제외한다.
-    if (label.lastIndex < segment) continue;
-    const next = line[label.lastIndex];
-    const reference = definitions.has(referenceLabel(m[2] || m[1]));
-    if (next === '(' || (reference && next !== '=')) {
-      return { raw: line.slice(start, m.index), next: m.index };
+    // 닫히지 않은 주소에 바로 붙은 독립 링크만 다시 읽는다.
+    // 질의·조각 내부는 재검색하지 않고, 참조식은 실제 정의가 있어야 한다.
+    const address = line.slice(0, Math.min(queryAfter(start), end));
+    const label = /\[((?:[^[\]]|\[[^[\]]*\])*)\](?:\[([^\]]*)\])?/y;
+    for (let at = address.indexOf('[', start); at >= 0; at = address.indexOf('[', at)) {
+      label.lastIndex = at;
+      const m = label.exec(line);
+      if (!m) { at++; continue; }
+      const after = line[label.lastIndex];
+      // 구분자가 링크 글이나 참조 이름 안에 있을 수 있다. 앞 경로에서 끝난 후보만 제외한다.
+      if (label.lastIndex >= segment && (after === '(' || (after !== '=' && definitions.has(referenceLabel(m[2] || m[1]))))) {
+        return { raw: line.slice(start, at), next: at };
+      }
+      at = label.lastIndex;
     }
-  }
-  return { raw, next: stop };
+    return { raw: line.slice(start, end), next: end };
+  };
 }
 
 /** 선행 선언의 인라인 링크를 읽고, 링크 밖의 글만 돌려준다. */
-function readInlineDeclarations(line, pattern, add, definitions) {
-  const re = new RegExp(pattern, 'gd');
+function readInlineDeclarations(line, head, add, definitions) {
+  const re = new RegExp(head, 'gd');
   const searched = linkSearchText(line);
+  const destination = externalDestinations(line, definitions);
   let rest = '', at = 0, match;
   while ((match = re.exec(searched))) {
-    let raw = match.at(-1);
-    if (externalAddress(raw)) {
-      const destination = externalDestination(line, match.indices.at(-1)[0], definitions);
-      raw = destination.raw;
-      re.lastIndex = destination.next;
-    }
+    let raw = match.at(-1), next;
+    if (externalAddress(raw)) ({ raw, next } = destination(match.indices.at(-1)[0]));
+    // 찾는 글이 )로 끝나므로 대상 뒤에는 늘 )가 있다.
+    else next = searched.indexOf(')', re.lastIndex) + 1;
     add(raw, match.length === 3 ? match[1] : '');
     rest += line.slice(at, match.index) + ' ';
-    at = re.lastIndex;
+    at = re.lastIndex = next;
   }
   return rest + line.slice(at);
 }
@@ -2491,16 +2531,25 @@ function externalTaskLink(raw) {
   return { raw: `${scheme}${prefix}…/task.md`, broken: true, external: true };
 }
 
-/**
- * 선행 선언 줄들의 링크다. 인라인 링크, 줄 안의 참조 정의, 문서 어딘가의 정의를 쓰는 참조식 링크를 모두 푼다.
- * links는 {target, text(링크 글)}이고, text는 링크를 지운 나머지 글이다. 외부 task.md를 제외한 스킴·절대 경로 링크와 문서 안 앵커의 글은 나머지 글로 둔다.
- */
-function declarationTargets(doc, lines, fromDir) {
+const docDefinitions = new WeakMap();
+/** 문서 어딘가의 참조 정의들이다. 옛 Depends On 줄마다 문서 전체를 다시 읽지 않도록 문서마다 한 번만 모은다. */
+function definitionsOf(doc) {
+  if (docDefinitions.has(doc)) return docDefinitions.get(doc);
   const definitions = new Map();
   for (const line of [...[...doc.plain].map(index => doc.lines[index]), ...doc.tails.values()]) {
     const match = declarationDefinition(line);
     if (match && !definitions.has(referenceLabel(match[1]))) definitions.set(referenceLabel(match[1]), match[2]);
   }
+  docDefinitions.set(doc, definitions);
+  return definitions;
+}
+
+/**
+ * 선행 선언 줄들의 링크다. 인라인 링크, 줄 안의 참조 정의, 문서 어딘가의 정의를 쓰는 참조식 링크를 모두 푼다.
+ * links는 {target, text(링크 글)}이고, text는 링크를 지운 나머지 글이다. 외부 task.md를 제외한 스킴·절대 경로 링크와 문서 안 앵커의 글은 나머지 글로 둔다.
+ */
+function declarationTargets(doc, lines, fromDir) {
+  const definitions = definitionsOf(doc);
   const links = [];
   const outside = [];
   const add = (raw, text) => {
@@ -2515,17 +2564,18 @@ function declarationTargets(doc, lines, fromDir) {
       outside.push(line.slice(definition[0].length));
       continue;
     }
-    let rest = readInlineDeclarations(line, fullInlineLink, add, definitions);
+    let rest = readInlineDeclarations(line, fullLinkHead, add, definitions);
     // 대괄호가 더 깊어 위 꼴로 못 읽은 링크도 대상은 푼다. 그 링크 글은 나머지 글로 남는다.
-    rest = readInlineDeclarations(rest, inlineLink, add, definitions);
+    rest = readInlineDeclarations(rest, linkHead, add, definitions);
     // [글][라벨], [라벨][], [라벨] 참조식 링크다. 정의가 없으면 링크가 아니다.
-    rest = rest.replace(/\[([^\]]*)\](?:\[([^\]]*)\])?/g, (whole, first, second) => {
+    // 마지막 ] 뒤에는 링크가 없다. 그 뒤까지 찾으면 닫히지 않은 [마다 줄 끝까지 훑어 길이의 제곱이 걸린다.
+    const last = rest.lastIndexOf(']') + 1;
+    outside.push(rest.slice(0, last).replace(/\[([^\]]*)\](?:\[([^\]]*)\])?/g, (whole, first, second) => {
       const label = referenceLabel(second || first);
       if (!label || !definitions.has(label)) return whole;
       add(definitions.get(label), first);
       return ' ';
-    });
-    outside.push(rest);
+    }) + rest.slice(last));
   }
   return { links, text: outside.join('\n') };
 }
@@ -5272,8 +5322,11 @@ const secretPatterns = [
   /(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![0-9A-Za-z])/,
   /(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{35}/,
   /(?<![A-Za-z0-9])sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}/,
-  /(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\./,
-  /\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@"'<>]+:[^\s/@"'<>]+@/i,
+  // JWT(eyJ…10자 이상.…10자 이상.)다. eyJ마다 이름 글자의 끝까지 훑으면 길이의 제곱이 걸리므로, 첫 .에서 찾고 그 앞을 한 번 본다.
+  // 10자 이상은 {10}과 *로 나눈다. {10,}은 글자마다 정규식 스택을 써서 긴 글에서 예외가 난다.
+  /\.(?<=(?<![A-Za-z0-9])(?=eyJ[A-Za-z0-9_-]{10})eyJ[A-Za-z0-9_-]*\.)[A-Za-z0-9_-]{10}[A-Za-z0-9_-]*\./,
+  // URL 자격 증명(스킴://이름:값@)이다. 낱말마다 스킴 글자의 끝까지 훑지 않도록, ://에서 찾고 그 앞의 스킴을 한 번 본다.
+  /:\/\/(?<=\b[a-z][a-z0-9+.-]*:\/\/)[^\s/:@"'<>]+:[^\s/@"'<>]+@/i,
   /\bAuthorization\s*:\s*(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/i,
   new RegExp(`(?:password|passwd|secret|api[_-]?key|private[_-]?key|credential)${secretSuffix}${secretAssign}${secretValue}`, 'i'),
   new RegExp(`token${secretSuffix}${secretAssign}${tokenCount}${secretValue}`, 'i'),
@@ -5401,8 +5454,13 @@ function workflowEvidenceCells(task) {
   return cells;
 }
 
+// 대소문자만 다른 이름인지 보는 두 변환이다. 하나라도 같으면 같은 이름이다(samePath와 같은 기준).
+const caseFolds = [text => text.toLowerCase(), text => text.toUpperCase()];
+const foldedName = name => caseFolds.map(fold => fold(name));
+
 /**
- * 폴더 항목을 이름으로 찾는 색인이다. alike는 samePath와 같은 기준이지만, 항목마다 부르지 않고 찾는 이름을 한 번만 변환한다.
+ * 폴더 항목을 이름으로 찾는 색인이다. alike는 samePath와 같은 기준이지만, 항목마다 부르지 않고 찾는 이름을 변환한 두 글(foldedName)로 찾는다.
+ * 폴더마다 긴 이름을 다시 바꾸지 않도록 변환은 부르는 쪽이 한 번만 한다.
  * 목록에 같은 이름이 둘 이상이면(UTF-8이 아닌 이름은 같은 대체 글자로 읽힐 수 있다) 모두 돌려준다.
  */
 function nameIndex(entries) {
@@ -5421,9 +5479,9 @@ function nameIndex(entries) {
   return {
     lengths: [...new Set(entries.map(entry => entry.name.length))],
     exact: name => exact.get(name) ?? [],
-    alike(name) {
-      cases ??= [text => text.toLowerCase(), text => text.toUpperCase()].map(convert => ({ convert, groups: groupBy(convert) }));
-      return [...new Set(cases.flatMap(({ convert, groups }) => groups.get(convert(name)) ?? []))];
+    alike(folded) {
+      cases ??= caseFolds.map(groupBy);
+      return [...new Set(cases.flatMap((groups, index) => groups.get(folded[index]) ?? []))];
     },
   };
 }
@@ -5464,7 +5522,7 @@ function taskFileAt(folders, dir, parts) {
     if (!names.exact(part).length) {
       let other = null;
       try { other = lstat(next); } catch { /* 별칭 여부만 본다 */ }
-      return other || names.alike(part).length ? { issue: 'path-alias' } : { absent: true };
+      return other || names.alike(foldedName(part)).length ? { issue: 'path-alias' } : { absent: true };
     }
     current = next;
     let stat;
@@ -5491,25 +5549,27 @@ function taskFileAt(folders, dir, parts) {
  * 단계마다 글자 그대로 같은 항목이 있으면 그 항목만 따라간다. 없고 caseless면 대소문자만 다른 항목을 모두 시도해 하나라도 닿으면 있는 것이다
  * (`/` 언급의 path-alias와 같은 기준. \가 섞인 언급의 대조에 쓴다). 목록을 읽지 못한 갈래는 닿지 않은 것으로 본다.
  * 다음 단계는 언급 글자가 아니라 찾은 항목의 실제 이름으로 이어 가므로, 대소문자를 구분하는 파일 시스템에서도 중간 폴더가 같다.
- * caseless면 이름 바로 뒤에 #·?가 이어지는 파일에도 닿은 것이다(뒤는 줄 번호 같은 조각이고, 이름 자체에도 #·?가 들 수 있다). skip은 부르는 쪽이 따로 보는 경로다.
+ * 이름 바로 뒤에 #·?가 이어지는 파일에도 닿은 것이다(뒤는 줄 번호 같은 조각이고, 이름 자체에도 #·?가 들 수 있다). skip은 부르는 쪽이 따로 보는 경로다.
  * #·?마다 끊은 이름을 찾지 않고 목록에 있는 이름의 길이에서만 끊어 대조하므로, #·?가 길게 이어져도 길이의 제곱이 걸리지 않는다.
  */
 function entryExists(folders, dir, parts, fileOnly = false, caseless = false, skip = null) {
+  // 구성 요소마다 변환한 이름이다. 대소문자만 다른 폴더가 많아도 한 번만 바꾼다.
+  const folded = [];
   const reaches = (folder, index) => {
     const entries = folders.entries(folder);
     if (!entries) return false;
     const part = parts[index];
-    const named = text => {
+    const named = (text, fold) => {
       const exact = entries.exact(text);
-      return exact.length || !caseless ? exact : entries.alike(text);
+      return exact.length || !caseless ? exact : entries.alike(fold());
     };
     const cut = length => {
       const text = part.slice(0, length);
       return /[#?]/.test(part.charAt(length)) && [...parts.slice(0, index), text].join('/') !== skip &&
-        named(text).some(item => item.name.length === length && !item.isDirectory());
+        named(text, () => foldedName(text)).some(item => item.name.length === length && !item.isDirectory());
     };
-    if (caseless && entries.lengths.some(cut)) return true;
-    const matches = named(part);
+    if (entries.lengths.some(cut)) return true;
+    const matches = named(part, () => folded[index] ??= foldedName(part));
     if (index === parts.length - 1) return matches.some(item => !fileOnly || !item.isDirectory());
     return matches.some(item => item.isDirectory() && reaches(path.join(folder, item.name), index + 1));
   };
@@ -5543,16 +5603,16 @@ function evidenceBudgetOf(dir) {
 }
 
 /**
- * 인용 표기 하나를 Task 폴더 기준 근거 경로로 푼다. 근거 폴더 밖이면 null, 형식이 틀리면 {issue}다.
+ * 인용 표기 하나를 Task 폴더 기준 근거 경로로 푼다. 근거 폴더 밖이면 null, 형식이 틀리면 {issue}다. 링크의 % 표기를 풀 수 없으면 {broken}이다.
  * 형식이 틀린 경로는 보고 원문이라 출력하지 않는다(path null. 부르는 쪽이 인용을 담은 기록 md 경로로 바꾼다).
- * #·? 뒤는 조각·질의라 뺀다. whole이면 빼지 않는다(\가 섞인 언급의 이름에 #·?가 들었는지 볼 때).
+ * #·? 뒤는 조각·질의라 뺀다. whole이면 빼지 않는다(언급의 이름에 #·?가 들었는지 볼 때).
  */
 function citedPath(dir, raw, linked, whole = false) {
   if (linkScheme.test(raw) || raw.startsWith('/') || raw.startsWith('#')) return null;
   let text = whole ? raw : raw.split('#')[0].split('?')[0];
   if (linked) {
     try { text = decodeURIComponent(text); }
-    catch { return null; }
+    catch { return { broken: true }; }
   }
   if (!text) return null;
   const slashed = text.replaceAll('\\', '/');
@@ -5617,40 +5677,41 @@ function evidenceList(task) {
   // \가 섞인 언급(앞에 붙은 .\ 포함)은 이름 형식과 관계없이 \를 구분자로 읽은 경로나 글자 그대로의 이름에 실제 파일이 있을 때 같다.
   // 이름이 대소문자만 다른 실제 파일도 같고(여럿이면 하나라도 파일에 닿을 때), 폴더만 가리키면 건너뛴다
   // (형식이 맞지 않는 이름이 글자 그대로 같으면 위 규칙대로 폴더여도 걸린다).
-  // 이름에도 #·?가 들 수 있으므로 \가 섞인 언급은 #·? 뒤를 빼지 않은 글로도 파일을 찾는다. 뺀 글이 형식에 맞는 / 경로면 그 경로는 / 언급으로 본다.
   const reachesFile = (item, skip) => [item.parts, item.literal].some(parts => entryExists(folders, dir, parts, true, true, skip));
+  // 이름에도 #·?가 들 수 있으므로 그 뒤를 빼지 않은 글(whole)로도 파일을 찾는다. /만 쓴 언급은 글자 그대로 같은 이름만 본다.
+  // 뺀 글이 형식에 맞는 / 경로면 그 경로(plain)는 / 언급으로 본다.
+  const reachesWhole = (whole, plain) => whole.literal ? reachesFile(whole, plain)
+    : whole.parts.join('/') !== plain && entryExists(folders, dir, whole.parts, true, false, plain);
   for (const { record, text } of texts) {
     for (const line of text.split('\n')) {
-      const linkMatches = [...linkSearchText(line).matchAll(inlineLink)];
-      const links = linkMatches.map(match => match[1]);
-      // 링크 대상의 글자 범위다. \가 섞인 링크는 링크 쪽이 / 경로로 보고하므로, 같은 글을 언급으로 한 번 더 보고하지 않는다.
-      // 링크 글·제목·참조 정의의 이름은 대상이 아니므로 그 안의 \ 언급은 언급으로 본다.
-      const span = (start, target) => [start, start + target.length];
-      const within = (range, index) => Boolean(range) && index >= range[0] && index < range[1];
-      const linkSpans = linkMatches.map(match => span(match.index + match[0].indexOf(match[1], 2), match[1]));
+      // 링크 대상의 글자 범위다. 링크 쪽이 #·? 앞까지의 경로로 보고하므로, 같은 글을 언급으로 한 번 더 보고하지 않는다.
+      // 링크 글·제목·참조 정의의 이름은 대상이 아니므로 그 안의 언급은 언급으로 본다. % 표기를 풀 수 없는 대상도 링크 쪽이 건너뛰므로 언급으로 본다.
+      const targetSpan = (start, raw) => {
+        const found = citedPath(dir, raw, true);
+        if (found?.broken) return [];
+        if (found?.issue) issue(found.issue, found.path ?? record);
+        else if (found && !take(found.path, found.parts, found.purpose)) issue('missing', found.path);
+        return [[start, start + raw.length]];
+      };
+      const linkSpans = [...linkSearchText(line).matchAll(inlineLink)]
+        .flatMap(match => targetSpan(match.index + match[0].indexOf(match[1], 2), match[1]));
       const definition = line.match(referenceDefinition);
-      if (definition) links.push(definition[2]);
-      const definitionSpan = definition && span(definition[0].lastIndexOf(definition[2]), definition[2]);
+      const [definitionSpan] = definition ? targetSpan(definition[0].lastIndexOf(definition[2]), definition[2]) : [];
+      const within = (range, index) => Boolean(range) && index >= range[0] && index < range[1];
       // 인라인 링크의 범위는 앞에서부터 서로 겹치지 않고 언급도 앞에서부터 보므로, 지나간 범위는 다시 보지 않는다.
       let passed = 0;
       const inLink = index => {
         while (passed < linkSpans.length && linkSpans[passed][1] <= index) passed++;
         return within(linkSpans[passed], index) || within(definitionSpan, index);
       };
-      for (const raw of links) {
-        const found = citedPath(dir, raw, true);
-        if (!found) continue;
-        if (found.issue) { issue(found.issue, found.path ?? record); continue; }
-        if (!take(found.path, found.parts, found.purpose)) issue('missing', found.path);
-      }
       for (const match of line.matchAll(evidenceMention)) {
         // 앞의 .\는 \가 섞인 언급이므로 후보에 남긴다. ./는 지금처럼 뗀다.
         const mention = match[1] === '.\\' ? match[1] + match[2] : match[2];
-        const linked = mention.includes('\\') && inLink(match.index);
+        const linked = /[\\#?]/.test(mention) && inLink(match.index);
         for (const raw of mentionCandidates(mention)) {
           const found = citedPath(dir, raw, false);
-          const whole = !linked && raw.includes('\\') && /[#?]/.test(raw) ? citedPath(dir, raw, false, true) : null;
-          if (whole && reachesFile(whole, found && !found.literal ? found.path : null)) { issue('path-escape', record); break; }
+          const whole = !linked && /[#?]/.test(raw) ? citedPath(dir, raw, false, true) : null;
+          if (whole && reachesWhole(whole, found && !found.literal ? found.path : null)) { issue('path-escape', record); break; }
           if (!found) continue;
           if (found.issue) {
             const real = (found.path === null && entryExists(folders, dir, found.parts)) || (found.literal && !linked && reachesFile(found));
