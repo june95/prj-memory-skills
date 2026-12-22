@@ -336,6 +336,32 @@ const receiptOf = (project, name) => {
   return found[0];
 };
 const pendingFiles = project => Object.keys(snapshot(project, { control: true })).filter(file => file.endsWith('.pending'));
+
+/** 지금 호출 경로에 그 이름의 함수가 있는지다. 오류를 넣을 자리를 고를 때 쓴다. */
+const calledFrom = name => {
+  const limit = Error.stackTraceLimit;
+  Error.stackTraceLimit = 50;
+  try { return new Error().stack.includes(`at ${name} (`); }
+  finally { Error.stackTraceLimit = limit; }
+};
+
+/** run 동안 where인 자리에서 file의 lstat 한 번만 error로 바꾼다. 그 자리에 닿지 않으면 실패한다. */
+function failingLstat(file, where, error, run) {
+  const original = fs.lstatSync;
+  let fired = false;
+  fs.lstatSync = function lstatSync(target, ...rest) {
+    if (!fired && target === file && where()) {
+      fired = true;
+      throw error;
+    }
+    return original.call(this, target, ...rest);
+  };
+  try {
+    const out = run();
+    assert(fired, 'the error was never raised');
+    return out;
+  } finally { fs.lstatSync = original; }
+}
 const recordCheck = file => spawnSync(process.execPath, [recordChecker, file, '--mode', 'completion'], { encoding: 'utf8', windowsHide: true }).status;
 
 /**
@@ -887,6 +913,12 @@ test('an already received task with a new completion keeps its hold, while an un
   const firstC = receiptOf(project, 'C');
   pointAt(c, 'C');
   assert.equal(held('C', 'duplicate', ['pointer-pending']).resultId, firstC.resultId);
+  // 커밋은 그대로인데 출처의 Blueprint Revision만 올랐어도 새 완료다.
+  const taskC = path.join(taskDir(c, 'C'), 'task.md');
+  const textC = fs.readFileSync(taskC, 'utf8');
+  fs.writeFileSync(taskC, swap(textC, '- Blueprint Revision: 1', '- Blueprint Revision: 2'));
+  assert.equal(held('C', 'retry', ['pointer-pending']).resultId, null);
+  fs.writeFileSync(taskC, textC);
   // Task를 찾은 뒤 예외로 멈춰도(UTF-8이 아닌 history 파일) 같은 대조다. 같은 완료면 받은 결과, 새 커밋 완료면 원래 보류다.
   const unreadable = path.join(c, '.memory', 'history', '2026-01-03.md');
   fs.writeFileSync(unreadable, Buffer.from([0x23, 0x20, 0xff, 0xfe, 0x0a]));
@@ -916,6 +948,88 @@ test('an already received task with a new completion keeps its hold, while an un
   const boom = { onStep(name) { if (name === 'source-checked') throw new Error('boom'); } };
   assert.equal(held('D', 'retry', ['internal'], boom).resultId, null);
   assert.deepEqual(pendingFiles(project), []);
+});
+
+test('an unexpected error while the source space is checked keeps its reason, while a file system error there stays an unreachable source', () => {
+  const { project, pathOf } = setup({ tasks: ['A', 'B'] });
+  const [a, b] = ['A', 'B'].map(pathOf);
+  complete(a, 'A');
+  complete(b, 'B');
+  assert.equal(collectOne(project, 'A').result.status, 'collected');
+  const received = receiptOf(project, 'A').resultId;
+  // A는 이미 받은 Task, B는 아직 받지 않은 Task다.
+  const kinds = [
+    ['an unexpected error', () => new TypeError('boom'), [1, 'retry', ['internal'], null], [1, 'retry', ['internal'], null]],
+    // Node는 운영체제 호출이 실패한 오류에 syscall을 붙인다.
+    ['a file system error', () => Object.assign(new Error('EACCES: permission denied, lstat'), { code: 'EACCES', errno: -13, syscall: 'lstat' }),
+      [0, 'duplicate', ['unreachable'], received], [1, 'retry', ['unreachable'], null]],
+  ];
+  // 오류가 그대로 나오는 두 자리와, 판별이 오류를 internal로 모으는 자리다.
+  const places = [
+    ['the registered path', space => space, () => calledFrom('projectPath')],
+    ['the control folder', space => path.join(space, '.memory'), () => calledFrom('controlFolder') && !calledFrom('inspect')],
+    ['the identity check', space => path.join(space, '.memory'), () => calledFrom('inspect')],
+  ];
+  const before = snapshot(project, { control: true, dirs: true });
+  const check = (label, expected, run) => {
+    const out = run();
+    assert.deepEqual([out.exit, out.result.status, out.result.reasons, out.result.results[0].resultId], expected, label);
+    assert.deepEqual(snapshot(project, { control: true, dirs: true }), before, `nothing written: ${label}`);
+  };
+  const failing = (name, space, [, file, where], error) => () =>
+    failingLstat(file(space), () => calledFrom('sourceSpace') && where(), error(), () => collectOne(project, name));
+  for (const [kind, error, whenReceived, whenNew] of kinds) {
+    for (const place of places) check(`A: ${kind} at ${place[0]}`, whenReceived, failing('A', a, place, error));
+    check(`B: ${kind}`, whenNew, failing('B', b, places.at(-1), error));
+  }
+  // 다른 공간의 신원을 가진 출처도 이미 받은 Task에서는 받은 결과다.
+  const identityA = path.join(a, '.memory', 'worktrees', 'identity.json');
+  const ownIdentity = fs.readFileSync(identityA);
+  fs.writeFileSync(identityA, fs.readFileSync(path.join(b, '.memory', 'worktrees', 'identity.json')));
+  check('A: the identity of another space', [0, 'duplicate', ['source-mismatch'], received], () => collectOne(project, 'A'));
+  fs.writeFileSync(identityA, ownIdentity);
+  // 실제로 읽을 수 없는 출처 폴더다. Windows와 권한을 무시하는 관리자에서는 만들 수 없다.
+  if (process.platform !== 'win32' && process.getuid() !== 0) {
+    const { mode } = fs.statSync(a);
+    fs.chmodSync(a, 0);
+    try { check('A: an unreadable folder', kinds[1][2], () => collectOne(project, 'A')); }
+    finally { fs.chmodSync(a, mode); }
+  }
+  assert.equal(collectOne(project, 'B').result.status, 'collected');
+});
+
+test('a task record that would pass the read limit once the root change log is merged is held without writing, and one at the limit is collected', () => {
+  const { project, pathOf } = setup({ tasks: ['A', 'B'] });
+  const [a, b] = ['A', 'B'].map(pathOf);
+  const limit = 2 * 1024 * 1024;
+  // 출처 task.md는 한도 안이다. 루트에만 있는 항목을 덧붙이면 한도를 1바이트 넘게 Change Log를 키운다.
+  const rootOnly = `- ${'루트에서만 남긴 항목'.padEnd(18, '.')}\n`;
+  const { dir } = complete(a, 'A', { record: false });
+  const sourceTask = path.join(dir, 'task.md');
+  const size = limit + 1 - Buffer.byteLength(rootOnly);
+  const row = `- 2026-01-02: 확인한 내용을 적었다. ${'word '.repeat(180)}\n`;
+  let text = fs.readFileSync(sourceTask, 'utf8').trimEnd() + '\n';
+  text += row.repeat(Math.floor((size - Buffer.byteLength(text)) / Buffer.byteLength(row)) - 1);
+  text += `- ${'word '.repeat(400)}`.slice(0, size - Buffer.byteLength(text) - 1) + '\n';
+  assert.equal(Buffer.byteLength(text), size);
+  fs.writeFileSync(sourceTask, text);
+  assert.equal(result(['result', a, ...keyArgs('A')]).result.status, 'recorded');
+
+  const rootTask = path.join(taskDir(project, 'A'), 'task.md');
+  const registered = fs.readFileSync(rootTask, 'utf8').trimEnd() + '\n';
+  fs.writeFileSync(rootTask, registered + rootOnly);
+  const before = snapshot(project, { control: true, dirs: true });
+  const held = collectOne(project, 'A');
+  assert.deepEqual([held.exit, held.result.status, held.result.reasons], [1, 'blocked', ['record-too-large']]);
+  assert.deepEqual(snapshot(project, { control: true, dirs: true }), before, 'nothing written');
+
+  // 루트의 항목을 1바이트 줄이면 병합한 내용이 한도와 같아 수집하고, 루트는 이 Phase의 Task를 그대로 읽는다.
+  fs.writeFileSync(rootTask, registered + rootOnly.replace('.', ''));
+  assert.equal(collectOne(project, 'A').result.status, 'collected');
+  assert.equal(fs.statSync(rootTask).size, limit);
+  assertCollected(project, 'A', a);
+  complete(b, 'B');
+  assert.equal(collectOne(project, 'B').result.status, 'collected');
 });
 
 test('a receipt over the read limit and a task record with repeated run sections are held without writing', () => {

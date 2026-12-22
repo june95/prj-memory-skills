@@ -37,6 +37,8 @@ class Stop extends Error {
 }
 const hold = reason => new Stop(reason, 1);
 const fail = reason => new Stop(reason, 2);
+/** 운영체제 호출이 실패한 오류(권한 부족·장치 오류 등)인지다. Node는 이런 오류에만 syscall을 붙인다. */
+const systemError = error => typeof error?.syscall === 'string';
 
 function lstat(file, options) {
   try { return fs.lstatSync(file, options); }
@@ -802,8 +804,9 @@ function rootRegistry(rootPath, location, listed) {
 /**
  * 입력 프로젝트의 공간 역할을 판별한다. worktrees.md의 ‘Git 조회 전제’와 분할 인덱스의 수정 시각 예외를 적용한다.
  * @param {string[]} args ['inspect', 프로젝트 절대 경로]
- * @returns {{exit:0|1|2,result:{mode:string,rootId:string|null,workspaceId:string|null,reason:string|null},detail?:{rootPath:string,batchId:string|null}}}
- *   detail은 도우미 안에서만 쓰는 확인한 루트 경로와 batchId다. 출력에는 옮기지 않는다.
+ * @returns {{exit:0|1|2,result:{mode:string,rootId:string|null,workspaceId:string|null,reason:string|null},
+ *   detail?:{rootPath:string,batchId:string|null}|{unreadable:boolean}}}
+ *   detail은 도우미 안에서만 쓰며 출력에는 옮기지 않는다. 확인한 루트 경로와 batchId이고, 막혔으면 파일 시스템 오류 때문인지(unreadable)다.
  */
 export function inspect(args) {
   return inspectSpace(args, false);
@@ -898,7 +901,8 @@ function inspectSpace(args, preparing) {
       detail: { rootPath: identity.rootPath, batchId: identity.batchId } };
   } catch (error) {
     const stop = error instanceof Stop ? error : fail('internal');
-    return { exit: stop.exit, result: { mode: 'blocked', rootId: null, workspaceId: null, reason: stop.reason } };
+    return { exit: stop.exit, result: { mode: 'blocked', rootId: null, workspaceId: null, reason: stop.reason },
+      detail: { unreadable: systemError(error) } };
   }
 }
 
@@ -932,7 +936,7 @@ const contentLimit = 32 * 1024 * 1024;
 const maxEntries = 256;
 
 class Outcome extends Error {
-  /** @param {string} status @param {string|null} reason @param {object} extra operation·generation·files */
+  /** @param {string} status @param {string|null} reason @param {object} extra operation·generation·files, internal이 파일 시스템 오류에서 나왔는지(unreadable) */
   constructor(status, reason, extra = {}) {
     super(reason ?? status);
     this.status = status;
@@ -944,7 +948,7 @@ const busy = (reason, operation) => new Outcome('busy', reason, { operation });
 const stale = (reason, extra) => new Outcome('stale', reason, extra);
 const blocked = reason => new Outcome('blocked', reason);
 const invalid = reason => new Outcome('invalid', reason);
-const broken = reason => new Outcome('error', reason);
+const broken = (reason, extra) => new Outcome('error', reason, extra);
 const exitOf = status => ['applied', 'ready', 'reserved', 'prepared'].includes(status) ? 0 : status === 'error' ? 2 : 1;
 /** 판별 helper의 Stop을 관문 결과로 옮긴다. 정책상 보류는 blocked, 판독·사용 오류는 error다. */
 const fromStop = stop => stop.exit === 1 ? blocked(stop.reason) : broken(stop.reason);
@@ -3022,7 +3026,8 @@ function analyze(project, parsed, assigned, request, base) {
 
 const analysisUsage = (args, name) => args.length !== 3 || args[0] !== name || typeof args[1] !== 'string' || args[1].includes('\0') ||
   !path.isAbsolute(args[1]);
-const outcomeOf = caught => caught instanceof Outcome ? caught : caught instanceof Stop ? fromStop(caught) : broken('internal');
+const outcomeOf = caught => caught instanceof Outcome ? caught : caught instanceof Stop ? fromStop(caught)
+  : broken('internal', { unreadable: systemError(caught) });
 
 /**
  * 계획 때 병렬로 시작할 수 있는 Task 묶음을 제안한다. 제안은 배정이나 승인이 아니다.
@@ -5289,7 +5294,7 @@ function resultSpace(project) {
   const control = controlFolder(project);
   if (!control) throw blocked('not-managed');
   const identity = inspect(['inspect', project]);
-  if (identity.exit !== 0) throw identity.exit === 1 ? blocked(identity.result.reason) : broken(identity.result.reason);
+  if (identity.exit !== 0) throw identity.exit === 1 ? blocked(identity.result.reason) : broken(identity.result.reason, identity.detail);
   const { mode, rootId, workspaceId } = identity.result;
   if (mode === 'single') throw blocked('not-managed');
   if (mode === 'integration') throw blocked('integration-space');
@@ -6001,7 +6006,9 @@ function sourceSpace(scope, item, space) {
     env = resultSpace(projectPath(space.path));
   } catch (caught) {
     const outcome = outcomeOf(caught);
-    throw outcome.status === 'error' ? holdOn('retry', 'unreachable') : holdOn('blocked', 'source-mismatch');
+    if (outcome.status !== 'error') throw holdOn('blocked', 'source-mismatch');
+    // 권한 부족 같은 파일 시스템 오류도 internal로 모인다. 그것은 판독 오류로 두고, 그 밖의 internal만 그대로 드러낸다.
+    throw holdOn('retry', outcome.reason === 'internal' && !outcome.extra.unreadable ? 'internal' : 'unreachable');
   }
   if (env.root || env.rootId !== scope.rootId || env.batchId !== item.batchId || env.workspaceId !== item.workspaceId) {
     throw holdOn('blocked', 'source-mismatch');
@@ -6228,6 +6235,8 @@ function planCollect(ctx, item, space, env, built, prior, registry) {
         if (!next) throw local();
         const known = before === digest(next) || seed.get(relative) === before || earlier.get(file.path)?.has(before);
         if (!known && !(rootTask.status === 'pending' && keepsRootText(current, next))) throw local();
+        // 출처는 한도 안이어도 루트의 Change Log 항목을 덧붙이면 넘을 수 있다. 쓰면 루트가 이 Phase의 다른 결과도 수집하지 못한다.
+        if (next.length > taskFileLimit) throw holdOn('blocked', 'record-too-large');
       } else if (before !== null && before !== file.sha256 && seed.get(relative) !== before && !earlier.get(file.path)?.has(before)) {
         throw local();
       }

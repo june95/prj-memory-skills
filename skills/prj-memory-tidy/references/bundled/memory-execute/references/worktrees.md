@@ -1292,7 +1292,8 @@ node "<이 문서가 있는 디렉터리>/worktrees.mjs" collect "<프로젝트 
    - 같은 Task 키의 수신 기록이 다른 공간·묶음의 것이면 `blocked`(`task-conflict`)다.
 5. 출처를 확인한다. 공간의 경로는 registry 값만 쓴다.
    - worker 공간은 그 경로를 판별해 `worker`이고 rootId·batchId·workspaceId가 같아야 한다.
-     - 판독 오류(경로 없음·권한 부족 포함)면 `retry`(`unreachable`)다.
+     - 판독 오류(경로 없음·권한 부족 포함)면 `retry`(`unreachable`)다. 판별이 `internal`로 내는 파일 시스템 오류(권한 부족 등)도 같다.
+     - 그 밖의 예상하지 못한 오류(`internal`)는 `unreachable`로 바꾸지 않고 `retry`(`internal`)로 드러낸다.
      - 정책상 보류나 다른 신원이면 `blocked`(`source-mismatch`)다.
    - 그 공간의 실행 세션의 Task가 이 Task면 `retry`(`session-active`)다. 세션 기록을 읽을 수 없어도 같다.
 6. 결과를 다시 만든다. [기록 순서](#기록-순서) 4~9와 같고 쓰지 않는다.
@@ -1306,13 +1307,14 @@ node "<이 문서가 있는 디렉터리>/worktrees.mjs" collect "<프로젝트 
      - 새 완료: 다시 만든 결과 ID가 이 Task의 받은 결과 ID 어느 것과도 다르다. 결과 ID를 만들기 전에 멈췄으면(출처 Task를 찾아 완료를 확인한 뒤의 사유나 오류. 예: `pointer-pending`·`history-unreadable`) 출처 Task의 Blueprint Revision이나 커밋(커밋 없는 완료는 커밋 없음)이 가장 늦은 수신 기록과 다르다. 이때는 원래 보류(`retry`(`unrecorded`)·`blocked`(`conflict`) 등)를 그대로 낸다. 출처 공간에서 원인을 고친 뒤 다시 수집한다.
      - 그 밖에는 받은 결과로 본다. 가장 늦은 수신 기록의 결과 ID로 `duplicate`를 내고, reasons에 멈춘 사유를 둔다(`pending`이면 `not-done`). 출처를 대조하지 못했거나(`unreachable`·`source-mismatch`처럼 출처 공간이나 Task를 확인하기 전에 멈춤. Revision이 같은데 완료 근거가 없어 커밋을 정할 수 없는 경우도 같다) 같은 완료로 확인된 경우다. 수집한 뒤 작업 공간을 지웠거나 옮겼거나 같은 완료의 기록을 고친 경우가 이렇다.
      - 가장 늦은 수신 기록은 receivedAt이 나타내는 시각으로 고른다. 시각이 같으면 결과 ID 글자 순으로 앞인 기록이다.
-     - 사유가 `internal`이면 `duplicate`로 바꾸지 않고 원래 보류를 낸다.
+     - 사유가 `internal`이면(5의 출처 판별 중에 난 것 포함) `duplicate`로 바꾸지 않고 원래 보류를 낸다.
      - 출처가 새 결과를 기록했으면 5·6을 지나 새 결과로 수집한다.
 7. 수신 기록을 대조한다. 같은 결과 ID의 수신 기록이 있고 그 result 지문이 지금 결과 기록과 같으면 `duplicate`다. 다르면 `blocked`(`receipt-mismatch`)다.
 8. 옮길 내용을 정한다. [옮기는 기록](#옮기는-기록)을 따르며, 걸리면 그 사유로 멈춘다.
 9. 쓴다. [처리 순서](#처리-순서) 5~7과 같다.
    - journal이 판독 한도를 넘으면 쓰지 않고 `blocked`(`record-too-large`)다. 대상이 516개(256 × 2 + 4)를 넘거나, 대상 경로가 경로 규칙(1,024자 등)에 맞지 않거나, journal이 1 MiB를 넘는 경우다. 쓴 뒤 읽지 못하면 루트의 모든 기록 쓰기가 멈추기 때문이다. 크기 조건은 앞 두 조건을 지난 journal에는 닿지 않는 안전망이다(대상 516개가 모두 1,024자 경로여도 630,243바이트).
    - 새 수신 기록이 수신 기록의 판독 한도(1 MiB)를 넘어도 쓰지 않고 `blocked`(`record-too-large`)다. 쓴 뒤 읽지 못하면 이후 모든 수집이 `receipt-unreadable`로 멈추기 때문이다. 수신 기록은 결과의 files마다 지문을 하나 더 적으므로, 결과 기록이 한도 안이어도 넘을 수 있다.
+   - 병합한 `task.md`([옮기는 기록](#옮기는-기록))가 task.md의 판독 한도(2 MiB)를 넘어도 쓰지 않고 `blocked`(`record-too-large`)다. 쓴 뒤 읽지 못하면 그 Phase의 다른 결과도 `root-task-unreadable`로 수집하지 못하기 때문이다. 출처 task.md가 한도 안이어도, 루트에만 있는 Change Log 항목을 덧붙이면 넘을 수 있다.
    - journal(`preparing`)을 쓰고 대상마다 pending을 쓴다.
    - 출처 파일과 history 기록의 지문을 다시 대조한다. 다르면 이 요청의 pending과 journal, pending을 쓰려고 새로 만든 빈 폴더를 지우고 잠금을 푼다(`retry`(`source-changed`)). 다른 사유로 멈출 때도 같다.
    - journal을 `prepared`로 바꾸고 순서대로 교체한다. 다 끝나면 `done`으로 바꾸고 잠금을 푼다(`collected`).
@@ -1419,7 +1421,8 @@ node "<이 문서가 있는 디렉터리>/worktrees.mjs" collect "<프로젝트 
 | `root-mismatch` | `blocked` | 작업 공간이 판별한 루트가 `root`가 아니거나 rootId가 다르다 |
 | `busy`·`journal-conflict` | `retry` | 루트의 다른 쓰기가 진행 중이거나 끝나지 않았다. 대상 기록의 미완료 변경과 겹칠 수 있으므로 기다렸다가 다시 실행한다. operation은 [쓰기 결과](#결과)의 규칙을 따른다 |
 | `not-prepared` | `retry` | 출처 공간이 아직 `prepared`가 아니다 |
-| `unreachable` | `retry` | registry의 출처 경로를 판독할 수 없다(경로 없음·권한 부족 포함) |
+| `unreachable` | `retry` | registry의 출처 경로를 판독할 수 없다(경로 없음, 권한 부족 같은 파일 시스템 오류 포함) |
+| `internal` | `retry` | 예상하지 못한 오류다(출처 판별 중 포함). 이미 받은 Task여도 `duplicate`로 가리지 않는다. 같은 명령으로 다시 실행하고, 되풀이되면 사용자에게 알린다 |
 | `session-active` | `retry` | 출처 공간의 실행 세션이 이 Task를 아직 쥐고 있다. 세션을 놓은 뒤 다시 실행한다 |
 | `unrecorded` | `retry` | 결과 기록이 없다. 출처 공간에서 `result`를 실행한다 |
 | 결과 기록 사유 | `retry` | [기록 결과](#기록-결과)의 순서 4~8 사유(`task-unreadable`·`evidence-missing`·`record-check`·`intent-open`·`history-missing`·`pointer-pending`·`commit-mismatch`·`commit-unsupported`·`head-missing`·`contract-unreadable`·`files`·`history-secret`, 판독 오류). 출처 공간에서 원인을 고친다 |
@@ -1437,6 +1440,6 @@ node "<이 문서가 있는 디렉터리>/worktrees.mjs" collect "<프로젝트 
 | `local-change` | `blocked` | 루트의 Task 기록이나 같은 경로의 파일이 출처·준비 때·이전 수신과 다르다(`pending` task.md면 루트에만 있는 글이 있다). 루트 파일을 보존한다 |
 | `history-unreadable` | `blocked` | 옮길 history 기록을 읽을 수 없거나 형식이 다르다 |
 | `history-secret` | `blocked` | 옮길 history 기록에 비밀 형태 값이 있다(순서 8). 값은 출력하지 않는다. 결과를 다시 만드는 순서 6이 같은 기록을 먼저 검사하므로 결과 기록 사유(`retry`(`history-secret`))로 먼저 멈춘다. 순서 8은 이중 확인이다 |
-| `record-too-large` | `blocked` | 이 수집의 journal이나 새 수신 기록이 판독 한도를 넘는다(순서 9). 근거 파일·기록 md 수나 경로 길이를 줄인다 |
+| `record-too-large` | `blocked` | 이 수집의 journal, 새 수신 기록이나 병합한 task.md가 판독 한도를 넘는다(순서 9). 근거 파일·기록 md 수나 경로 길이를 줄인다. 병합한 task.md면 루트에만 있는 Change Log 항목을 줄인다 |
 | `progress-unreadable` | `blocked` | Phase·Plan의 집계 행이나 줄을 하나로 찾을 수 없다 |
 | `owner-unknown`·`external-change`·`recovery-data-missing` | `blocked` | [쓰기 결과](#결과)의 같은 사유다. 잠금·journal·pending을 남긴다 |
