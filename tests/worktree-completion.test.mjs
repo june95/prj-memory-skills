@@ -960,7 +960,7 @@ test('a mention written only with / also finds a name with # or ?, and a link ta
   assert.deepEqual(outboxOf(a), []);
 });
 
-test('a backslash mention follows an exact name only, and otherwise every entry that differs only in case', t => {
+test('a backslash mention follows an exact name only, and otherwise every entry that differs only in case', async t => {
   const names = ['Run', 'run'];
   const probe = path.join(fx.base, `cased${++fx.counter}`);
   caseSensitiveFolder(probe);
@@ -1002,8 +1002,10 @@ test('a backslash mention follows an exact name only, and otherwise every entry 
   recorded(['evidence\\p1\\RUN\\RUN\\none.txt', 'evidence\\p1\\RUN\\RUN', 'evidence\\p1\\Run\\run\\out.txt', 'evidence\\p1\\run\\Run\\out.txt',
     'evidence\\p2\\run\\Run\\out.txt', 'evidence\\p2\\Run\\run\\out.txt', 'evidence\\q1\\Run', 'evidence\\q2\\run', 'evidence\\q1\\Run#3', 'evidence\\q2\\run#3',
     'evidence\\p1\\RUN\\RUN\\없음.txt', 'evidence\\p1\\Run\\run\\결과.txt', 'evidence\\p2\\run\\Run\\결과.txt'].map(mention).join(''));
-  // 목록을 읽지 못한 갈래는 닿지 않은 것으로 보고 다른 갈래를 본다(POSIX의 일반 사용자). unreadable은 증거 예산을 세다가 낸다.
-  if (process.platform !== 'win32' && process.getuid() !== 0) {
+  // 목록을 읽지 못한 갈래는 닿지 않은 것으로 보고 다른 갈래를 본다. unreadable은 증거 예산을 세다가 낸다.
+  // 실제로 읽을 수 없는 폴더다. Windows와 권한을 무시하는 관리자에서는 만들 수 없다.
+  const closable = process.platform !== 'win32' && process.getuid() !== 0;
+  await t.test('a folder without read permission', { skip: !closable && 'permissions do not stop reads here' }, () => {
     const closed = path.join(evidence, 'p1', 'Run');
     const unreadable = { reason: 'unreadable', path: null };
     fs.chmodSync(closed, 0);
@@ -1015,7 +1017,7 @@ test('a backslash mention follows an exact name only, and otherwise every entry 
     } finally {
       fs.chmodSync(closed, 0o755);
     }
-  }
+  });
   assert.deepEqual(outboxOf(a), []);
 });
 

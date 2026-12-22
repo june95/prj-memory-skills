@@ -1297,7 +1297,7 @@ node "<이 문서가 있는 디렉터리>/worktrees.mjs" collect "<프로젝트 
      - 판독 오류(경로 없음·권한 부족 포함)면 `retry`(`unreachable`)다. 판별이 `internal`로 내는 파일 시스템 오류(권한 부족 등)도 같다.
      - 그 밖의 예상하지 못한 오류(`internal`)는 `unreachable`로 바꾸지 않고 `retry`(`internal`)로 드러낸다.
      - 정책상 보류나 다른 신원이면 `blocked`(`source-mismatch`)다.
-   - 그 공간의 실행 세션의 Task가 이 Task면 `retry`(`session-active`)다. 세션 기록을 읽을 수 없어도 같다.
+   - 그 공간의 실행 세션의 Task가 이 Task면 `retry`(`session-active`)다. 세션 기록을 읽을 수 없거나(권한 부족 같은 파일 시스템 오류) 형식이 달라도 같다. 읽다가 난 그 밖의 예상하지 못한 오류는 `session-active`로 바꾸지 않고 `retry`(`internal`)로 드러낸다.
 6. 결과를 다시 만든다. [기록 순서](#기록-순서) 4~9와 같고 쓰지 않는다.
    - done이 아니면 `pending`이다.
    - 기록 조건이 맞지 않으면 `retry`이고, reasons는 그 사유다.
@@ -1310,7 +1310,7 @@ node "<이 문서가 있는 디렉터리>/worktrees.mjs" collect "<프로젝트 
      - 새 완료: 다시 만든 결과 ID가 이 Task의 받은 결과 ID 어느 것과도 다르다. 결과 ID를 만들기 전에 멈췄으면(출처 Task를 찾아 완료를 확인한 뒤의 사유나 오류. 예: `pointer-pending`·`history-unreadable`) 출처 Task의 Blueprint Revision이나 커밋(커밋 없는 완료는 커밋 없음)이 가장 늦은 수신 기록과 다르다. 이때는 원래 보류(`retry`(`unrecorded`)·`blocked`(`conflict`) 등)를 그대로 낸다. 출처 공간에서 원인을 고친 뒤 다시 수집한다.
      - 그 밖에는 받은 결과로 본다. 가장 늦은 수신 기록의 결과 ID로 `duplicate`를 내고, reasons에 멈춘 사유를 둔다(`pending`이면 `not-done`). 출처를 대조하지 못했거나(`unreachable`·`source-mismatch`처럼 출처 공간이나 Task를 확인하기 전에 멈춤. Revision이 같은데 완료 근거가 없어 커밋을 정할 수 없는 경우도 같다) 같은 완료로 확인된 경우다. 수집한 뒤 작업 공간을 지웠거나 옮겼거나 같은 완료의 기록을 고친 경우가 이렇다.
      - 가장 늦은 수신 기록은 receivedAt이 나타내는 시각으로 고른다. 시각이 같으면 결과 ID 글자 순으로 앞인 기록이다.
-     - 사유가 `internal`이면(5의 출처 판별 중에 난 것 포함) `duplicate`로 바꾸지 않고 원래 보류를 낸다.
+     - 사유가 `internal`이면(5의 출처 판별이나 세션 기록 읽기 중에 난 것 포함) `duplicate`로 바꾸지 않고 원래 보류를 낸다.
      - 출처가 새 결과를 기록했으면 5·6을 지나 새 결과로 수집한다.
 7. 수신 기록을 대조한다. 같은 결과 ID의 수신 기록이 있고 그 result 지문이 지금 결과 기록과 같으면 `duplicate`다. 다르면 `blocked`(`receipt-mismatch`)다.
 8. 옮길 내용을 정한다. [옮기는 기록](#옮기는-기록)을 따르며, 걸리면 그 사유로 멈춘다.
@@ -1343,6 +1343,9 @@ node "<이 문서가 있는 디렉터리>/worktrees.mjs" collect "<프로젝트 
     - 루트나 출처 task.md에 같은 이름의 실행 상태 `##` 절(Workflow·Completion Check·Progress·Change Log)이 둘 이상이면 `local-change`다. 어느 절을 옮기거나 남길지 정할 수 없는 템플릿 밖 구조라서다. 출처 쪽은 [Task 기록 검사](commit-check.md#task-기록-검사)가 같은 절의 중복을 먼저 막으므로, 수집은 결과 기록 사유(`retry`(`record-check`))로 먼저 멈춘다. 이 검사는 이중 확인이다.
     - 새 내용은 출처 task.md의 바이트다. 루트 Change Log 절에만 있는 항목은 출처 Change Log 절의 끝에 덧붙인다. 항목은 앞뒤 공백을 뺀 줄로 비교한다. 예를 들면 계약 사본 반영이 옮기지 않은 루트의 Revision 기록이다.
     - 출처에 Change Log 절이 없는데 루트에 항목이 있으면 `local-change`다. 계약 절은 지문이 같으므로 루트의 최신 계약이 그대로 남는다.
+    - 루트 항목을 덧붙인 내용은 쓰기 전에 루트가 task.md를 읽는 규칙(코드 펜스·주석·제목)으로 다시 읽는다. 읽을 수 없거나 Change Log 밖의 `#`·`##` 절이 출처와 달라지면 `local-change`다.
+      - 항목을 줄로 비교하므로, 루트에만 있는 코드 펜스나 여러 줄 주석의 줄 일부가 출처에도 있으면 나머지 줄만 덧붙는다. 그러면 펜스·주석이 닫히지 않거나 그 안의 제목이 절이 될 수 있다. 읽을 수 있고 Change Log 밖의 절이 그대로면, 덧붙은 글이 펜스·주석의 안이나 밖으로 옮겨져도 수집한다(예: 여닫는 줄이 빠지고 안의 글만 덧붙은 경우).
+      - 크기([수집 순서](#수집-순서) 9)보다 먼저 확인한다. 읽을 수 없으면서 판독 한도도 넘으면 `local-change`다.
   - 그 밖의 파일(보고·증거·캡처):
     - 루트에 없으면 만든다. 내용이 같으면 그대로 둔다.
     - 루트 파일이 다음 지문 중 하나면 바꾼다. 출처 공간 `worktrees/seed.json`의 같은 경로 지문(준비 때 옮긴 그대로)이거나, 이 Task의 이전 수신 기록의 지문이다.
@@ -1397,7 +1400,7 @@ node "<이 문서가 있는 디렉터리>/worktrees.mjs" collect "<프로젝트 
 
 출력은 JSON 하나 `{"status","reasons","results"}`다. results는 처리 순서의 `{key,workspaceId,status,resultId,operation,reasons}` 배열이다.
 
-- resultId는 다시 만든 결과 ID이며 결과를 만들지 못했으면 null이다.
+- resultId는 다시 만든 결과 ID이며 결과를 만들지 못했으면 null이다. 다시 만든 결과 기록이 판독 한도를 넘어 `blocked`(`record-too-large`)로 멈춘 경우(순서 6)도 null이다. ID는 정해졌지만 출력하지 않는다.
 - operation은 그 Task의 수집이 잡는 잠금의 operationId다. `busy`면 다시 실행할 요청의 operationId([쓰기 결과](#결과)의 규칙)다.
 - Task 키를 주면 status는 그 Task의 status다. 주지 않으면 `listed`다.
 - 경로와 기록 원문은 옮기지 않는다.
@@ -1425,8 +1428,8 @@ node "<이 문서가 있는 디렉터리>/worktrees.mjs" collect "<프로젝트 
 | `busy`·`journal-conflict` | `retry` | 루트의 다른 쓰기가 진행 중이거나 끝나지 않았다. 대상 기록의 미완료 변경과 겹칠 수 있으므로 기다렸다가 다시 실행한다. operation은 [쓰기 결과](#결과)의 규칙을 따른다 |
 | `not-prepared` | `retry` | 출처 공간이 아직 `prepared`가 아니다 |
 | `unreachable` | `retry` | registry의 출처 경로를 판독할 수 없다(경로 없음, 권한 부족 같은 파일 시스템 오류 포함) |
-| `internal` | `retry` | 예상하지 못한 오류다(출처 판별 중 포함). 이미 받은 Task여도 `duplicate`로 가리지 않는다. 같은 명령으로 다시 실행하고, 되풀이되면 사용자에게 알린다 |
-| `session-active` | `retry` | 출처 공간의 실행 세션이 이 Task를 아직 쥐고 있다. 세션을 놓은 뒤 다시 실행한다 |
+| `internal` | `retry` | 예상하지 못한 오류다(출처 판별이나 출처의 세션 기록 읽기 중 포함). 이미 받은 Task여도 `duplicate`로 가리지 않는다. 같은 명령으로 다시 실행하고, 되풀이되면 사용자에게 알린다 |
+| `session-active` | `retry` | 출처 공간의 실행 세션이 이 Task를 아직 쥐고 있거나, 그 세션 기록을 읽을 수 없거나 형식이 다르다. 세션을 놓거나 그 기록을 읽을 수 있게 한 뒤 다시 실행한다 |
 | `unrecorded` | `retry` | 결과 기록이 없다. 출처 공간에서 `result`를 실행한다 |
 | 결과 기록 사유 | `retry` | [기록 결과](#기록-결과)의 순서 4~8 사유(`task-unreadable`·`evidence-missing`·`record-check`·`intent-open`·`history-missing`·`pointer-pending`·`commit-mismatch`·`commit-unsupported`·`head-missing`·`contract-unreadable`·`files`·`history-secret`, 판독 오류). 출처 공간에서 원인을 고친다 |
 | `source-changed` | `retry` | 확인한 뒤 출처 근거가 바뀌었다. 출처 공간의 결과 상태를 확인하고 다시 실행한다 |
@@ -1440,9 +1443,9 @@ node "<이 문서가 있는 디렉터리>/worktrees.mjs" collect "<프로젝트 
 | `task-conflict` | `blocked` | 같은 Task가 다른 공간·묶음에서 이미 수집됐다 |
 | `root-task-unreadable` | `blocked` | 루트에서 Task를 찾거나 읽을 수 없거나 계약 지문을 계산할 수 없다 |
 | `path-mismatch` | `blocked` | 출처와 루트의 Task 폴더 상대 경로가 다르다 |
-| `local-change` | `blocked` | 루트의 Task 기록이나 같은 경로의 파일이 출처·준비 때·이전 수신과 다르다(`pending` task.md면 루트에만 있는 글이 있다). 루트 파일을 보존한다 |
+| `local-change` | `blocked` | 루트의 Task 기록이나 같은 경로의 파일이 출처·준비 때·이전 수신과 다르다(`pending` task.md면 루트에만 있는 글이 있다). 루트 파일을 보존한다. 루트의 Change Log 항목을 덧붙인 task.md를 읽을 수 없거나 Change Log 밖의 절이 달라져도 같다([옮기는 기록](#옮기는-기록)). 이 경우 루트 사본이 `pending`이면 그 항목의 펜스·주석을 안의 글까지 통째로 출처와 같게 고치거나 지운다. 글을 남기려면 여는 줄과 닫는 줄을 모두 출처의 Change Log에 없는 줄로 바꾼다(예: 더 긴 펜스). 여닫는 줄만 지우거나 출처와 같게 고치면 안의 글이 펜스·주석 밖에 남는다. 이미 받은 Task면 루트 사본은 두고, 그 항목을 펜스·주석째 출처의 Change Log로 옮겨 다시 완료한다 |
 | `history-unreadable` | `blocked` | 옮길 history 기록을 읽을 수 없거나 형식이 다르다 |
 | `history-secret` | `blocked` | 옮길 history 기록에 비밀 형태 값이 있다(순서 8). 값은 출력하지 않는다. 결과를 다시 만드는 순서 6이 같은 기록을 먼저 검사하므로 결과 기록 사유(`retry`(`history-secret`))로 먼저 멈춘다. 순서 8은 이중 확인이다 |
-| `record-too-large` | `blocked` | 다시 만든 결과 기록(순서 6)이나 이 수집의 journal, 새 수신 기록, 병합한 task.md(순서 9)가 판독 한도를 넘는다. 근거 파일·기록 md 수나 경로 길이를 줄인다. 결과 기록이면 출처 공간에서 줄이고 `result`부터 다시 한다. 병합한 task.md면 루트에만 있는 Change Log 항목을 줄인다 |
+| `record-too-large` | `blocked` | 다시 만든 결과 기록(순서 6)이나 이 수집의 journal, 새 수신 기록, 병합한 task.md(순서 9)가 판독 한도를 넘는다. 근거 파일·기록 md 수나 경로 길이를 출처 공간에서 줄인다. 결과 기록이면 줄인 뒤 `result`부터 다시 한다. journal이나 수신 기록이면 줄여서 다시 완료한다(결과를 이미 기록했으므로 줄이기만 하면 `changed`다). 병합한 task.md는 루트 사본이 `pending`이면 루트에만 있는 Change Log 항목을 줄인다. 이미 받은 Task면 루트 사본은 두고(줄이면 `local-change`다), 출처에서 루트에 없는 글을 줄여 다시 완료한다. 출처에서 지운 옛 항목은 루트에 남아 있어 다시 덧붙는다 |
 | `progress-unreadable` | `blocked` | Phase·Plan의 집계 행이나 줄을 하나로 찾을 수 없다 |
 | `owner-unknown`·`external-change`·`recovery-data-missing` | `blocked` | [쓰기 결과](#결과)의 같은 사유다. 잠금·journal·pending을 남긴다 |

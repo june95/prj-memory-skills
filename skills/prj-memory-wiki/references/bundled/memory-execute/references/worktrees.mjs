@@ -37,8 +37,13 @@ class Stop extends Error {
 }
 const hold = reason => new Stop(reason, 1);
 const fail = reason => new Stop(reason, 2);
-/** 운영체제 호출이 실패한 오류(권한 부족·장치 오류 등)인지다. Node는 이런 오류에만 syscall을 붙인다. */
+/**
+ * 운영체제 호출이 실패한 오류(권한 부족·장치 오류 등)인지다. 출처 판별과 세션 기록 읽기가 쓰는 파일 함수에서 확인한 기준이다:
+ * Node는 그런 오류에 syscall을 붙이고, 인자 오류처럼 스스로 만든 오류에는 code만 붙인다. 그래서 code로는 가르지 않는다.
+ */
 const systemError = error => typeof error?.syscall === 'string';
+/** 사유로 바꾼 오류에 원래 오류를 남긴다. 도우미 안에서 원인을 가를 때만 쓰고 출력에는 옮기지 않는다. */
+const becauseOf = (cause, error) => Object.assign(error, { cause });
 
 function lstat(file, options) {
   try { return fs.lstatSync(file, options); }
@@ -325,7 +330,7 @@ function gitStat(file) {
 function readHandle(file, before, limit, error) {
   let fd;
   try { fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0)); }
-  catch { throw fail(error); }
+  catch (caught) { throw becauseOf(caught, fail(error)); }
   try {
     const opened = fs.fstatSync(fd, { bigint: true });
     if (!opened.isFile() || !sameFile(opened, before)) throw fail(error);
@@ -342,7 +347,7 @@ function readHandle(file, before, limit, error) {
     return Buffer.from(buffer.subarray(0, size));
   } catch (caught) {
     if (caught instanceof Stop) throw caught;
-    throw fail(error);
+    throw becauseOf(caught, fail(error));
   } finally {
     fs.closeSync(fd);
   }
@@ -806,7 +811,9 @@ function rootRegistry(rootPath, location, listed) {
  * @param {string[]} args ['inspect', 프로젝트 절대 경로]
  * @returns {{exit:0|1|2,result:{mode:string,rootId:string|null,workspaceId:string|null,reason:string|null},
  *   detail?:{rootPath:string,batchId:string|null}|{unreadable:boolean}}}
- *   detail은 도우미 안에서만 쓰며 출력에는 옮기지 않는다. 확인한 루트 경로와 batchId이고, 막혔으면 파일 시스템 오류 때문인지(unreadable)다.
+ *   detail은 도우미 안에서만 쓰며 출력에는 옮기지 않는다. 확인한 루트 경로와 batchId이고, 막혔으면 unreadable이다.
+ *   unreadable은 reason이 internal일 때만 뜻이 있다. 그 예상하지 못한 오류가 파일 시스템 오류(권한 부족 등)였는지다.
+ *   git-error·unreadable-control처럼 안에서 이미 사유로 바꾼 오류면, 원래 파일 시스템 오류였어도 false다.
  */
 export function inspect(args) {
   return inspectSpace(args, false);
@@ -1004,15 +1011,15 @@ function parseStrict(bytes, keys, numbers) {
   return value;
 }
 
-/** 링크가 아닌 일반 파일을 상한 안에서 읽는다. 없으면 null이다. 링크·일반 파일 아님·판독 실패는 bad()를 던진다. */
+/** 링크가 아닌 일반 파일을 상한 안에서 읽는다. 없으면 null이다. 링크·일반 파일 아님·판독 실패는 bad()를 던진다. 판독 실패면 원래 오류가 cause에 있다. */
 function readPlain(file, limit, bad) {
   let stat;
   try { stat = lstat(file, { bigint: true }); }
-  catch { throw bad(); }
+  catch (caught) { throw becauseOf(caught, bad()); }
   if (!stat) return null;
   if (stat.isSymbolicLink() || !stat.isFile() || stat.size > BigInt(limit)) throw bad();
   try { return readHandle(file, stat, limit, 'unreadable-control'); }
-  catch { throw bad(); }
+  catch (caught) { throw becauseOf(caught, bad()); }
 }
 
 /** 배타 생성한 새 파일에 bytes를 쓰고 fsync한다. 실패하면 만든 파일을 지우고 write-failed다. */
@@ -3078,6 +3085,11 @@ const analysisUsage = (args, name) => args.length !== 3 || args[0] !== name || t
   !path.isAbsolute(args[1]);
 const outcomeOf = caught => caught instanceof Outcome ? caught : caught instanceof Stop ? fromStop(caught)
   : broken('internal', { unreadable: systemError(caught) });
+/** 예상하지 못한 오류인지다. 도우미가 정한 사유나 운영체제 호출 실패가 아닌 것이다. 다른 오류를 사유로 바꾼 것이면 원래 오류(cause)를 본다. */
+function unexpected(error) {
+  while (error?.cause !== undefined) error = error.cause;
+  return !(error instanceof Outcome || error instanceof Stop || systemError(error));
+}
 
 /**
  * 계획 때 병렬로 시작할 수 있는 Task 묶음을 제안한다. 제안은 배정이나 승인이 아니다.
@@ -6134,7 +6146,10 @@ function sourceSpace(scope, item, space) {
   }
   let session;
   try { session = readSession(env.control); }
-  catch { throw holdOn('retry', 'session-active'); }
+  catch (caught) {
+    // 읽을 수 없거나 형식이 다른 세션 기록은 세션이 이 Task를 아직 쥔 것으로 본다. 예상하지 못한 오류만 그대로 드러낸다.
+    throw holdOn('retry', unexpected(caught) ? 'internal' : 'session-active');
+  }
   if (session && sameTask(session.record.task, item.key)) throw holdOn('retry', 'session-active');
   return env;
 }
@@ -6239,7 +6254,7 @@ function readSeed(control, item) {
  * 출처 task.md에 루트 Change Log에만 있는 항목(앞뒤 공백을 뺀 줄로 비교)을 출처 Change Log 끝에 덧붙인 내용이다.
  * 덧붙일 항목이 없으면 출처 바이트 그대로다. 병합할 수 없으면 null이다: 어느 쪽에 같은 이름의 실행 상태 `##` 절이 둘 이상이거나
  * (어느 절을 옮기거나 남길지 정할 수 없다), UTF-8로 읽을 수 없거나, 출처 구조를 읽을 수 없거나, 출처에 Change Log 절이 없는데
- * 덧붙일 항목이 있다.
+ * 덧붙일 항목이 있거나, 합친 내용을 읽을 수 없거나 절이 출처와 달라진다(sameSections).
  */
 function mergeChangeLog(source, root) {
   const logOf = doc => {
@@ -6262,9 +6277,23 @@ function mergeChangeLog(source, root) {
   if (!missing.length) return source;
   if (!log) return null;
   const lines = text.split('\n');
+  const at = log.heading.index + log.lines.length;
   // 빈 절이면 제목 다음에 빈 줄을 하나 둔다.
-  lines.splice(log.heading.index + log.lines.length, 0, ...(log.lines.length === 1 ? ['', ...missing] : missing));
-  return Buffer.from(lines.join(source.includes('\r\n') ? '\r\n' : '\n'), 'utf8');
+  const added = log.lines.length === 1 ? ['', ...missing] : missing;
+  const merged = Buffer.from([...lines.slice(0, at), ...added, ...lines.slice(at)].join(source.includes('\r\n') ? '\r\n' : '\n'), 'utf8');
+  return sameSections(doc, merged, at, added.length) ? merged : null;
+}
+
+/**
+ * 합친 task.md를 루트가 읽는 방법(parseTask)으로 다시 읽어, 덧붙인 줄이 모두 Change Log 절 안에 남는지 본다. 항목을 줄로 비교하므로 루트에만 있는
+ * 코드 펜스나 여러 줄 주석의 여는 줄이나 닫는 줄만 빠질 수 있다. 그러면 뒤가 읽히지 않거나 가려지고, 펜스 안의 제목은 절이 된다.
+ * doc은 출처의 구조, at은 덧붙인 자리, count는 덧붙인 줄 수다. 덧붙인 줄의 뒤는 빈 줄을 빼면 다음 절의 제목이거나 파일의 끝이다. 그래서 절의
+ * 제목(`#`·`##`)이 출처의 것 그대로면 절 밖의 펜스와 주석도 그대로다.
+ */
+function sameSections(doc, merged, at, count) {
+  const next = parseTask(sourceText(merged));
+  const titles = (headings, place) => headings.filter(item => item.level <= 2).map(item => `${place(item.index)} ${item.level} ${item.title}`).join('\n');
+  return next !== null && titles(next.doc.headings, index => index) === titles(doc.headings, index => index < at ? index : index + count);
 }
 
 // 수집이 출처 것으로 두는 task.md의 실행 상태 절이다. Workflow의 Stage·Applicability 칸은 계약 지문이 대조한다.
