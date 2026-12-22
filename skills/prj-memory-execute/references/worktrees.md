@@ -1124,6 +1124,7 @@ Task 키 세 값은 [재개 판정](#판정-요청)과 같이 각각 개별 인�
 7. [근거 목록](#근거-목록)을 만든다. 걸린 파일이 있으면 `files`이고, 파일마다 사유와 Task 기준 상대 경로를 issues에 둔다. 예산 초과와 폴더 판독 실패처럼 파일 하나에 묶이지 않는 사유는 path가 null이다.
 8. 이 Task의 history 기록으로 events를 만든다. 기록마다 [근거 목록](#근거-목록)과 같은 비밀 형태 검사를 하고, 걸린 기록이 있으면 `history-secret`이다. 값과 기록 원문은 출력하지 않는다. 수집은 이 기록을 루트로 옮기므로 기록 전에 막는다.
 9. 사유가 있으면 기록하지 않고 `blocked`로 멈춘다. 없으면 [결과 ID](#결과-기록)를 정하고 `outbox/`를 대조한다.
+   - 대조하기 전에 기록할 크기를 확인한다. 결과 기록의 판독 한도(1 MiB)를 넘으면 `outbox/`에 쓰지 않고 `blocked`(`record-too-large`)로 멈춘다. 쓴 뒤 읽지 못하면 이 공간의 모든 결과 기록·상태 확인·수집이 `outbox-unreadable`로 멈추기 때문이다.
    - 같은 이름의 기록이 있으면 바이트가 같을 때 `exists`, 다를 때 `conflict`다.
    - 같은 Task 키의 다른 기록이 같은 커밋(커밋 없는 완료는 같은 Revision의 커밋 없는 기록)이면 `conflict`다.
    - 둘 다 아니면 새 기록을 배타 생성한다(`recorded`). 내용은 `.memory` 바로 아래의 임시 파일에 다 쓴 뒤 하드 링크로 만든다(잠금과 같은 방법).
@@ -1221,6 +1222,7 @@ files는 `{path,purpose,bytes,sha256}` 배열이다. path는 Task 폴더 기준 
 | `contract-unreadable` | 이 공간의 기록으로 계약 지문을 계산할 수 없다 |
 | `files` | [근거 목록](#근거-목록)에 걸린 파일이 있다. issues를 고친 뒤 다시 실행한다 |
 | `history-secret` | 이 Task의 history 기록(events로 옮길 기록)에 비밀 형태 값이 있다(순서 8). 값과 기록 원문은 출력하지 않는다. 그 history 기록을 바로잡은 뒤 같은 `result`를 다시 실행한다 |
+| `record-too-large` | 결과 기록이 판독 한도(1 MiB)를 넘는다(순서 9). 아무것도 쓰지 않았다. 근거 파일·기록 md 수나 경로 길이를 줄인 뒤 같은 `result`를 다시 실행한다. 커밋 없는 완료의 사유 글도 크기에 든다 |
 
 ## Collection
 
@@ -1299,6 +1301,7 @@ node "<이 문서가 있는 디렉터리>/worktrees.mjs" collect "<프로젝트 
 6. 결과를 다시 만든다. [기록 순서](#기록-순서) 4~9와 같고 쓰지 않는다.
    - done이 아니면 `pending`이다.
    - 기록 조건이 맞지 않으면 `retry`이고, reasons는 그 사유다.
+   - 다시 만든 결과 기록이 판독 한도(1 MiB)를 넘으면 outbox를 대조하지 않고 `blocked`(`record-too-large`)다. 기록 순서 9와 같은 확인이다. 결과 ID는 이미 정해졌으므로, 이미 받은 Task면 아래 새 완료 판별이 그 ID로 대조한다.
    - outbox 대조:
      - 기록이 없으면 `retry`(`unrecorded`)다. 그 공간에서 `result`를 실행한다.
      - 같은 ID의 다른 바이트면 `blocked`(`changed`)다.
@@ -1440,6 +1443,6 @@ node "<이 문서가 있는 디렉터리>/worktrees.mjs" collect "<프로젝트 
 | `local-change` | `blocked` | 루트의 Task 기록이나 같은 경로의 파일이 출처·준비 때·이전 수신과 다르다(`pending` task.md면 루트에만 있는 글이 있다). 루트 파일을 보존한다 |
 | `history-unreadable` | `blocked` | 옮길 history 기록을 읽을 수 없거나 형식이 다르다 |
 | `history-secret` | `blocked` | 옮길 history 기록에 비밀 형태 값이 있다(순서 8). 값은 출력하지 않는다. 결과를 다시 만드는 순서 6이 같은 기록을 먼저 검사하므로 결과 기록 사유(`retry`(`history-secret`))로 먼저 멈춘다. 순서 8은 이중 확인이다 |
-| `record-too-large` | `blocked` | 이 수집의 journal, 새 수신 기록이나 병합한 task.md가 판독 한도를 넘는다(순서 9). 근거 파일·기록 md 수나 경로 길이를 줄인다. 병합한 task.md면 루트에만 있는 Change Log 항목을 줄인다 |
+| `record-too-large` | `blocked` | 다시 만든 결과 기록(순서 6)이나 이 수집의 journal, 새 수신 기록, 병합한 task.md(순서 9)가 판독 한도를 넘는다. 근거 파일·기록 md 수나 경로 길이를 줄인다. 결과 기록이면 출처 공간에서 줄이고 `result`부터 다시 한다. 병합한 task.md면 루트에만 있는 Change Log 항목을 줄인다 |
 | `progress-unreadable` | `blocked` | Phase·Plan의 집계 행이나 줄을 하나로 찾을 수 없다 |
 | `owner-unknown`·`external-change`·`recovery-data-missing` | `blocked` | [쓰기 결과](#결과)의 같은 사유다. 잠금·journal·pending을 남긴다 |

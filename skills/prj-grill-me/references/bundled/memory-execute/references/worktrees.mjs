@@ -5402,20 +5402,69 @@ function workflowEvidenceCells(task) {
 }
 
 /**
+ * 폴더 항목을 이름으로 찾는 색인이다. alike는 samePath와 같은 기준이지만, 항목마다 부르지 않고 찾는 이름을 한 번만 변환한다.
+ * 목록에 같은 이름이 둘 이상이면(UTF-8이 아닌 이름은 같은 대체 글자로 읽힐 수 있다) 모두 돌려준다.
+ */
+function nameIndex(entries) {
+  const groupBy = convert => {
+    const groups = new Map();
+    for (const entry of entries) {
+      const name = convert(entry.name);
+      const group = groups.get(name);
+      if (group) group.push(entry);
+      else groups.set(name, [entry]);
+    }
+    return groups;
+  };
+  const exact = groupBy(name => name);
+  let cases = null;
+  return {
+    lengths: [...new Set(entries.map(entry => entry.name.length))],
+    exact: name => exact.get(name) ?? [],
+    alike(name) {
+      cases ??= [text => text.toLowerCase(), text => text.toUpperCase()].map(convert => ({ convert, groups: groupBy(convert) }));
+      return [...new Set(cases.flatMap(({ convert, groups }) => groups.get(convert(name)) ?? []))];
+    },
+  };
+}
+
+/**
+ * 근거 목록 하나를 만드는 동안 쓰는 폴더 목록이다. 폴더마다 한 번만 읽고, 읽지 못한 폴더는 null이다.
+ * names는 이름만, entries는 항목 종류까지 읽는다. 종류를 확인하다가만 실패할 수도 있어 둘을 섞지 않는다.
+ */
+function folderListings() {
+  const once = read => {
+    const listings = new Map();
+    return folder => {
+      if (!listings.has(folder)) {
+        let entries = null;
+        try { entries = read(folder); }
+        catch { /* 읽지 못한 폴더다 */ }
+        listings.set(folder, entries && nameIndex(entries));
+      }
+      return listings.get(folder);
+    };
+  };
+  return {
+    names: once(folder => fs.readdirSync(folder).map(name => ({ name }))),
+    entries: once(folder => fs.readdirSync(folder, { withFileTypes: true })),
+  };
+}
+
+/**
  * Task 폴더 기준 경로(구성 요소 배열)의 파일을 읽는다. 구성 요소마다 링크가 아니고 폴더 항목 이름과 글자 그대로 같아야 한다.
  * 결과는 {bytes} 또는 {issue}이고, 없으면 {absent}, 폴더면 {directory}다.
  */
-function taskFileAt(dir, parts) {
+function taskFileAt(folders, dir, parts) {
   let current = dir;
   for (const [index, part] of parts.entries()) {
-    let names;
-    try { names = fs.readdirSync(current); }
-    catch { return { issue: 'unreadable' }; }
+    const names = folders.names(current);
+    if (!names) return { issue: 'unreadable' };
     const next = path.join(current, part);
-    if (!names.includes(part)) {
+    if (!names.exact(part).length) {
       let other = null;
       try { other = lstat(next); } catch { /* 별칭 여부만 본다 */ }
-      return other || names.some(name => samePath(name, part)) ? { issue: 'path-alias' } : { absent: true };
+      return other || names.alike(part).length ? { issue: 'path-alias' } : { absent: true };
     }
     current = next;
     let stat;
@@ -5443,24 +5492,23 @@ function taskFileAt(dir, parts) {
  * (`/` 언급의 path-alias와 같은 기준. \가 섞인 언급의 대조에 쓴다). 목록을 읽지 못한 갈래는 닿지 않은 것으로 본다.
  * 다음 단계는 언급 글자가 아니라 찾은 항목의 실제 이름으로 이어 가므로, 대소문자를 구분하는 파일 시스템에서도 중간 폴더가 같다.
  * caseless면 이름 바로 뒤에 #·?가 이어지는 파일에도 닿은 것이다(뒤는 줄 번호 같은 조각이고, 이름 자체에도 #·?가 들 수 있다). skip은 부르는 쪽이 따로 보는 경로다.
- * #·?마다 끊은 이름을 찾지 않고 목록의 이름마다 그 길이에서만 대조하므로, #·?가 길게 이어져도 길이의 제곱이 걸리지 않는다.
+ * #·?마다 끊은 이름을 찾지 않고 목록에 있는 이름의 길이에서만 끊어 대조하므로, #·?가 길게 이어져도 길이의 제곱이 걸리지 않는다.
  */
-function entryExists(dir, parts, fileOnly = false, caseless = false, skip = null) {
+function entryExists(folders, dir, parts, fileOnly = false, caseless = false, skip = null) {
   const reaches = (folder, index) => {
-    let entries;
-    try { entries = fs.readdirSync(folder, { withFileTypes: true }); }
-    catch { return false; }
+    const entries = folders.entries(folder);
+    if (!entries) return false;
     const part = parts[index];
     const named = text => {
-      const exact = entries.filter(item => item.name === text);
-      return exact.length || !caseless ? exact : entries.filter(item => samePath(item.name, text));
+      const exact = entries.exact(text);
+      return exact.length || !caseless ? exact : entries.alike(text);
     };
-    const cut = item => {
-      const text = part.slice(0, item.name.length);
-      return /[#?]/.test(part.charAt(text.length)) && samePath(item.name, text) && !item.isDirectory() && named(text).includes(item) &&
-        [...parts.slice(0, index), text].join('/') !== skip;
+    const cut = length => {
+      const text = part.slice(0, length);
+      return /[#?]/.test(part.charAt(length)) && [...parts.slice(0, index), text].join('/') !== skip &&
+        named(text).some(item => item.name.length === length && !item.isDirectory());
     };
-    if (caseless && entries.some(cut)) return true;
+    if (caseless && entries.lengths.some(cut)) return true;
     const matches = named(part);
     if (index === parts.length - 1) return matches.some(item => !fileOnly || !item.isDirectory());
     return matches.some(item => item.isDirectory() && reaches(path.join(folder, item.name), index + 1));
@@ -5527,13 +5575,14 @@ function citedPath(dir, raw, linked, whole = false) {
 /** 근거 목록이다(worktrees.md의 근거 목록). 걸린 파일은 issues에 사유와 Task 기준 경로로 둔다. */
 function evidenceList(task) {
   const dir = task.dir;
+  const folders = folderListings();
   const files = new Map();
   const issues = new Map();
   const issue = (reason, relative) => issues.set(`${reason}\0${relative ?? ''}`, { reason, path: relative ?? null });
   const texts = [];
   const take = (relative, parts, purpose) => {
     if (files.has(relative)) return true;
-    const found = taskFileAt(dir, parts);
+    const found = taskFileAt(folders, dir, parts);
     if (found.issue) { issue(found.issue, relative); return true; }
     if (found.directory) return true;
     if (!found.bytes) return false;
@@ -5551,10 +5600,9 @@ function evidenceList(task) {
 
   // 기록 md: task.md, 표준 단계 보고 이름의 파일, Workflow Evidence 열이 상대 링크로 가리키는 Task 폴더 바로 아래의 md.
   take('task.md', ['task.md'], 'task');
-  let names = [];
-  try { names = fs.readdirSync(dir); }
-  catch { issue('unreadable', null); }
-  for (const name of reportNames) if (names.includes(name)) take(name, [name], 'report');
+  const names = folders.names(dir);
+  if (!names) issue('unreadable', null);
+  for (const name of reportNames) if (names?.exact(name).length) take(name, [name], 'report');
   for (const target of linkTargets(workflowEvidenceCells(task), dir)) {
     if (target.broken || path.dirname(target.file) !== dir) continue;
     const name = path.basename(target.file);
@@ -5570,7 +5618,7 @@ function evidenceList(task) {
   // 이름이 대소문자만 다른 실제 파일도 같고(여럿이면 하나라도 파일에 닿을 때), 폴더만 가리키면 건너뛴다
   // (형식이 맞지 않는 이름이 글자 그대로 같으면 위 규칙대로 폴더여도 걸린다).
   // 이름에도 #·?가 들 수 있으므로 \가 섞인 언급은 #·? 뒤를 빼지 않은 글로도 파일을 찾는다. 뺀 글이 형식에 맞는 / 경로면 그 경로는 / 언급으로 본다.
-  const reachesFile = (item, skip) => entryExists(dir, item.parts, true, true, skip) || entryExists(dir, item.literal, true, true, skip);
+  const reachesFile = (item, skip) => [item.parts, item.literal].some(parts => entryExists(folders, dir, parts, true, true, skip));
   for (const { record, text } of texts) {
     for (const line of text.split('\n')) {
       const linkMatches = [...linkSearchText(line).matchAll(inlineLink)];
@@ -5578,10 +5626,17 @@ function evidenceList(task) {
       // 링크 대상의 글자 범위다. \가 섞인 링크는 링크 쪽이 / 경로로 보고하므로, 같은 글을 언급으로 한 번 더 보고하지 않는다.
       // 링크 글·제목·참조 정의의 이름은 대상이 아니므로 그 안의 \ 언급은 언급으로 본다.
       const span = (start, target) => [start, start + target.length];
+      const within = (range, index) => Boolean(range) && index >= range[0] && index < range[1];
       const linkSpans = linkMatches.map(match => span(match.index + match[0].indexOf(match[1], 2), match[1]));
       const definition = line.match(referenceDefinition);
-      if (definition) { links.push(definition[2]); linkSpans.push(span(definition[0].lastIndexOf(definition[2]), definition[2])); }
-      const inLink = index => linkSpans.some(([start, end]) => index >= start && index < end);
+      if (definition) links.push(definition[2]);
+      const definitionSpan = definition && span(definition[0].lastIndexOf(definition[2]), definition[2]);
+      // 인라인 링크의 범위는 앞에서부터 서로 겹치지 않고 언급도 앞에서부터 보므로, 지나간 범위는 다시 보지 않는다.
+      let passed = 0;
+      const inLink = index => {
+        while (passed < linkSpans.length && linkSpans[passed][1] <= index) passed++;
+        return within(linkSpans[passed], index) || within(definitionSpan, index);
+      };
       for (const raw of links) {
         const found = citedPath(dir, raw, true);
         if (!found) continue;
@@ -5598,7 +5653,7 @@ function evidenceList(task) {
           if (whole && reachesFile(whole, found && !found.literal ? found.path : null)) { issue('path-escape', record); break; }
           if (!found) continue;
           if (found.issue) {
-            const real = (found.path === null && entryExists(dir, found.parts)) || (found.literal && !linked && reachesFile(found));
+            const real = (found.path === null && entryExists(folders, dir, found.parts)) || (found.literal && !linked && reachesFile(found));
             if (real) { issue('path-escape', record); break; }
             continue;
           }
@@ -5619,8 +5674,8 @@ function evidenceList(task) {
 }
 
 /**
- * 기록 순서 4~8이다. 아무것도 쓰지 않는다. 1~4의 사유는 Outcome으로 던지고, 5부터는 reasons에 모은다.
- * 사유가 없으면 record(기록 객체)·bytes(기록할 바이트)·resultId를 돌려준다.
+ * 기록 순서 4~8과 9의 크기 확인이다. 아무것도 쓰지 않는다. 1~4의 사유는 Outcome으로 던지고, 5부터는 reasons에 모은다.
+ * 사유가 없으면 record(기록 객체)·bytes(기록할 바이트)·resultId를 돌려준다. 크기 사유(record-too-large)에는 resultId도 함께 둔다.
  */
 function buildResult(env, key, seen = {}) {
   const cache = newCache();
@@ -5679,7 +5734,10 @@ function buildResult(env, key, seen = {}) {
     task.revision, commitOid, noCommit]);
   const record = { version: 1, resultId, rootId: env.rootId, batchId: env.batchId, workspaceId: env.workspaceId, task: taskKeyOf(key),
     revision: task.revision, contractHash: contract.hash, integrationRequired, commitOid, fromOid, noCommitReason, files: listing.files, events };
-  return { reasons: [], issues: [], resultId, record, bytes: Buffer.from(JSON.stringify(record, null, 2) + '\n', 'utf8') };
+  const bytes = Buffer.from(JSON.stringify(record, null, 2) + '\n', 'utf8');
+  // 결과 기록의 판독 한도(readOutbox)를 넘으면 쓰지 않는다. 쓴 뒤 읽지 못하면 이 공간의 결과 기록·상태 확인·수집이 모두 outbox-unreadable로 멈추기 때문이다.
+  if (bytes.length > recordLimit) return { reasons: ['record-too-large'], issues: [], resultId };
+  return { reasons: [], issues: [], resultId, record, bytes };
 }
 
 /** 제어 폴더 `outbox/`의 기록들이다. 없으면 빈 배열, 읽을 수 없거나 형식이 다르면 outbox-unreadable이다. */
@@ -6041,7 +6099,8 @@ function rebuildResult(env, key, observe) {
     throw holdOn('retry', outcome.reason ?? 'internal');
   }
   report(built.resultId ?? null);
-  if (built.reasons.length) throw new Hold('retry', built.reasons);
+  // 크기는 다시 실행해도 그대로라 기록 조건의 retry와 다르다.
+  if (built.reasons.length) throw new Hold(built.reasons.includes('record-too-large') ? 'blocked' : 'retry', built.reasons);
   return built;
 }
 

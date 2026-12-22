@@ -262,6 +262,15 @@ function complete(space, name, { history, record = true } = {}) {
   return { oid, dir };
 }
 
+/** 커밋 없는 완료다. 결과는 기록하지 않는다. commit 행의 사유가 결과 ID에 들어간다. */
+function completeWithoutCommit(space, name, reason) {
+  const dir = taskDir(space, name);
+  put(path.join(dir, 'task.md'), swap(taskDoc(name), '바꿀 파일이 없어 커밋하지 않았다.', reason));
+  for (const [file, content] of Object.entries(reportFiles(null, name))) put(path.join(dir, ...file.split('/')), content);
+  put(path.join(space, '.memory', 'history', '2026-01-02.md'), `# 2026-01-02\n\n${historyRecord(1, 'done', name)}`);
+  put(path.join(space, '.memory', 'current.md'), '# Current Context\n\n## Active Task\n\n없음\n');
+}
+
 const collectOne = (space, name, hooks) => collect(['collect', space, ...keyArgs(name)], hooks);
 const collectAll = (project, hooks) => collect(['collect', project], hooks);
 const statusOf = (out, name) => out.result.results.find(item => sameKey(item.key, T[name].key));
@@ -879,14 +888,6 @@ test('an already received task with a new completion keeps its hold, while an un
   const receivedOf = name => receiptsOf(project).filter(item => sameKey(item.task, T[name].key));
   const pointAt = (space, name) => put(path.join(space, '.memory', 'current.md'),
     `# Current Context\n\n## Active Task\n\n- [${name}](./${folderOf(name)}/task.md)\n`);
-  /** 커밋 없는 완료다. commit 행의 사유가 결과 ID에 들어간다. */
-  const completeWithoutCommit = (space, name, reason) => {
-    const dir = taskDir(space, name);
-    put(path.join(dir, 'task.md'), swap(taskDoc(name), '바꿀 파일이 없어 커밋하지 않았다.', reason));
-    for (const [file, content] of Object.entries(reportFiles(null, name))) put(path.join(dir, ...file.split('/')), content);
-    put(path.join(space, '.memory', 'history', '2026-01-02.md'), `# 2026-01-02\n\n${historyRecord(1, 'done', name)}`);
-    put(path.join(space, '.memory', 'current.md'), '# Current Context\n\n## Active Task\n\n없음\n');
-  };
 
   // A: 받은 뒤 출처가 새 커밋으로 다시 완료했다. 결과를 기록하기 전에는 원래 보류(unrecorded)이고, 기록하면 새 결과로 모은다.
   complete(a, 'A');
@@ -1030,6 +1031,38 @@ test('a task record that would pass the read limit once the root change log is m
   assertCollected(project, 'A', a);
   complete(b, 'B');
   assert.equal(collectOne(project, 'B').result.status, 'collected');
+});
+
+test('a source result over the read limit is held before anything is compared or written, and an already received task follows its new completion rule', () => {
+  const { project, pathOf } = setup({ tasks: ['A', 'B'] });
+  const [a, b] = ['A', 'B'].map(pathOf);
+  const held = (name, status) => {
+    const before = snapshot(project, { control: true, dirs: true });
+    const out = collectOne(project, name);
+    assert.deepEqual([out.exit, out.result.status, out.result.reasons], [status === 'duplicate' ? 0 : 1, status, ['record-too-large']], JSON.stringify(out.result));
+    assert.deepEqual(snapshot(project, { control: true, dirs: true }), before, `nothing written for ${name}`);
+    return out.result.results[0].resultId;
+  };
+  // 결과 기록의 events는 이 Task의 history 기록마다 항목이 하나다. 근거 파일을 늘리지 않고 1 MiB를 넘긴다.
+  const long = name => [historyRecord(1, 'done', name), ...Array.from({ length: 5500 }, (_, index) => historyRecord(index + 2, 'revision', name))].join('\n');
+
+  // A: 받지 않은 Task다. 출처의 result도 같은 사유로 멈추므로 outbox에 기록이 없다. 줄인 뒤 다시 하면 수집한다.
+  complete(a, 'A', { history: long('A'), record: false });
+  const source = result(['result', a, ...keyArgs('A')]);
+  assert.deepEqual([source.exit, source.result.status, source.result.reasons], [1, 'blocked', ['record-too-large']], JSON.stringify(source.result));
+  assert.equal(held('A', 'blocked'), null);
+  complete(a, 'A');
+  assert.equal(collectOne(project, 'A').result.status, 'collected');
+  // 받은 뒤 같은 완료의 기록만 늘었으면 받은 결과다.
+  put(path.join(a, '.memory', 'history', '2026-01-02.md'), `# 2026-01-02\n\n${long('A')}`);
+  assert.equal(held('A', 'duplicate'), receiptOf(project, 'A').resultId);
+
+  // B: 커밋 없는 완료를 받은 뒤 사유를 길게 바꿔 다시 완료했다. Revision과 커밋 없음은 그대로라 결과 ID로만 새 완료임을 안다.
+  completeWithoutCommit(b, 'B', '바꿀 파일이 없어 커밋하지 않았다.');
+  assert.equal(result(['result', b, ...keyArgs('B')]).result.status, 'recorded');
+  assert.equal(collectOne(project, 'B').result.status, 'collected');
+  completeWithoutCommit(b, 'B', 'word '.repeat(210_000) + '끝.');
+  assert.equal(held('B', 'blocked'), null);
 });
 
 test('a receipt over the read limit and a task record with repeated run sections are held without writing', () => {
