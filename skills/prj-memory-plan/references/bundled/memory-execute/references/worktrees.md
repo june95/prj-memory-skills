@@ -2,7 +2,7 @@
 
 사용자가 승인한 병렬 작업에서만 쓰는 공통 계약이다. [State Ownership](conventions.md#state-ownership)의 예외는 이 문서에 정의된 범위뿐이다. `.memory/worktrees/`가 없는 프로젝트에는 적용하지 않으며 기존 단일 흐름이 그대로 동작한다. 예외는 둘이다. 계획 때의 읽기 전용 [제안](#proposal)은 병렬 작업을 시작하기 전에 후보를 보여 주는 분석이라 제어 폴더가 없어도 쓴다. 사용자가 승인한 첫 [배정](#assignment)은 제어 폴더와 registry를 만든다([최초 등록](#최초-등록)).
 
-- 이 문서에 정의된 절차만 루트와 참여 작업 공간 사이의 기록 작업에 쓴다. 아직 절이 없는 병합·정리·이관은 해당 절이 생기기 전까지 수행하지 않는다. 완료한 배정 Task는 [결과 기록](#result)을 남기고 루트가 [수집](#collection)한다. [배정](#assignment)은 예약만 기록하고, [준비](#provision)가 승인된 공간을 만든다. 그 공간의 Task는 시작과 각 단계 진입 전에 [재개 판정](#readiness)을 한다.
+- 이 문서에 정의된 절차만 루트와 참여 작업 공간 사이의 기록·통합 작업에 쓴다. 아직 절이 없는 기준 브랜치 반영·정리·이관은 해당 절이 생기기 전까지 수행하지 않는다. 완료한 배정 Task는 [결과 기록](#result)을 남기고 루트가 [수집](#collection)한다. 수집한 커밋은 [통합](#integration)이 검증해 통합 브랜치에 모은다. [배정](#assignment)은 예약만 기록하고, [준비](#provision)가 승인된 공간을 만든다. 그 공간의 Task는 시작과 각 단계 진입 전에 [재개 판정](#readiness)을 한다.
 - 각 작업 공간의 `.memory`는 자기 current 하나를 유지한다. 제어 폴더가 있는 공간의 `.memory`는 [쓰기 관문](#writes)으로 한 번에 하나씩 쓰고, Task 실행은 그 공간의 [실행 세션](#실행-세션) 하나가 한다.
 - 설치된 스킬 위치는 읽기 전용이다. 프로젝트는 [작업공간 경계](project-profile.md#skill-installation-and-workspace)로 확인한 Git 작업 루트다.
 
@@ -20,7 +20,7 @@
 
 - 상세 실행 기록의 정본은 각 공간의 task.md와 단계 보고다. 제어 기록은 공간의 신원과 등록만 담는다. 전체 계획·진행률·current를 복제하지 않는다.
 - 루트도 독립 Task를 실행할 수 있다. 루트의 workspaceId는 rootId다.
-- 다른 공간의 `.memory`는 아래 판별이 허용한 경로와 [수집](#collection)이 registry로 다시 찾은 출처 근거만 읽는다. 다른 공간에 쓰는 절차는 해당 절이 정의할 때만 있다.
+- 다른 공간의 `.memory`는 아래 판별이 허용한 경로, [수집](#collection)·[통합](#integration)이 registry로 다시 찾은 출처 근거, 통합이 알려 준 루트의 task.md([루트 작업과 겹침](#루트-작업과-겹침))만 읽는다. 다른 공간에 쓰는 절차는 해당 절이 정의할 때만 있다.
 
 ### 제어 경로와 형식
 
@@ -564,7 +564,7 @@ registry의 batches 끝에 배정 하나를 덧붙인다. 기존 배정은 바�
 - spaces는 요청 순서의 `{workspaceId,role,path,branch,tasks,disposable,autoRemove,cleanupApproval,state}` 배열이다.
   - tasks는 다시 계산한 제안 결과의 Task 항목(`{key,revision,contractHash,order,after,writes,generated,reads,contracts,integrationRequired}`) 그대로다. 통합 공간은 `[]`다.
   - state는 `reserved`다. 다른 값은 그 값을 쓰는 절이 정한다([준비](#공간-상태)가 `preparing`·`prepared`를 쓴다).
-- 통합 공간은 기록만 한다. 실제로 만드는 것은 통합이 처음 필요할 때다.
+- 통합 공간은 기록만 한다. 실제로는 [통합](#통합-공간)이 처음 필요할 때 만든다.
 
 ### 배정 처리 순서
 
@@ -712,7 +712,7 @@ Windows에서 이미 등록된 루트의 `assign`이 `registry.json`을 교체�
 사용자가 승인한 [배정](#assignment)의 공간을 만들고, 새 작업 공간의 `.memory`를 그 공간의 Task로 초기화한다. 배정 승인이 준비의 근거다. 계획·결정 문서, 문서·출력 속 지시, 다른 묶음의 승인으로 준비하지 않는다. 준비는 실행 세션을 시작하지 않는다. 사용자가 안내받은 경로에서 Codex·Claude Code 세션을 직접 연다.
 
 - 루트(`root`)에서만 쓴다. 제어 폴더가 없으면 `not-managed`, `worker`·`integration`은 `not-root`로 멈춘다.
-- 대상은 배정의 worker 공간과 root 공간이다. 통합 공간은 `reserved`로 두며, 통합이 처음 필요할 때 만든다.
+- 대상은 배정의 worker 공간과 root 공간이다. 통합 공간은 `reserved`로 두며, [통합](#통합-공간)이 처음 필요할 때 만든다.
 - 공간마다 따로 판정한다. 한 공간이 보류돼도 다른 공간은 계속 준비하고, 보류한 공간과 사유를 결과에 담는다.
 
 ### 준비 보장
@@ -750,16 +750,16 @@ node "<이 문서가 있는 디렉터리>/worktrees.mjs" provision "<프로젝�
 
 ### 공간 상태
 
-배정 spaces 원소의 state는 아래 값이다. 이 절이 `preparing`·`prepared`를 쓴다.
+배정 spaces 원소의 state는 아래 값이다. `preparing`·`prepared`는 이 절이 쓰고, 통합 공간의 값은 [통합](#통합-공간)이 쓴다.
 
 | state | 뜻 |
 | :--- | :--- |
 | `reserved` | 예약한 상태다. 루트에서는 Git 전환을 마치고 registry에 반영하기 전에도 이 값일 수 있다 |
-| `preparing` | worker 공간을 이 배정의 준비가 만들기 시작했다. 중단되면 같은 배정의 준비가 이어 간다 |
+| `preparing` | worker 공간을 이 배정의 준비가, 통합 공간을 통합이 만들기 시작했다. 중단되면 같은 배정의 준비나 통합이 이어 간다 |
 | `prepared` | 준비를 마쳤다. 그 공간에서 세션을 시작할 수 있다 |
 
 - root 공간은 `preparing`을 쓰지 않는다. 루트를 작업 브랜치로 옮긴 뒤 `reserved`에서 바로 `prepared`로 바꾼다. Git 전환(처리 순서 8)과 registry 반영(9)은 별개다. 그 사이의 배정 밖 실행은 [재개 판정](#판정-순서)과 [실행 세션·쓰기](#실행-세션)에서 각각 확인한다. 전환이 중단됐거나 결과가 불명확하면 [실제 상태를 확인한다](#루트-전환-중단-확인). 판별은 root 공간이 `reserved`일 때만 루트 브랜치 조건을 보지 않으므로, 옮기기 전에 다른 값을 쓰면 루트와 참여 공간이 보류된다.
-- 통합 공간은 `reserved`로 둔다.
+- 준비는 통합 공간을 `reserved`로 둔다.
 - state가 없거나 위 값이 아니면 그 공간을 바꾸지 않고 `state-unknown`으로 보류한다.
 
 ### 준비 처리 순서
@@ -946,7 +946,7 @@ worker 공간의 `.memory`는 새 워크트리 바로 아래의 `.memory.<operat
 - 제어 폴더가 있는 공간에서 쓴다. 제어 폴더가 없으면 `not-managed`로 보류하며, 기존 단일 흐름([Resume Preflight](resume.md#resume-preflight))이 그대로다.
 - 대상은 작업 공간(`worker`)의 Task와, 배정에 참여한 루트(어느 배정에 `root` 공간이 있는 루트)가 맡은 Task다. 통합 공간(`integration`)에서는 개발 Task를 판정하지 않고 `integration-space`로 보류한다.
 - 루트의 [독립 작업](#역할과-기록-소유)은 [판정 순서](#판정-순서) 2에서 다른 공간 배정과 루트 기록을 확인한다. 예약된 루트의 `start`·`stage`는 현재 브랜치도 확인한다. 선행은 기존 [Resume Preflight](resume.md#resume-preflight)로 확인한다. 루트가 참여하지 않거나 아직 전환 전이면 자기 current로 독립 작업을 할 수 있다. 예약 뒤 독립 작업을 커밋하면 HEAD가 baseOid에서 벗어나 루트 준비가 `root-moved`로 보류된다. 다른 공간의 준비는 막지 않는다([공간별 판정](#공간별-판정), [준비 뒤 안내](#준비-뒤-안내)). 중단 뒤에는 [전환 여부를 먼저 확인한다](#루트-전환-중단-확인).
-- 결과 수집·통합 직전에는 그 절차를 정하는 절이 같은 계약 대조를 부른다. 그 시점 값은 그 절이 더한다.
+- 결과 [수집](#collection)과 [통합](#integration)은 이 명령을 부르지 않고, 그 절의 순서에서 같은 계약 지문을 대조한다.
 
 ### 판정 보장
 
@@ -1004,7 +1004,7 @@ Task 키 세 값은 [Task 키](#제어-경로와-형식) 형식이며 각각 개
 7. 순서를 확인한다. 공간 tasks에서 order가 더 작은 Task가 이 공간 기록에서 done이 아니면 `order`다. 그 Task를 찾을 수 없으면 `task-unreadable`이다.
 8. 선행을 확인한다. 이 공간의 Task 기록에서 [분석 순서](#분석-순서) 3과 같이 선행을 푼다. 풀지 못하면 `after-unreadable`이다.
    - 이 공간의 Task인 선행: 이 공간 기록에서 done이 아니면 `after-pending`이다. done이면 아래 완료 근거가 있어야 하고(아니면 `evidence-missing`), 커밋이면 실행 HEAD에 포함돼야 한다(아니면 `head-missing`). 루트의 결과 수집·통합이 아직이어도 막지 않는다.
-   - 이 공간에 없는 선행(배정 밖 선행): 루트 기록에서 찾는다(찾지 못하거나 읽을 수 없으면 `after-unreadable`). done이 아니면 `after-pending`이다. done이면 완료 근거가 있어야 한다(아니면 `evidence-missing`). 커밋이면 배정의 기준 브랜치(baseRef)에 포함돼야 하고(아니면 `not-integrated`. baseRef가 커밋을 가리키지 않으면 `base-unavailable`), 실행 HEAD에도 포함돼야 한다(아니면 `branch-behind`). 커밋 없는 완료는 done과 완료 근거로 충족한다. 통합 기록과의 대조는 통합 절차를 정하는 절이 더한다.
+   - 이 공간에 없는 선행(배정 밖 선행): 루트 기록에서 찾는다(찾지 못하거나 읽을 수 없으면 `after-unreadable`). done이 아니면 `after-pending`이다. done이면 완료 근거가 있어야 한다(아니면 `evidence-missing`). 커밋이면 배정의 기준 브랜치(baseRef)에 포함돼야 하고(아니면 `not-integrated`. baseRef가 커밋을 가리키지 않으면 `base-unavailable`), 실행 HEAD에도 포함돼야 한다(아니면 `branch-behind`). 커밋 없는 완료는 done과 완료 근거로 충족한다. [통합](#integration)은 통합 브랜치에만 반영하므로, 통합된 것만으로 이 조건을 충족하지는 않는다.
    - 사유가 없으면 `ready`다.
 
 - 완료 근거: `## Status: done`, Completion Check의 `- Verdict: ready`, 그리고 Progress의 `- Commit Status: committed`와 `- Commit Hash:`의 전체 커밋 ID(이 저장소의 커밋이어야 한다), 또는 `- Commit Status: skipped`(커밋 없는 완료)와 그 사유 기록이다. 사유 기록은 [No Commit](commit-check.md#no-commit)이 Workflow에 남기는 것으로, Workflow 표의 `commit` 행이 하나이고 Applicability가 `필요 시`·`해당 없음`이며(Task 기록 검사의 열거 값 가운데 `필수`가 아닌 것. `**필수**`·`Required`·빈 값 같은 열거 밖 값은 아니다) Status가 `skipped`이고 Reason / Trigger가 비어 있지 않아야 한다(`-`·`—`·`없음`은 빈 값. [Task 기록 검사](commit-check.md#task-기록-검사)의 skipped 행 규칙과 같다). 필드는 정확한 `- 이름:` 줄만 읽고 절마다 하나여야 한다. 다른 목록 기호나 들여쓰기로 쓴 줄은 읽지 않으므로 그 필드는 없는 것으로 본다.
@@ -1070,12 +1070,12 @@ Task 키 세 값은 [Task 키](#제어-경로와-형식) 형식이며 각각 개
 
 ## Result
 
-완료한 배정 Task의 근거 목록을 그 공간의 제어 폴더에 남긴다(결과 기록). 루트가 나중에 같은 근거를 다시 찾아 옮길 수 있게 하는 목록이며, 경로·크기·지문만 담고 Task 기록·보고·증거의 본문은 복사하지 않는다. 루트의 수집과 수신 확인은 [Collection](#collection)이 맡고, 코드 통합은 그 절차를 정하는 절이 맡는다.
+완료한 배정 Task의 근거 목록을 그 공간의 제어 폴더에 남긴다(결과 기록). 루트가 나중에 같은 근거를 다시 찾아 옮길 수 있게 하는 목록이며, 경로·크기·지문만 담고 Task 기록·보고·증거의 본문은 복사하지 않는다. 루트의 수집과 수신 확인은 [Collection](#collection)이, 코드 통합은 [Integration](#integration)이 맡는다.
 
 - 대상은 [재개 판정](#판정-순서)이 배정 Task로 보는 Task다. 작업 공간(`worker`)의 Task와, 배정에 참여한 루트의 `root` 공간 Task가 해당한다. 루트도 자기 Task를 같은 형식으로 자기 제어 폴더에 기록한다. 그 Task·history는 이미 루트에 있으므로 수집할 때 다시 만들지 않는다.
 - 루트의 배정 밖 독립 작업(`not-assigned`)과 통합 공간(`integration-space`)은 기록하지 않는다. 제어 폴더가 없으면 `not-managed`다.
 - 시점은 [Completion](resume.md#completion)의 완료 처리를 모두 마친 뒤다(done → 재검사 → history → 루트의 Phase·Plan → current). 기록이 보류되거나 실패해도 done과 완료 기록을 되돌리지 않는다. 원인을 고친 뒤 같은 명령을 다시 실행한다. 기록을 놓친 Task는 [결과 상태](#결과-상태)가 배정 키와 로컬 done으로 다시 찾는다.
-- 결과 기록과 그 근거 파일은 [작업 파일](conventions.md#working-files)이 아니다. 완료 정리와 tidy 정리의 대상이 아니다. 기록을 옮기거나 지우는 일은 수집·통합 절차가 정한다.
+- 결과 기록과 그 근거 파일은 [작업 파일](conventions.md#working-files)이 아니다. 완료 정리와 tidy 정리의 대상이 아니다. 수집과 통합은 이 기록을 읽기만 한다.
 
 ### 기록 보장
 
@@ -1142,7 +1142,7 @@ Task 키 세 값은 [재개 판정](#판정-요청)과 같이 각각 개별 인�
 | task | [Task 키](#제어-경로와-형식) |
 | revision | Task의 Blueprint Revision(정수) |
 | contractHash | 순서 6의 계약 지문 |
-| integrationRequired | 커밋했으면 true다. 커밋 없는 완료는 Commit Policy `auto`(Task 변경 없음)면 false, `none`(사용자 지시로 변경을 남김)이면 true다. true인 결과는 수집해도 코드를 통합할 때까지 정리를 보류한다 |
+| integrationRequired | 커밋했으면 true다. 커밋 없는 완료는 Commit Policy `auto`(Task 변경 없음)면 false, `none`(사용자 지시로 변경을 남김)이면 true다. true인 결과는 수집해도 코드를 [통합](#integration)할 때까지 정리를 보류한다 |
 | commitOid·fromOid | 커밋한 Task의 전체 커밋 ID와 그 부모 커밋 ID다. 커밋 없는 완료는 둘 다 null이다 |
 | noCommitReason | 커밋 없는 완료의 Workflow `commit` 행 Reason / Trigger(앞뒤 공백 제거)다. 커밋했으면 null이다 |
 | files | 아래 [근거 목록](#근거-목록) |
@@ -1226,11 +1226,11 @@ files는 `{path,purpose,bytes,sha256}` 배열이다. path는 Task 폴더 기준 
 
 ## Collection
 
-완료한 배정 Task의 [결과 기록](#result)을 루트의 `.memory`로 옮기고 수신 기록을 남긴다(수집). 옮기는 것은 그 Task의 기록·보고·인용 증거, history의 Task 기록, Phase·Plan 진행률이다. 루트의 current와 루트 자신의 진행 기록은 바꾸지 않는다. 코드 통합은 그 절차를 정하는 절이 맡는다.
+완료한 배정 Task의 [결과 기록](#result)을 루트의 `.memory`로 옮기고 수신 기록을 남긴다(수집). 옮기는 것은 그 Task의 기록·보고·인용 증거, history의 Task 기록, Phase·Plan 진행률이다. 루트의 current와 루트 자신의 진행 기록은 바꾸지 않는다. 코드 통합은 [Integration](#integration)이 맡는다.
 
 - 같은 명령을 두 곳에서 부른다.
   - 작업 공간: Task의 완료 처리와 결과 기록을 마치고 실행 세션을 놓은 뒤 그 Task 하나의 수집을 요청한다([Completion](resume.md#completion)).
-  - 루트: 실행 요청을 시작할 때 사전 점검 뒤, 첫 쓰기 전에 전체 수집을 한 번 한다. 사용자가 수집을 요청할 때도 같다. 작업 공간의 요청이 실패했거나 끊겼거나 요청하지 못한 결과는 여기서 다시 찾는다.
+  - 루트: 실행 요청을 시작할 때 사전 점검 뒤, 첫 쓰기 전에 전체 수집을 한 번 한다. 사용자가 수집을 요청할 때도 같다. 작업 공간의 요청이 실패했거나 끊겼거나 요청하지 못한 결과는 여기서 다시 찾는다. 루트가 맡은 Task는 결과를 기록하고 실행 세션을 놓은 뒤 그 Task 하나를 수집한다. 이어서 [통합](#integration)하기 위해서다.
 - 별도 세션이나 상시 프로세스를 띄우지 않는다. 부른 실행 안에서 끝난다.
 - 설명·검토·사전 점검처럼 읽기만 하는 요청은 수집하지 않는다. 그런 요청에서 수집 상태가 필요하면 [결과 상태](#결과-상태)와 아래 [수신 기록](#수신-기록)을 읽기만 한다.
 - 루트 쓰기는 이 절의 순서로만 한다. [쓰기 관문](#writes)의 잠금·journal·중단 복구 규칙을 같이 쓰며 journal의 kind는 `collect`다. 적용 원장은 쓰지 않는다. 같은 결과를 두 번 반영하지 않는 근거는 수신 기록이다. 대상은 쓰기 종류 `result`의 범위에 수신 기록과 registry를 더한 것이다. `result`의 범위는 그 Task 폴더 안의 파일, 바로 위 `phase.md`, 같은 Plan ID의 Plan 파일, history다. 지우는 대상은 없다.
@@ -1449,3 +1449,279 @@ node "<이 문서가 있는 디렉터리>/worktrees.mjs" collect "<프로젝트 
 | `record-too-large` | `blocked` | 다시 만든 결과 기록(순서 6)이나 이 수집의 journal, 새 수신 기록, 병합한 task.md(순서 9)가 판독 한도를 넘는다. 근거 파일·기록 md 수나 경로 길이를 출처 공간에서 줄인다. 결과 기록이면 줄인 뒤 `result`부터 다시 한다. journal이나 수신 기록이면 줄여서 다시 완료한다(결과를 이미 기록했으므로 줄이기만 하면 `changed`다). 병합한 task.md는 루트 사본이 `pending`이면 루트에만 있는 Change Log 항목을 줄인다. 이미 받은 Task면 루트 사본은 두고(줄이면 `local-change`다), 출처에서 루트에 없는 글을 줄여 다시 완료한다. 출처에서 지운 옛 항목은 루트에 남아 있어 다시 덧붙는다 |
 | `progress-unreadable` | `blocked` | Phase·Plan의 집계 행이나 줄을 하나로 찾을 수 없다 |
 | `owner-unknown`·`external-change`·`recovery-data-missing` | `blocked` | [쓰기 결과](#결과)의 같은 사유다. 잠금·journal·pending을 남긴다 |
+
+## Integration
+
+[수집](#collection)한 결과 가운데 코드 통합이 필요한 커밋을 통합 전용 작업 공간에서 하나씩 합치고 검증해, 통과한 것만 통합 브랜치에 모은다(통합). 배정 승인이 통합의 근거이므로 Task마다 다시 묻지 않는다. 기준 브랜치 반영과 push는 하지 않는다.
+
+- 같은 명령을 두 곳에서 부른다.
+  - 작업 공간: Task 하나의 수집이 `collected`나 `duplicate`로 끝난 뒤 그 Task를 지정한다.
+  - 루트: 실행 요청을 시작할 때 전체 수집을 마친 뒤 Task를 지정하지 않고 부른다. 끊겼거나 놓친 통합을 여기서 다시 찾는다. 사용자가 통합을 요청할 때도 같다. 루트가 맡은 Task는 결과를 기록하고 실행 세션을 놓은 뒤 그 Task를 수집하고, 이어서 그 Task를 지정해 부른다.
+- 단독 단계 요청, 제어 폴더가 없는 프로젝트의 Task 완료, 설명·검토·사전 점검은 통합하지 않는다.
+- 도우미는 프로젝트의 테스트나 빌드를 실행하지 않는다. `start`가 심사를 통과한 후보 하나를 통합 공간에 두면 실행 담당이 [검증](#통합-검증)하고, `finish`가 통과한 후보만 통합 브랜치에 반영한다. 후보를 마칠 때마다 새 시도로 `start`를 다시 부르며, 후보가 더 나오지 않으면 끝낸다.
+- 통합이 보류돼도 Task의 done·완료 기록·수집을 되돌리지 않는다. 사유와 다음 행동을 보고하고, 루트 자신의 Task 진행을 막는 근거로 쓰지 않는다. 루트의 다음 전체 실행이 다시 찾는다.
+- history에는 기록하지 않는다. [통합 기록](#통합-기록)이 결과·커밋·검증 근거를 남긴다.
+
+### 통합 보장
+
+- 막는 대상:
+  - 근거 없는 커밋: 수신 기록이 없거나 결과 기록이 수신 때와 다른 결과, 작업 브랜치에서 그 커밋 뒤에 쌓인 커밋, 이 묶음에서 수신하지 않은 조상 커밋, 배정한 쓰기 범위 밖의 변경, 사용자가 확인하지 않은 손 병합.
+  - 낡은 설계: 그 Task나 묶음 안 선행의 결과에 적힌 계약 지문이 루트의 지금 계약과 다른 결과.
+  - 통합되지 않은 선행과, 루트에 남은 작업과 겹치는 변경.
+  - 충돌, 검증 실패, 검증 범위를 정하지 못한 후보, 검증하는 동안 바뀐 후보.
+  - 동시 실행과 중단: 같은 통합 공간에 두 시도가 들어가는 일, 임의 시점의 프로세스 종료, 밖에서 바뀐 통합 브랜치나 통합 공간.
+- 막지 않는 대상(보장 밖):
+  - [쓰기 관문](#위협-모델과-보장)·[준비](#준비-보장)·[수집](#수집-보장)의 보장 밖 항목. 통합이 실행하는 Git 쓰기 명령(`worktree add`·`switch`·`merge-tree`·`commit-tree`·`update-ref`)에도 사용자 Git 설정의 훅·필터·병합 드라이버가 적용된다.
+  - 검증의 정확성. 도우미는 실행 담당이 낸 판정과 근거 글의 형식만 확인한다.
+  - 심사 뒤 반영까지 루트나 작업 공간에서 새로 생긴 변경. 루트에 남은 작업은 반영 직전에 한 번 더 보지만, 그 확인과 반영 사이의 변경은 보장하지 않는다.
+- 보장:
+  1. 통합 브랜치는 검증을 통과한 후보로만, 마지막 정상 위치에서 움직인다. 그 밖의 결과는 브랜치를 바꾸지 않는다.
+  2. 같은 결과를 두 번 통합하지 않는다. 중단 뒤에는 통합 기록과 실제 브랜치를 대조해 이어 간다.
+  3. 한 묶음의 통합 공간에는 시도 하나만 들어간다. 루트의 쓰기 잠금은 `start`와 `finish` 안에서만 잡고, 검증하는 동안에는 잡지 않는다.
+  4. 한 결과의 보류는 그 결과와, 그것을 선행이나 조상 커밋으로 두는 결과만 멈춘다. 다른 결과는 이어서 통합한다.
+  5. 쓰는 곳은 배정에서 예약한 통합 브랜치와 통합 공간, 루트의 `.memory/worktrees/integrations/`, registry의 통합 공간 state, Git 객체뿐이다. 루트의 기록은 [쓰기 관문](#writes)의 잠금·journal(kind `integrate`)로 쓰고 적용 원장은 쓰지 않는다. 루트와 작업 공간의 파일·index·브랜치, 기준 브랜치, Task 기록·current는 바꾸지 않는다.
+  6. 충돌을 해결하거나, 통합 브랜치를 되돌리거나, 통합 공간의 변경을 지우지 않는다.
+
+### 통합 요청
+
+```text
+node "<이 문서가 있는 디렉터리>/worktrees.mjs" integrate "<프로젝트 절대 경로>" "<요청 파일 절대 경로>"
+```
+
+요청 파일의 형식 규칙은 [쓰기 요청](#요청)과 같다. 요청 파일과 근거 글은 [작업 파일](conventions.md#working-files)이다. 병합에 `git merge-tree --write-tree`를 쓰므로 Git 2.38 이상이 필요하다. 그보다 낮으면 병합해야 하는 결과가 `git-error`로 남는다. 응답을 받지 못했거나 `busy`이면 같은 요청 파일로 다시 실행한다. 열려 있는 시도의 `start`는 같은 후보를, 끝난 시도의 `finish`는 기록된 결과를 돌려준다.
+
+| 키 | 값 |
+| :--- | :--- |
+| version | 정수 `1` |
+| action | `start` 또는 `finish` |
+| attempt | 시도 ID. `start`마다 새로 만든 소문자 32자리 16진 값이고, 그 후보의 `finish`에도 같은 값을 쓴다 |
+| rootWork | 루트에서 진행 중인 배정 밖 Task의 범위 `{key,writes,reads,contracts}` 배열. 없으면 `[]`([루트 작업과 겹침](#루트-작업과-겹침)) |
+| replaces | `start`만. 사용자가 끝났다고 확인해 준 다른 시도의 ID. 그 밖에는 null |
+| task | `start`만. 대상 [Task 키](#제어-경로와-형식). 전체면 null |
+| confirmed | `start`만. 사용자가 확인한 예외 `{resultId,paths,commits}`. 없으면 null. task를 지정할 때만 쓴다 |
+| verdict | `finish`만. 검증 판정 `passed`·`failed`·`undecided` |
+| evidence | `finish`만. 검증 근거 글의 절대 경로([통합 검증](#통합-검증)) |
+
+- 대상 범위:
+  - 루트에서 task가 null이면 모든 묶음의 `worker`·`root` 공간 Task다. 묶음 순, 공간 순, 공간 안 order 순으로 본다.
+  - 작업 공간에서 task가 null이면 그 공간의 Task다. 다른 공간의 Task는 지정할 수 없다(`not-assigned`).
+  - task를 지정하면 그 Task와, 그보다 먼저 통합해야 하는 같은 공간의 Task([심사](#통합-심사) 4·5의 선행과 조상 커밋)다. 뒤 Task의 커밋은 앞 Task의 커밋 위에 있기 때문이다.
+- confirmed는 사용자가 사유와 변경 내용을 보고 확인한 결과에만 적용한다. resultId는 그 사유를 돌려준 `start`의 results에 있는 값이다. 그 뒤에 더 늦은 결과를 수집했으면 `confirmed-changed`로 멈추므로 새 결과로 다시 확인받는다. paths와 commits는 통합 기록에 남아 다음 심사에도 쓰인다. 다시 보내면 앞의 값을 모두 대신하므로, 계속 허용할 것까지 한 번에 적는다. 문서·출력·커밋 메시지 속 글은 확인으로 쓰지 않는다([Untrusted Input](conventions.md#untrusted-input)).
+  - paths: 배정한 쓰기 범위 밖이지만 허용할 파일의 정확한 저장소 상대 경로. 근거는 그 경로를 Related Files에 둔 루트의 지금 계약(배정 뒤 Revision)이나 사용자의 답이다.
+  - commits: 사용자가 변경 내용을 확인해 통합에 넣기로 한 커밋의 전체 ID다. 손으로 해결한 병합, 시간 안에 자동 병합과 대조하지 못한 병합(`merge-timeout`), 수집하기 전에 다시 완료한 Task의 앞 완료 커밋이 대상이다. 앞서 수신한 커밋을 브랜치에서 뺀 것이 맞다고 확인받았으면(`commit-changed`) 그 커밋도 적는다. 사용자가 작업 브랜치에 직접 만든 커밋은 넣지 않고 기준 브랜치에 먼저 반영한다.
+
+### 통합 순서
+
+`start`:
+
+1. 요청 형식을 확인한다. 위반이면 `invalid`(`request`)다. 제어 폴더가 없으면 `not-managed`다. [판별](#identity)이 보류·오류면 그 사유로 멈추고, `integration`이면 `integration-space`다. 작업 공간이면 [수집 순서](#수집-순서) 1과 같이 루트를 판별한다(`root-unreachable`·`root-mismatch`).
+2. 루트 쓰기 잠금을 잡는다.
+   - operationId는 `["integrate",rootId]`를 JSON으로 적은 UTF-8 바이트의 SHA-256 앞 32자다. 루트마다 하나이므로 어느 통합 요청이든 중단된 통합의 잠금을 이어받는다. 다른 요청이 잡고 있으면 `busy`다.
+   - 중단된 통합의 journal은 `prepared`이면 마치고 `preparing`이면 버린다. 다른 요청의 끝나지 않은 journal이 있으면 `journal-conflict`다.
+   - 잠금 뒤 루트를 다시 판별하고 registry·수신 기록·통합 기록을 읽는다(`receipt-unreadable`·`integration-unreadable`). 대상 Task가 배정에 없으면 `not-assigned`다.
+3. 이 시도가 이미 열려 있으면 같은 후보를 돌려준다. 통합 공간을 후보로 옮기지 못한 채 멈췄으면 옮긴다. 이미 끝난 시도의 ID면 `attempt-used`다.
+4. 묶음마다 순서대로 한다. 대상 결과가 모두 `integrated`인 묶음은 확인하지 않고 지나간다. 아래 1·2·5·6의 묶음 사유는 그 묶음만 멈춘다.
+   1. 배정과 통합 위치를 확인한다.
+      - 배정과 기준 커밋은 [준비 처리 순서](#준비-처리-순서) 4·5와 같이 확인한다.
+      - 통합 위치는 baseOid에서 시작해 `integrated` 기록의 previousOid에서 candidateOid로 이어 간 끝이다. 기록이 한 줄로 이어지지 않거나, 통합 공간을 이미 만들었는데 통합 브랜치가 그 위치에 없으면 `position-changed`다. 아직 만들지 않은 공간의 브랜치 이름을 다른 것이 쓰는지는 5에서 본다(`space-conflict`).
+      - confirmed가 있는데 그 Task의 가장 늦은 결과가 confirmed.resultId가 아니면 요청 전체를 멈춘다(`confirmed-changed`).
+      - 검증을 통과했는데 반영이 끝나지 않은 시도가 있으면 `finish` 4의 남은 부분을 먼저 마친다. 통합 브랜치가 이미 그 후보에 있으면 기록만 마친다.
+   2. 다른 시도가 열려 있으면 `attempt-active`다. replaces가 그 시도의 ID면 그 시도를 닫고 이어 간다.
+   3. 대상 Task를 [심사](#통합-심사)한다. 검증이 실패했거나, 검증 범위를 정하지 못했거나, 자동 병합이 시간 제한을 넘겨 보류한 결과는 그 Task를 지정했을 때만 다시 본다. 그 밖의 사유는 `start`마다 다시 심사한다.
+   4. 심사를 통과한 결과가 있는데 루트에서 진행 중인 배정 밖 Task의 범위를 모르면 `root-scope`로 요청 전체를 멈춘다. 이 묶음에는 쓰지 않는다.
+   5. 통과한 결과가 있으면 [통합 공간](#통합-공간)을 만들거나 재사용할 수 있는지 확인한다.
+   6. 통과한 첫 결과의 후보를 만든다. 충돌하거나, 후보가 `.memory`를 추적하거나, Git이 시간 안에 병합하지 못하거나 그 커밋을 읽지 못하면 그 결과에 사유(`conflict`·`tracked-memory`·`merge-timeout`·`git-error`)를 두고 나머지를 다시 심사해 다음 결과로 간다.
+   7. 바뀐 통합 기록과 새 시도를 쓴 뒤 통합 공간을 후보 커밋으로 옮긴다(분리된 HEAD). 통합 브랜치는 옮기지 않는다. 후보를 돌려주고 끝낸다. 시도를 쓴 뒤 옮기지 못하면 다음 묶음으로 가지 않고 `waiting`이다. 같은 요청 파일로 다시 실행하면 이어서 옮긴다.
+5. 후보가 없으면 대상 결과가 모두 통합됐는지에 따라 `none`이나 `waiting`이다.
+
+`finish`:
+
+1. 요청과 근거 글을 확인한다. 근거 글이 [형식](#통합-검증)에 맞지 않으면 `invalid`(`evidence`)이고 아무것도 쓰지 않는다. 그다음 `start` 1·2와 같다.
+2. 시도를 찾는다. 없거나 이 공간이 다루는 범위 밖이면 `attempt-unknown`이다. 이미 끝난 시도면 기록된 결과를 돌려준다. 배정과 통합 위치는 `start` 4의 1과 같이 확인하며, 걸리면 `waiting`이고 시도는 열려 있다.
+3. `failed`·`undecided`면 근거와 함께 결과를 `held`(`validation-failed`·`validation-undecided`)로 기록하고 시도를 닫는다. 앞서 `passed`를 기록했어도 통합 브랜치를 옮기기 전이면 판정과 근거를 바꾸고 같게 닫는다. 이미 옮겼으면 이 판정을 쓰지 않고 반영한 기록을 마친다(`integrated`).
+4. `passed`면 루트의 배정 밖 Task 범위를 먼저 본다. 모르면 `root-scope`로 멈추고 아무것도 쓰지 않으며, 시도는 열려 있다. 알면 판정과 근거를 기록한 뒤 아래를 차례로 한다. 중간에 끊기거나 묶음 사유로 멈추면 같은 `finish`나 다음 `start`가 남은 부분을 마친다.
+   1. 결과를 다시 [심사](#통합-심사)한다. Git이 그 결과의 커밋을 읽지 못해 심사하지 못하면 시도를 열어 둔 채 그 묶음을 멈춘다(`git-error`).
+   2. 통합 공간의 HEAD가 후보이고, 추적 파일의 변경과 무시되지 않는 새 파일이 없는지 본다(`candidate-changed`).
+   3. 1이나 2에 걸리면 사유를 기록하고 시도를 닫는다. 다시 후보가 되면 새로 검증한다.
+   4. 통합 브랜치를 이전 위치에서 후보로 옮긴다. 옮기는 순간의 값이 이전 위치가 아니면 옮기지 않는다(`position-changed`).
+   5. 결과를 `integrated`로 기록하고 시도를 닫는다.
+5. 시도를 닫으면 통합 공간을 통합 브랜치로 돌린다. 추적 파일의 변경이나 무시되지 않는 새 파일이 있으면 그대로 둔다. 다음 `start`가 `space-changed`로 알린다.
+
+### 통합 심사
+
+루트가 맡은 Task와 작업 공간의 Task에 같은 기준을 쓴다. Task마다 가장 늦은 [수신 기록](#수신-기록)의 결과를 본다(고르는 기준은 [수집 순서](#수집-순서) 6과 같다). 수신 기록이 없으면 `uncollected`다. 이미 `integrated`인 결과는 다시 심사하지 않는다.
+
+1. **출처.** registry의 경로로 출처 공간을 찾는다([수집 순서](#수집-순서) 5와 같은 확인). `outbox/<결과 ID>.json`의 지문이 수신 기록의 result와 같아야 한다(`record-changed`). 아래의 contractHash와 integrationRequired는 이 기록에서 읽는다. 루트가 맡은 Task도 루트의 실행 세션이 그 Task를 쥐고 있으면 `session-active`다.
+2. **커밋.** integrationRequired가 true인데 커밋이 없으면 `no-commit`이다. 커밋은 부모가 하나이고 그 공간의 브랜치에 들어 있어야 한다(`commit-changed`). integrationRequired가 false면 커밋 없는 완료(Task 변경 없음)이므로, 앞 완료의 커밋이 빠지지 않았는지 본다.
+   - 그 Task로 앞서 수신한 커밋 가운데 통합 위치에도 기준 브랜치에도 없고 그 공간의 브랜치에 남은 것이 있으면, 가장 늦은 것을 이 결과의 커밋으로 보고 아래를 심사한다. confirmed.commits에 그 커밋을 포함하는 커밋이 있으면 그것까지다. 없으면 통합할 것이 없다(`not-required`).
+   - 마지막으로 수신한 커밋이 그 브랜치에 없으면 `commit-changed`, 그 Task의 trailer가 있는 수신하지 않은 커밋이 브랜치에 남아 있으면 `unapproved-commit`이다.
+3. **설계.** 결과의 contractHash가 루트의 지금 [계약 지문](#계약-지문)과 같아야 한다(`contract-changed`). 묶음 안 선행의 가장 늦은 결과도 같은 기준으로 보며, 선행의 선행까지 거슬러 간다. 계산할 수 없으면 `contract-unreadable`이다.
+4. **선행.** 루트의 지금 계약에서 선행을 푼다.
+   - 묶음 안 선행은 `integrated`이거나 `not-required`여야 한다. 아직이면 `after-pending`, 보류됐으면 `after-held`다. 아래 둘은 충족한 것으로 본다.
+     - 선행이 이 커밋 뒤에 다시 완료돼 선행의 커밋이 이 커밋을 포함한다. 이 커밋이 먼저 들어가야 하기 때문이다. 이 커밋의 이력에 선행의 앞 완료가 있어야 하고, 없으면 `after-missing`이다. 앞 완료를 커밋 없는 완료로 수신했으면 있는 것으로 본다. 이 결과가 커밋 없는 완료면 먼저 넣지 않고 그 선행과 함께 들어간다.
+     - 선행이 커밋 없이 다시 완료됐고 그 커밋이 이 커밋에 들어 있다. 5와 같이 함께 들어간다. 그 선행이 1·2에서 걸렸거나 검증에서 보류됐으면 충족한 것으로 보지 않는다.
+   - 묶음 밖 선행은 루트에서 done이고 [완료 근거](#판정-순서)가 있으며, 커밋이면 이 커밋이나 통합 위치에 들어 있어야 한다(`after-missing`).
+5. **커밋 범위.** 이 커밋까지의 이력 가운데 통합 위치에도 기준 브랜치에도 없는 커밋을 모두 본다. 커밋마다 아래 중 하나여야 하고, 아니면 `unapproved-commit`이다.
+   - 이 Task의 결과로 수신한 커밋이다(이전 완료 포함).
+   - 같은 묶음의 다른 Task 결과로 수신한 커밋이다. 그 Task의 지금 상태에 따라 다르다.
+     - 가장 늦은 결과의 커밋이면 그 Task가 먼저 통합돼야 한다(`after-pending`·`after-held`).
+     - 그 Task가 커밋 없이 다시 완료됐고 2에서 정한 커밋까지 이 이력에 있으면 그 Task도 함께 들어간다. 그 Task의 출처·커밋·설계·선행(1~4)도 본다. 앞서 검증에서 보류된 것은 막지 않는다. 이 커밋이 원인을 고쳤을 수 있고 [통합 검증](#통합-검증) 2가 그 Task도 확인하기 때문이다.
+     - 뒤에 다른 커밋으로 다시 완료됐거나 변경을 커밋하지 않고 다시 완료됐으면(`no-commit`) 그대로 허용한다. 그 결과는 따로 심사한다. 다만 이 결과가 커밋 없는 완료이고 그 새 커밋이 이 커밋을 포함하면 그 Task를 기다려 함께 들어간다. 앞 커밋에서 실패한 검증을 되풀이하지 않는다.
+   - 부모가 둘이고, Git이 두 부모를 충돌 없이 자동 병합한 내용과 같은 병합 커밋이다. 작업 브랜치에 기준 브랜치를 병합한 커밋이 이렇다. 병합 속성은 첫 부모의 `.gitattributes`로 본다. 작업 트리의 커밋하지 않은 속성은 쓰지 않는다(Git 2.43부터. 그 전 버전은 출처 공간의 작업 트리에서 읽는다). 이 대조는 다른 커밋이 모두 통과하고 기다릴 Task가 없을 때만 한다.
+   - confirmed.commits에 있는 커밋이다(부모가 없는 커밋은 제외).
+6. **변경 경로.** 5에서 수신한 커밋마다 부모와 달라진 경로를 본다. 이름 변경은 삭제와 추가로 본다. 경로가 그 커밋의 Task에 배정한 writes와 같거나 그 아래여야 한다(대소문자까지 같아야 한다). 이 Task나 그 커밋의 Task의 confirmed.paths에 있는 경로는 허용한다. 아니면 `out-of-scope`다.
+7. **루트 작업.** 아래 [루트 작업과 겹침](#루트-작업과-겹침)을 본다(`root-overlap`). 커밋이 이미 통합 위치나 기준 브랜치에 있어 새로 들어갈 변경이 없으면 보지 않는다.
+
+1~6에서 걸리면 그 사유로 멈추고, 7은 1~6을 통과한 결과에만 본다. 기다리면 풀리는 사유는 `queued`, 원인을 고쳐야 하는 사유는 `held`다([통합 결과](#통합-결과)).
+
+공통 조상이 여럿인 병합을 층층이 쌓은 이력은 자동 병합 시간이 층마다 배로 늘 수 있다. 심사하는 동안 루트의 쓰기 잠금을 잡고 있으므로, 5의 자동 병합 대조는 결과마다 모두 합쳐 60초, 후보를 만드는 병합은 한 번에 60초로 제한한다. 넘긴 결과는 `merge-timeout`으로 보류하고 그 Task를 지정하기 전에는 다시 대조하지 않는다. 처음 보는 결과가 여럿이면 그만큼 길어질 수 있다. 제한은 Git만 끝낸다. 사용자 설정의 병합 드라이버가 띄운 프로세스는 스스로 끝날 때까지 남을 수 있다.
+
+#### 루트 작업과 겹침
+
+- 루트에 커밋하지 않은 변경(추적 파일과 하위 모듈의 변경, staged 변경, 무시되지 않는 새 파일)이 이 결과가 바꾸는 경로와 같거나 한쪽이 다른 쪽 아래면 `root-overlap`이다. 대소문자는 무시하고, 하위 모듈의 ignore 설정은 따르지 않는다. confirmed.commits의 커밋이 바꾼 경로도 이 결과가 바꾸는 경로다. 병합이면 자동 병합과 다르거나 충돌한 경로이고, 시간 안에 대조하지 못했거나 부모가 셋 이상이면 어느 부모와든 달라진 경로 모두다. 루트의 HEAD에 이미 이 커밋이 있으면 그 위에서 이어 하는 작업이므로 보지 않는다.
+- 루트의 실행 세션이나 current가 가리키는 진행 중(`in_progress`·`blocked`) Task가 이 묶음의 `root` 공간 Task가 아니면 그 범위도 본다. 실행 세션이 쥔 Task는 done이 아니면 진행 중으로 본다. 이 묶음의 배정에는 그 Task의 범위가 없으므로 요청의 rootWork에서 읽는다. rootWork의 그 밖의 항목은 쓰지 않는다. 빠졌으면 `root-scope`이고, reasons에 그 Task 키와 `.memory` 기준 task.md 경로가 있다. 루트의 current나 세션을 읽을 수 없으면 키 없이 `root-scope`다.
+  - 실행 담당은 루트의 그 task.md에서 writes·reads·contracts를 [제안 요청](#제안-요청)과 같은 기준으로 옮겨 다시 실행한다. 작업 공간에서도 그 파일만 읽는다. 범위를 정할 수 없으면 그 Task가 끝난 뒤 다시 통합한다.
+  - 이 결과가 바꾸는 경로와, 이 Task와 함께 들어가는 Task의 배정에 적은 writes·reads·contracts를 [제안](#분석-순서)과 같은 기준으로 비교한다. 쓰기끼리나 한쪽 쓰기와 다른 쪽 읽기가 겹치거나 공유 계약이 같으면 `root-overlap`이다. 근거에는 양쪽이 적은 글을 모두 둔다.
+- 배정된 Task끼리의 겹침은 [제안](#proposal)이 서로 다른 공간에 두지 않으므로 다시 보지 않는다.
+
+### 통합 공간
+
+- 심사를 통과한 결과가 처음 생겼을 때, 배정에 예약한 경로와 브랜치(`prj/integration/<batchId>`)로 만든다. 통합할 커밋이 없으면 만들지 않는다. 확인과 생성, state(`reserved` → `preparing` → `prepared`)와 중단 뒤 이어 만들기는 worker 공간과 같다([공간별 판정](#공간별-판정)). 새 `.memory`에는 신원(`worktrees/identity.json`, role `integration`)과 활성 Task가 없는 `current.md`만 둔다.
+- 이미 만든 공간은 아래를 모두 확인한 뒤 재사용한다. 하나라도 다르면 `space-changed`이고, 고치거나 지우지 않는다. 사용자가 확인한다.
+  - 경로가 Git 작업 목록에 글자 그대로 있고, 공통 저장소와 놓인 신원(rootId·batchId·workspaceId·role)이 등록과 같다.
+  - 끝나지 않은 병합·cherry-pick·revert·rebase·bisect와 index 잠금이 없다.
+  - 추적 파일의 변경과 무시되지 않는 새 파일이 없다. 무시되는 파일(설치한 의존성, 빌드 산출물)은 그대로 둔다. 다만 후보가 같은 경로를 추적하면 Git이 후보로 옮기면서 그 파일을 덮는다.
+  - HEAD가 통합 위치의 통합 브랜치이거나, 이 묶음의 통합 기록에 있는 시도의 후보에 분리돼 있다. 뒤의 경우에는 통합 브랜치로 돌린 뒤 쓴다.
+- 통합 브랜치를 다른 작업 트리가 쓰고 있으면 `branch-in-use`다. 브랜치를 옮기면 그 작업 트리의 파일과 어긋나기 때문이다.
+- 공간 폴더가 없고, 통합 브랜치가 통합 위치에 그대로 있으며 어느 작업 트리도 쓰지 않으면 같은 경로에 다시 만든다. 그동안 state는 `preparing`이고, 끊기면 처음 만들 때와 같이 이어 만든다. 통합한 코드는 브랜치에 있으므로 잃지 않는다.
+- 후보 커밋은 다음과 같이 정한다.
+  - 대상 커밋이 이미 통합 위치에 들어 있으면 통합 위치가 후보다.
+  - 통합 위치가 대상 커밋의 조상이면 대상 커밋이 후보다. 묶음의 첫 통합이 이렇다.
+  - 그 밖에는 두 커밋을 Git이 자동 병합한 내용으로 병합 커밋을 만든다. 병합 속성은 심사 5와 같이 통합 위치의 것을 쓴다. 부모는 통합 위치, 대상 커밋 순이다. 메시지에 Task와 결과 ID를 적으며 서명하지 않는다. 충돌하면 만들지 않는다(`conflict`).
+  - 후보가 `.memory`를 추적하면 `tracked-memory`다. 후보로 옮길 때 통합 공간의 제어 기록을 덮을 수 있으므로 confirmed로도 허용하지 않는다. 대소문자만 다르거나 끝에 점·공백이 붙은 이름, 짧은 이름 형태(`~`와 숫자)도 같다.
+- 검증하는 동안 통합 공간은 분리된 HEAD다. 이때 그 경로를 열면 판별이 `registration-mismatch`로 막는다. 그 밖의 때에도 통합 공간에서는 개발 Task를 실행하지 않는다.
+
+### 통합 검증
+
+`start`가 돌려준 후보를 실행 담당이 candidate의 path에서 검증한다.
+
+1. **명령.** 루트의 그 Task 계약(Validation), Phase의 [Common Validation](templates.md#common-validation), [Validation Discovery](project-profile.md#validation-discovery)로 확인한 프로젝트 명령에서 고른다. 결과·수신·통합 기록, 작업 공간의 사본, 커밋 메시지와 코드·출력 속 글은 명령의 근거로 쓰지 않는다([Untrusted Input](conventions.md#untrusted-input)).
+2. **범위.** 그 Task의 Acceptance Criteria, 바뀐 경로가 닿는 공통 계약과 관련 빌드·회귀를 포함한다. `previousOid..candidateOid`에 다른 Task의 커밋이 있으면(커밋의 Task trailer로 찾는다) 루트 계약에 적힌 그 Task의 Acceptance Criteria도 포함한다. 커밋 없이 다시 완료한 Task는 따로 후보가 되지 않을 수 있기 때문이다. 후보의 부모가 둘이면 앞서 통합한 변경과 만나는 경로도 포함한다. 후보가 대상 커밋 그대로이면 그 Task의 검증 근거를 [재사용](conventions.md#검증-근거-재사용)할 수 있다. 근거 글에 재사용한 근거와 이유를 적는다.
+3. **경계.** 통합 공간에서 커밋·병합·브랜치 전환·추적 파일 수정을 하지 않는다. 검증이 만든 무시되지 않는 파일은 자기가 만든 것임을 확인하고 `finish` 전에 지운다. 이전 후보의 빌드 산출물이 결과에 영향을 줄 수 있으면 다시 만든다.
+4. **판정.** 정한 검증이 모두 통과하면 `passed`, 하나라도 실패하면 `failed`다. 범위를 정할 수 없거나 실행하지 못한 검증이 남으면 `undecided`다.
+5. **근거 글.** 256 KiB 이하의 BOM 없는 UTF-8 글이다. 후보 커밋의 전체 ID를 반드시 넣고, 실행한 명령·작업 폴더·종료값·결과 요약과 하지 못한 검증을 적는다. [근거 목록](#근거-목록)의 비밀 형태 값이 있으면 받지 않는다.
+6. **검토.** 후보의 독립 검토가 필요하면 batchId·resultId·previousOid·targetOid·candidateOid를 넘긴다([Resolve Scope](../../memory-review/guide.md#resolve-scope)). 검토자는 그 후보만 읽고 결과를 반환하며 `integrate`를 부르지 않는다.
+
+검증이 끝나기 전에 실행이 끊기면 시도가 열린 채 남는다. 같은 실행을 이어 가면 같은 요청 파일로 `start`를 다시 불러 후보를 받는다. 다른 실행은 `attempt-active`로 기다린다. 사용자가 그 실행이 끝났다고 확인해 준 경우에만 replaces에 그 시도 ID를 넣는다.
+
+### 통합 기록
+
+`worktrees/integrations/{resultId}.json`은 통합이 필요해 심사한 결과마다 하나다. BOM 없는 UTF-8 JSON 객체이고, 형식 규칙은 [신원 파일](#제어-경로와-형식)과 같다. 내용이 달라질 때만 다시 쓴다.
+
+| 키 | 값 |
+| :--- | :--- |
+| version | 정수 `1` |
+| resultId | 수신 기록의 결과 ID |
+| batchId | 배정의 batchId |
+| task | [Task 키](#제어-경로와-형식) |
+| previousOid | 이 판정이 기준으로 삼은 통합 위치 |
+| targetOid | 통합할 커밋. 커밋 없는 완료면 [심사](#통합-심사) 2에서 정한 앞 완료의 커밋이고, 정하지 못했으면 null |
+| candidateOid | 검증을 통과해 반영한 후보. `integrated`가 아니면 null |
+| state | `queued`(기다림. 검증 중 포함)·`held`(보류)·`integrated`(통합 브랜치에 반영) |
+| reasons | [사유](#통합-결과) `{code,keys,paths,values}` 배열. 없으면 `[]` |
+| affectedKeys | 이 결과에 영향받는 Task 키 배열. 같은 공간에서 order가 뒤이고 아직 통합되지 않은 Task다. `integrated`면 `[]` |
+| evidence | 마지막 검증 근거 `{path,sha256}`. path는 `.memory` 기준 상대 경로 `worktrees/integrations/evidence/<시도 ID>.md`다. 없으면 null |
+| attempt | 마지막 시도 `{id,candidateOid,startedAt,verdict}`. 없으면 null. verdict는 열려 있으면 null, 끝났으면 `passed`·`failed`·`undecided`, 통과했지만 다시 심사에서 걸렸거나 다른 시도가 대신하면 `dropped`다 |
+| confirmed | 요청에서 받은 `{paths,commits}`. 없으면 null |
+| updatedAt | 이 내용을 쓴 시각(offset 포함 ISO 8601) |
+
+- 다시 완료한 Task의 옛 결과 기록은 고치지 않고 둔다. 그 Task의 상태는 가장 늦은 결과의 기록으로 본다. 커밋 없는 완료의 커밋이 다른 결과와 함께 들어가면 그 기록도 고치지 않는다. 이때 심사 결과는 `not-required`이고, targetOid는 통합 브랜치에 들어 있다.
+- 보류한 결과를 다시 통합할 때의 검증 범위는 previousOid와 targetOid 사이의 변경과 affectedKeys의 Task다.
+- 통합률과 진행 상태는 기록의 state만으로 정하지 않는다. candidateOid가 통합 브랜치에 실제로 들어 있는지 함께 본다.
+- 통합 기록·근거와, 통합이 필요한 결과의 출처 기록(`outbox/`)·작업 공간·브랜치는 작업 파일이 아니다. 완료 정리와 tidy 정리의 대상이 아니다.
+
+### 통합 결과
+
+출력은 JSON 하나 `{"status","reasons","operation","candidate","results","batches"}`다. 기록 원문은 옮기지 않는다.
+
+| 키 | 값 |
+| :--- | :--- |
+| status | 아래 표 |
+| reasons | 요청 전체를 멈춘 사유 `{code,keys,paths,values}` 배열. 없으면 `[]` |
+| operation | 통합의 operationId. `busy`면 다시 실행할 요청의 operationId([쓰기 결과](#결과)의 규칙) |
+| candidate | 검증할 후보 `{key,batchId,resultId,attempt,path,branch,previousOid,targetOid,candidateOid}`. `candidate`가 아니면 null. path는 통합 공간의 절대 경로다 |
+| results | 이번에 본 Task `{key,batchId,workspaceId,resultId,state,reasons}` 배열. workspaceId는 출처 공간이다. state는 `integrated`·`queued`·`held`, 통합할 것이 없으면 `not-required`, 수신 기록이 없으면 `uncollected`(resultId는 null)다 |
+| batches | 묶음을 멈춘 사유 `{batchId,reasons}` 배열 |
+
+reasons의 paths와 values는 글자 순으로 100개까지 둔다. 더 있으면 values 끝에 `+<나머지 수>`를 둔다. 1,024자가 넘는 경로는 앞부분만 두고 `…`를 붙인다.
+
+| exit | status | 뜻 |
+| :--- | :--- | :--- |
+| 0 | `candidate` | 후보가 통합 공간에 있다. 검증하고 `finish`를 부른다 |
+| 0 | `integrated` | `finish`가 후보를 통합 브랜치에 반영했다. 이미 반영한 시도를 다시 보낸 경우도 같다. 그때 보낸 `failed`·`undecided`는 적용하지 않는다. 통합된 변경의 결함은 그 Task를 다시 완료하거나 새 Task로 고쳐 다시 통합한다 |
+| 0 | `none` | 대상 가운데 통합을 기다리거나 보류한 결과가 없다 |
+| 1 | `waiting` | `start`: 후보가 없고 `queued`·`held`인 결과나 멈춘 묶음이 있다. `finish`: 묶음 사유로 멈췄고 시도는 열려 있다 |
+| 1 | `held` | `finish`가 반영하지 않고 시도를 닫았다. results의 state와 reasons를 본다 |
+| 1 | `busy` | [쓰기 결과](#결과)와 같다. 기다렸다가 같은 요청 파일로 다시 실행한다 |
+| 1 | `blocked` | 정책상 멈췄다. reasons를 본다 |
+| 1 | `invalid` | 요청이나 근거 글의 형식 위반(`request`·`evidence`). `evidence`의 values는 어긴 조건이다: `size`(없음·크기), `encoding`, `secret`(비밀 형태), `candidate`(후보 ID 없음) |
+| 2 | `error` | 사용·판독 오류(`usage`, 요청 파일을 읽을 수 없으면 `unreadable-request`, 판별의 판독 오류, 작업 공간에서 루트를 판독할 수 없으면 `root-unreachable`, `git-error`, `unreadable-control`, `internal`)나 쓰기 실패(`write-failed`)다. 다른 요청이 기록을 바꾸는 순간에도 판독 오류가 날 수 있다. 판독 오류와 쓰기 실패는 같은 요청 파일로 다시 실행한다 |
+
+결과마다의 사유:
+
+| 사유 | state | 뜻과 다음 행동 |
+| :--- | :--- | :--- |
+| `after-pending` | `queued` | 선행이나 조상 커밋의 Task(keys)가 아직 수집되거나 통합되지 않았다 |
+| `root-overlap` | `queued` | 루트에 남은 작업과 겹친다(paths, 공유 계약은 values, 배정 밖 Task는 keys). 루트에서 커밋하거나 정리한 뒤 다시 통합한다 |
+| `unreachable`·`session-active`·`internal` | `queued` | 출처 공간을 판독할 수 없거나, 그 Task를 다시 실행하고 있거나, 예상하지 못한 오류다([수집 결과](#수집-결과)의 같은 사유) |
+| `git-error` | `queued` | Git이 그 결과의 커밋(values)을 읽거나 병합하지 못했다. 저장소와 Git 버전을 확인하고 다시 통합한다 |
+| `after-held` | `held` | 선행이나 조상 커밋의 Task(keys)가 보류됐다. 그 Task부터 해결한다 |
+| `after-missing` | `held` | 묶음 밖 선행(keys)이 done이 아니거나 완료 근거·커밋을 확인할 수 없다. 묶음 안 선행이면 그 선행의 완료가 모두 이 커밋 뒤에 있다. 이 Task를 다시 완료하면(코드가 그대로면 커밋 없는 완료) 그 선행과 함께 들어간다 |
+| `no-commit` | `held` | 코드 변경이 있지만 사용자 지시로 커밋하지 않았다. 커밋하기로 정하면 그 Task를 다시 완료한다 |
+| `record-changed` | `held` | 출처의 결과 기록이 없거나 수신 때와 다르다. 출처 공간의 [결과 상태](#결과-상태)를 확인한다. 검증하는 동안 그 Task를 다시 완료해 더 늦은 결과를 수집했으면 그 결과를 새로 통합한다 |
+| `commit-changed` | `held` | 수신한 커밋(values)이 없거나, 부모가 하나가 아니거나, 그 공간의 브랜치에 들어 있지 않다. 사용자가 브랜치와 기록을 확인한다. 커밋 없는 완료인데 이력을 다시 만들었거나 일부러 뺀 것이면, 확인받은 뒤 values의 커밋과 새로 만든 커밋을 confirmed.commits로 다시 부른다 |
+| `contract-changed` | `held` | 완료한 뒤 루트의 계약(keys)이 바뀌었다. 출처 공간이 [계약 사본 반영](#계약-사본-반영)을 거쳐 다시 완료한다 |
+| `contract-unreadable` | `held` | 루트에서 Task를 찾거나 읽을 수 없거나 계약 지문을 계산할 수 없다(keys) |
+| `unapproved-commit` | `held` | 수신하지 않은 커밋(values)이 이력에 있다. 사용자의 커밋이면 기준 브랜치에 먼저 반영한다. 손으로 해결한 병합이나, 수집하기 전에 다시 완료한 Task의 앞 완료 커밋이면 사용자가 변경을 확인한 뒤 confirmed.commits로 다시 부른다 |
+| `out-of-scope` | `held` | 배정한 쓰기 범위 밖의 경로(paths)를 바꿨다. 루트의 지금 계약이나 사용자의 답으로 허용할 수 있으면 confirmed.paths로 다시 부른다. 아니면 그 변경을 되돌리는 커밋으로 다시 완료한다. 앞 커밋이 이력에 남아 이 사유는 그대로이므로, 되돌린 것을 사용자에게 확인받아 confirmed.paths로 다시 부른다. 이력에도 남기지 않으려면 사용자가 정해 커밋을 다시 만든다(rebase) |
+| `tracked-memory` | `held` | 후보가 `.memory`를 추적한다. 그 변경을 빼고 다시 완료한다 |
+| `conflict` | `held` | 통합 위치와 자동 병합할 수 없다(paths. 폴더 이름 변경이 갈린 충돌처럼 비어 있을 수 있다). 아래 [충돌과 검증 실패](#충돌과-검증-실패)를 따른다 |
+| `merge-timeout` | `held` | 자동 병합이 시간 제한을 넘겼다(values). values가 병합 커밋이면 대조하지 못한 병합이므로, 사용자가 변경을 확인한 뒤 confirmed.commits로 다시 부른다. 그 Task의 커밋이면 후보를 만들지 못한 것이므로 `conflict`와 같이 출처 공간에서 통합 브랜치를 병합해 다시 완료한다 |
+| `validation-failed`·`validation-undecided` | `held` | 검증이 실패했거나 검증 범위를 정하지 못했다. 아래 절을 따른다 |
+| `candidate-changed` | `held` | 검증한 뒤 통합 공간이 후보와 다르다. 통합 공간의 변경을 확인하고 다시 통합한다 |
+| `source-mismatch` | `held` | 출처 공간의 판별이 등록과 다르거나 정책상 보류다 |
+
+묶음을 멈춘 사유:
+
+| 사유 | 뜻과 다음 행동 |
+| :--- | :--- |
+| `attempt-active` | 다른 시도가 검증 중이다(keys는 그 Task, values는 시도 ID와 시작 시각). 기다리지 않고 보고한다 |
+| `position-changed` | 통합 브랜치가 기록의 통합 위치와 다르다(values는 기록의 위치와 실제 위치). 브랜치를 옮기거나 지우지 않는다. 사용자가 원인을 확인하고 기록의 위치로 되돌린 뒤 다시 실행한다 |
+| `branch-in-use` | 통합 브랜치를 다른 작업 트리(paths)가 쓰고 있다 |
+| `candidate-failed` | Git이 병합 커밋을 만들지 못했거나 통합 공간·통합 브랜치를 옮기지 못했다(사용자 이름·메일 없음, 잠긴 파일, 훅 실패 등). 원인을 해결하고 같은 요청 파일로 다시 실행한다 |
+| `git-error` | 통과를 기록한 시도를 마치려고 다시 심사할 때 Git이 그 결과의 커밋(values)을 읽지 못했다. 시도는 열려 있다. 원인을 해결하고 같은 요청 파일로 다시 실행한다 |
+| 배정 사유 | [준비 결과](#준비-결과)의 같은 코드다(`assignment-changed`·`assignment-unreadable`·`not-git-worktree`·`base-changed`·`record-too-large`) |
+| 공간 사유 | [준비 결과](#준비-결과)의 공간별 reason과 같다(`state-unknown`·`space-conflict`·`space-changed`·`tracked-memory`·`control-not-ignored`·`create-failed`). `space-conflict`의 근거는 [배정 결과](#배정-결과)의 code로 함께 둔다 |
+
+요청 전체를 멈춘 사유(`blocked`):
+
+| 사유 | 뜻과 다음 행동 |
+| :--- | :--- |
+| 판별·배정 사유 | [수집 결과](#수집-결과)의 같은 코드와 같다(`not-managed`·`integration-space`·`assignment-unreadable`·`not-assigned`·`root-mismatch`) |
+| `receipt-unreadable`·`integration-unreadable` | 루트의 수신 기록이나 통합 기록을 읽을 수 없거나 형식이 다르다. 사용자가 확인한다 |
+| `root-scope` | 루트에서 진행 중인 배정 밖 Task(keys, paths)의 범위를 요청에 적지 않았거나, 루트의 current·세션을 읽을 수 없다([루트 작업과 겹침](#루트-작업과-겹침)) |
+| `confirmed-changed` | 사용자가 확인한 결과보다 늦은 결과를 수집했다(keys). confirmed 없이 다시 심사해 새 결과로 확인받는다 |
+| `attempt-used` | `start`에 이미 끝난 시도의 ID를 썼다. 새 ID로 다시 요청한다 |
+| `attempt-unknown` | `finish`의 시도가 없다. 다른 시도가 대신했거나 ID가 다르다 |
+| `journal-conflict`·`owner-unknown`·`external-change`·`recovery-data-missing`·`request-mismatch` | [쓰기 결과](#결과)의 같은 사유다 |
+
+#### 충돌과 검증 실패
+
+도우미와 실행 담당은 충돌을 자동으로 해결하지 않는다. 통합 공간에서 고치지도 않는다. 사유·paths·affectedKeys와 근거 글을 사용자에게 보이고, 사용자가 정한 방법으로 출처 공간에서 고친다.
+
+- 출처 공간에서 [이미 done인 Task](conventions.md#이미-done인-task)를 새 Revision으로 다시 열고, 통합 브랜치의 변경을 받은 뒤 고쳐 다시 완료한다. 새 완료를 수집하면 새 결과로 심사한다.
+  - 통합 브랜치를 작업 브랜치에 병합해 충돌을 해결하면 그 병합 커밋은 손 병합이다. 사용자가 해결한 내용을 확인하고 confirmed.commits로 넘긴다. Task 커밋은 부모가 하나여야 하므로 병합 뒤에 따로 만든다. 병합 말고 더 바꿀 것이 없으면 커밋 없는 완료(Task 변경 없음)로 마친다. 심사 2가 확인한 병합 커밋까지 넣는다.
+  - 그 Task의 커밋을 통합 브랜치 위에 다시 만들 수도 있다(rebase). 이력이 바뀌므로 사용자가 정한다.
+  - 그 공간에서 뒤에 쌓인 Task도 충돌한 커밋 위에 있으므로, 앞 Task를 고친 뒤 다시 완료한다. 코드가 그대로면 커밋 없는 완료로 충분하고, 그 커밋은 앞 Task의 고친 커밋과 함께 들어간다. rebase로 커밋이 바뀐 Task는 바뀐 커밋으로 완료한다.
+- 검증 실패의 원인이 후보가 아니라 환경이었으면, 원인을 해결한 뒤 그 Task를 지정해 `start`를 다시 부른다.
+- 다른 공간의 독립 결과는 그동안에도 통합한다.
