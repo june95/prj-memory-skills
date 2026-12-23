@@ -4,7 +4,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { buildSkills, checkPublishedSkills, readSkillInputs } from './build-skills.mjs';
-import { checkSkillFrontmatter } from './validate-skills.mjs';
+import { checkSkillFrontmatter, rewriteMarkdownLinks } from './validate-skills.mjs';
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const scriptPath = fileURLToPath(import.meta.url);
@@ -87,6 +87,16 @@ function tooling() {
   return Object.fromEntries(['scripts/prepare-skills-cutover.mjs', 'scripts/build-skills.mjs', 'scripts/validate-skills.mjs'].map(file => [file, sha(regular(path.join(repository, file)))]));
 }
 
+/** docs/에서 후보 루트로 옮긴 두 안내서의 링크만 조정한다. 후보에 없는 과거 기록과 원래 README는 원문으로 연결한다. */
+function candidateGuideLink(target) {
+  if (target === 'skills-installation.md') return 'README.md';
+  if (target.startsWith('../.agents/skills/')) return target.slice(3);
+  const upstream = 'https://github.com/june95/prj-memory-skills/blob/main/';
+  if (target === 'plugin-compatibility.md') return upstream + 'docs/' + target;
+  if (target.startsWith('../README.md#')) return upstream + target.slice(3);
+  return target;
+}
+
 /** 읽은 입력만 source snapshot으로 남기고 recipe는 출력 상대 경로/bytes의 Map이다. */
 function recipe(root) {
   const { documents, sourceSnapshot } = readSkillInputs(root);
@@ -100,12 +110,21 @@ function recipe(root) {
     if (entry === 'memory-execute/references/project-profile.md') text = futureProfile(text);
     files.set('.agents/skills/' + entry, Buffer.from(text));
   }
-  for (const [source, output] of [['.agents/skills/codeburn/SKILL.md', '.agents/skills/codeburn/SKILL.md'], ['docs/skills-installation.md', 'README.md'], ['.gitattributes', '.gitattributes']]) {
+  for (const [source, output] of [
+    ['.agents/skills/codeburn/SKILL.md', '.agents/skills/codeburn/SKILL.md'],
+    ['docs/skills-installation.md', 'README.md'],
+    ['docs/skills-compatibility.md', 'skills-compatibility.md'],
+    ['docs/skills-distribution.md', 'skills-distribution.md'],
+    ['.gitattributes', '.gitattributes'],
+  ]) {
     const bytes = regular(path.join(root, source));
     sourceSnapshot[source] = sha(bytes);
     let text = bytes.toString('utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
     if (source.endsWith('/codeburn/SKILL.md')) text = internalSource(text);
-    if (source === '.gitattributes') text += '\n# Candidate controlled text and public skill snapshot\n/skills/** text eol=lf\n/.agents/skills/codeburn/** text eol=lf\n/README.md text eol=lf\n/.gitignore text eol=lf\n/.gitattributes text eol=lf\n/.grill-us-skills-fixture.json text eol=lf\n/.grill-us-cutover-candidate.json text eol=lf\n';
+    if (output === 'skills-compatibility.md' || output === 'skills-distribution.md') {
+      text = rewriteMarkdownLinks(text, candidateGuideLink);
+    }
+    if (source === '.gitattributes') text += '\n# Candidate controlled text and public skill snapshot\n/skills/** text eol=lf\n/.agents/skills/codeburn/** text eol=lf\n/README.md text eol=lf\n/skills-compatibility.md text eol=lf\n/skills-distribution.md text eol=lf\n/.gitignore text eol=lf\n/.gitattributes text eol=lf\n/.grill-us-skills-fixture.json text eol=lf\n/.grill-us-cutover-candidate.json text eol=lf\n';
     files.set(output, Buffer.from(text));
   }
   files.set('.gitignore', Buffer.from('/.memory/\n'));

@@ -13,12 +13,13 @@ import { createRun, consumer, cli, finishRun, listEntries, tree, names, noLinks 
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const marker = '.grill-us-cutover-candidate.json';
+const guides = ['skills-compatibility.md', 'skills-distribution.md'];
 const hash = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 const read = file => fs.readFileSync(file, 'utf8');
 
 function protectSnapshot() {
   const metadata = JSON.parse(read(path.join(repo, 'packaging/grill-us.json')));
-  const files = ['packaging/grill-us.json', 'packaging/README.md', '.agents/plugins/marketplace.json', '.claude-plugin/marketplace.json', '.agents/skills/codeburn/SKILL.md', ...metadata.sourceFiles.map(file => '.agents/skills/' + file)];
+  const files = ['packaging/grill-us.json', 'packaging/README.md', '.agents/plugins/marketplace.json', '.claude-plugin/marketplace.json', '.agents/skills/codeburn/SKILL.md', 'docs/skills-installation.md', ...guides.map(file => 'docs/' + file), ...metadata.sourceFiles.map(file => '.agents/skills/' + file)];
   const published = path.join(repo, 'skills/build.json');
   if (fs.existsSync(published)) files.push('skills/build.json', 'skills/.grill-us-skills-build.json', ...JSON.parse(read(published)).files.map(file => 'skills/' + file.path));
   return Object.fromEntries(files.map(file => [file, fs.existsSync(path.join(repo, file)) ? hash(path.join(repo, file)) : null]));
@@ -55,7 +56,7 @@ function sourceFixture(owned) {
   fs.writeFileSync(path.join(root, filename), JSON.stringify({ purpose: 'grill-us independent skills tests', id }) + '\n');
   owned.push({ root, marker: filename, id });
   const metadata = JSON.parse(read(path.join(repo, 'packaging/grill-us.json')));
-  const files = ['packaging/grill-us.json', '.gitattributes', 'docs/skills-installation.md', '.agents/skills/codeburn/SKILL.md', ...metadata.sourceFiles.map(file => '.agents/skills/' + file)];
+  const files = ['packaging/grill-us.json', '.gitattributes', 'docs/skills-installation.md', ...guides.map(file => 'docs/' + file), '.agents/skills/codeburn/SKILL.md', ...metadata.sourceFiles.map(file => '.agents/skills/' + file)];
   for (const file of files) { const target = path.join(root, file); fs.mkdirSync(path.dirname(target), { recursive: true }); fs.copyFileSync(path.join(repo, file), target); }
   return root;
 }
@@ -80,7 +81,17 @@ candidateTest('prepared candidate preserves current delivery and exposes only se
   assert(read(publicFile).includes('author: careerhackeralex'));
   assert(read(path.join(result.root, '.agents/skills/memory-execute/references/project-profile.md')).includes('skills CLI로 제공한다'));
   assert.equal(read(path.join(result.root, 'README.md')), read(path.join(repo, 'docs/skills-installation.md')));
-  assert.deepEqual(checkLinks(result.root, [path.join(result.root, 'README.md')]).diagnostics.filter(item => item.severity === 'error'), []);
+  const readmeLinks = checkLinks(result.root, [path.join(result.root, 'README.md')]);
+  assert.deepEqual(readmeLinks.diagnostics.filter(item => item.severity === 'error'), []);
+  assert.ok(readmeLinks.checked >= 4, 'the four guide links must be checked locally');
+  for (const guide of guides) {
+    const relative = 'docs/' + guide;
+    assert.equal(result.sourceSnapshot[relative], hash(path.join(repo, relative)));
+    const file = path.join(result.root, guide);
+    assert.match(read(file), /\]\(README\.md\)/);
+    const links = checkLinks(result.root, [file]);
+    assert.deepEqual(links.diagnostics.filter(item => item.severity === 'error' || item.message.includes('저장소 밖 경로')), []);
+  }
   assert.equal(checkSkillsCutover(result.root).status, 'verified-preparation-only');
 });
 
@@ -164,7 +175,7 @@ candidateTest('Git consumers retain exact candidate/public bytes under either au
     assert.equal(command.status, 0, command.stderr); return command.stdout;
   }
   git(result.root, ['init']);
-  git(result.root, ['add', '--', '.agents', '.gitattributes', '.gitignore', '.grill-us-skills-fixture.json', marker, 'README.md', 'packaging', 'skills']);
+  git(result.root, ['add', '--', '.agents', '.gitattributes', '.gitignore', '.grill-us-skills-fixture.json', marker, 'README.md', ...guides, 'packaging', 'skills']);
   git(result.root, ['commit', '-m', 'fixture: prepared cutover']);
   for (const autocrlf of ['false', 'true']) {
     const clone = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'grill-skills-test-'));
