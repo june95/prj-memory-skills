@@ -24,8 +24,8 @@ const integrationIdOf = batchId => hash(Buffer.from(`${batchId}\0integration`, '
 const planX = '2026-01-01-demo';
 const phaseId = 'P01-core';
 const key = taskId => ({ planId: planX, phaseId, taskId });
-// C와 Y는 B의, X는 C의, Q는 F의 뒤 Task라 같은 공간에 배정된다. G의 선행 Z는 배정 밖이다. E는 배정하지 않는 루트의 독립 Task다.
-// M은 old 폴더의 파일을 두 폴더로 나눠 옮기고, K는 그 폴더에 새 파일을 더한다. 파일 단위로는 겹치지 않는다.
+// C와 Y는 B의, X는 C의, Q는 F의, J는 G의 뒤 Task라 같은 공간에 배정된다. G의 선행 Z는 배정 밖이다. E는 배정하지 않는 루트의 독립 Task다.
+// M은 old 폴더의 파일을 두 폴더로 나눠 옮기고, K는 그 폴더에 새 파일을 더한다. 파일 단위로는 겹치지 않는다. W는 폴더로 배정한다.
 const T = {
   A: { key: key('P01-T01'), slug: 'alpha', writes: ['src/a.js'] },
   B: { key: key('P01-T02'), slug: 'beta', writes: ['src/b.js'] },
@@ -41,6 +41,9 @@ const T = {
   Y: { key: key('P01-T12'), slug: 'psi', writes: ['src/y.js'], after: 'B' },
   M: { key: key('P01-T13'), slug: 'mu', writes: ['p/f1.txt', 'p/f2.txt', 'q/f3.txt', 'q/f4.txt', 'old/f1.txt', 'old/f2.txt', 'old/f3.txt', 'old/f4.txt'] },
   K: { key: key('P01-T14'), slug: 'kappa', writes: ['old/new.txt'] },
+  S: { key: key('P01-T15'), slug: 'rho', writes: ['data.slow'] },
+  W: { key: key('P01-T16'), slug: 'sigma', writes: ['docs/'] },
+  J: { key: key('P01-T17'), slug: 'tau', writes: ['src/j.js'], after: 'G' },
 };
 const names = Object.keys(T);
 const taskFolder = name => `T${T[name].key.taskId.slice(-2)}-${T[name].slug}`;
@@ -136,11 +139,34 @@ const idleCurrent = '# Current Context\n\n## Active Task\n\n없음\n';
 let fx;
 
 // step에 처음 닿을 때 git이나 put이 있으면 그 일을 한 번 하고 이어 가고, 없으면 강제 종료한다. 끝까지 갔으면 결과를 찍는다(left는 닿지 못한 단계).
+// trace면 도우미가 실행한 Git마다 파일, `-C <폴더>` 뒤의 인자, 시간 제한을 calls에 둔다. 그때 answer([인자, 종료값, 출력])가 있으면 그 인자가 있는
+// Git은 실행하지 않고 그 종료값과 출력으로 답한다.
+// driver면 자동 병합이 병합 드라이버를 부르기 전에 시간 제한에 걸렸을 때 다시 실행한다. 바쁜 컴퓨터에서는 거기까지도 제한보다 오래 걸릴 수 있다.
+// Git은 드라이버에 넘길 임시 파일 셋을 먼저 만든다.
 const runnerSource = [
   "import fs from 'node:fs';",
-  "import { execFileSync } from 'node:child_process';",
+  "import childProcess from 'node:child_process';",
+  "import { syncBuiltinESMExports } from 'node:module';",
   'const [helperUrl, configFile] = process.argv.slice(2);',
-  "const { args, step, git, put, mergeLimit } = JSON.parse(fs.readFileSync(configFile, 'utf8'));",
+  "const { args, step, git, put, mergeLimit, driver, trace, answer } = JSON.parse(fs.readFileSync(configFile, 'utf8'));",
+  'const { execFileSync, spawnSync } = childProcess;',
+  'const calls = trace ? [] : undefined;',
+  "const leftIn = cwd => fs.readdirSync(cwd).filter(name => name.startsWith('.merge_file_'));",
+  'if (trace || driver) {',
+  '  childProcess.spawnSync = (file, list, options) => {',
+  "    if (list.includes('-C')) calls?.push({ file, args: list.slice(list.indexOf('-C') + 2), timeout: options.timeout ?? null });",
+  "    if (answer && list.includes(answer[0])) return { status: answer[1], stdout: Buffer.from(answer[2]), stderr: Buffer.alloc(0) };",
+  "    const before = driver && list.includes('merge-tree') ? leftIn(options.cwd) : null;",
+  '    for (let more = 9; ; more--) {',
+  '      const result = spawnSync(file, list, options);',
+  "      if (before === null || result.error?.code !== 'ETIMEDOUT' || !more) return result;",
+  '      const files = leftIn(options.cwd).filter(name => !before.includes(name));',
+  '      if (files.length === 3) return result;',
+  "      for (const name of files) fs.rmSync(options.cwd + '/' + name);",
+  '    }',
+  '  };',
+  '  syncBuiltinESMExports();',
+  '}',
   'const { integrate } = await import(helperUrl);',
   'let left = step ?? null;',
   'const onStep = name => {',
@@ -151,7 +177,7 @@ const runnerSource = [
   "  if (put) fs.writeFileSync(put, '');",
   '};',
   'const out = integrate(args, { onStep, mergeLimit });',
-  'process.stdout.write(JSON.stringify({ ...out, left }));',
+  'process.stdout.write(JSON.stringify({ ...out, left, calls }));',
 ].join('\n');
 
 function isolatedEnv(globalConfig) {
@@ -254,13 +280,14 @@ async function setup({ root, tasks, prepare }) {
 
 const trailersOf = name => `Plan: ${planX}\nPhase: ${phaseId}\nTask: ${T[name].key.taskId}`;
 
-/** Task 커밋이다. 자기 파일은 커밋마다 길어진다. extra는 같은 커밋에 더 넣을 파일이다. */
-async function commitTask(space, name, extra = {}) {
-  const own = T[name].writes[0], target = path.join(space, ...own.split('/'));
+/** Task 커밋이다. 자기 파일은 커밋마다 길어진다. extra는 같은 커밋에 더 넣을 파일이고, body는 커밋 메시지의 본문이다. */
+async function commitTask(space, name, extra = {}, body) {
+  const [first] = T[name].writes;
+  const own = first.endsWith('/') ? `${first}note.md` : first, target = path.join(space, ...own.split('/'));
   put(target, `${fs.existsSync(target) ? read(target) : ''}// ${name} ${id()}\n`);
   for (const [file, text] of Object.entries(extra)) put(path.join(space, ...file.split('/')), text);
   await git(space, 'add', '--', own, ...Object.keys(extra));
-  await git(space, 'commit', '-q', '-m', `feat: ${name}`, '-m', trailersOf(name));
+  await git(space, 'commit', '-q', '-m', `feat: ${name}`, ...body ? ['-m', body] : [], '-m', trailersOf(name));
   return oidOf(space, 'HEAD');
 }
 
@@ -272,9 +299,6 @@ async function commitOther(space, file, text, message = 'chore: other') {
   return oidOf(space, 'HEAD');
 }
 
-/** 수신 시각은 초 단위라, 같은 초에 받은 두 결과는 어느 쪽이 늦은지 가를 수 없다. 다시 완료할 때는 다음 초를 기다린다. */
-const nextSecond = () => new Promise(resolve => setTimeout(resolve, 1010 - Date.now() % 1000));
-
 const collectOne = async (ctx, name) => {
   const out = await cli(['collect', ctx.project, ...keyArgs(name)]);
   assert.equal(out.result.status, 'collected', show(out));
@@ -284,6 +308,7 @@ const collectOne = async (ctx, name) => {
  * 공간에서 완료 처리(done 기록과 보고, history, current)를 마치고 결과를 기록한 뒤 루트가 수집한다. commit이 null이면 커밋 없는 완료다.
  * history에는 공간마다 Task의 완료 기록을 하나씩 두고, 다시 완료해도 그 기록을 그대로 쓴다.
  * 커밋 없이 다시 완료하는 Task는 새 Revision으로 다시 연 것이다(같은 Revision의 커밋 없는 결과는 하나뿐이다). 루트의 사본도 같게 다시 연다.
+ * 다시 완료한 결과를 같은 초에 받아도 뒤에 받은 것이 더 늦으므로(수신 기록) 기다리지 않는다.
  */
 async function record(ctx, name, commit, { reason, policy, collected = true } = {}) {
   const space = ctx.pathOf(name);
@@ -294,8 +319,7 @@ async function record(ctx, name, commit, { reason, policy, collected = true } = 
   put(taskFile(space, name), taskDoc(name, { commit, reason, policy, revision }));
   for (const [file, content] of Object.entries(reportFiles(commit, name))) put(path.join(taskDir(space, name), ...file.split('/')), content);
   const done = ctx.done.get(space) ?? [];
-  if (done.includes(name)) await nextSecond();
-  else done.push(name);
+  if (!done.includes(name)) done.push(name);
   ctx.done.set(space, done);
   const registered = space === ctx.project ? names.length : 0;
   put(path.join(space, '.memory', 'history', '2026-01-02.md'),
@@ -307,8 +331,8 @@ async function record(ctx, name, commit, { reason, policy, collected = true } = 
 }
 
 /** Task를 커밋하고 완료해 수집까지 마친다. 커밋 ID를 돌려준다. */
-async function complete(ctx, name, { extra, collected } = {}) {
-  const commit = await commitTask(ctx.pathOf(name), name, extra);
+async function complete(ctx, name, { extra, body, collected } = {}) {
+  const commit = await commitTask(ctx.pathOf(name), name, extra, body);
   await record(ctx, name, commit, { collected });
   return commit;
 }
@@ -435,7 +459,7 @@ function assertSettled(ctx) {
   assert.deepEqual(Object.keys(memoryFiles(ctx.project, { control: true })).filter(file => /\.(pending|tmp)$/.test(file)), []);
 }
 
-/** 작업 공간을 잠깐 다른 이름으로 옮긴다. Windows에서 방금 끝난 프로세스가 폴더를 잡고 있을 수 있어 몇 번 다시 한다. */
+/** 작업 공간이나 그 안의 파일을 잠깐 다른 이름으로 옮긴다. Windows에서 방금 끝난 프로세스가 잡고 있을 수 있어 몇 번 다시 한다. */
 async function moveFolder(from, to) {
   for (let left = 20; ; left--) {
     try { return fs.renameSync(from, to); }
@@ -447,9 +471,9 @@ async function moveFolder(from, to) {
 }
 
 /** integrate를 별도 프로세스에서 실행한다. 강제 종료됐으면 null이다. */
-async function runStep(ctx, request, options) {
+async function runStep(ctx, request, { from = ctx.project, env, ...options } = {}) {
   const file = typeof request === 'string' ? request : requestFile(request);
-  const out = await exec(process.execPath, [fx.runner, helperUrl, requestFile({ args: ['integrate', ctx.project, file], ...options })]);
+  const out = await exec(process.execPath, [fx.runner, helperUrl, requestFile({ args: ['integrate', from, file], ...options })], { env });
   assert.equal(out.stderr, '', out.stderr);
   return out.stdout === '' ? null : JSON.parse(out.stdout);
 }
@@ -467,14 +491,14 @@ async function afterCrash(call) {
 }
 
 /** integrate를 별도 프로세스에서 실행해 step에 처음 닿을 때 강제 종료한다. */
-async function crashAt(ctx, file, step) {
-  const out = await afterCrash(() => runStep(ctx, file, { step }));
+async function crashAt(ctx, file, step, options) {
+  const out = await afterCrash(() => runStep(ctx, file, { ...options, step }));
   assert.equal(out, null, `not killed at ${step}: ${JSON.stringify(out)}`);
 }
 
 /**
- * integrate를 별도 프로세스에서 실행하면서 step에 처음 닿을 때 다른 일(git 명령이나 빈 파일)을 하거나, 자동 병합의 시간 제한(ms)을 줄인다.
- * 결과는 cli와 같다.
+ * integrate를 별도 프로세스에서 실행하면서 step에 처음 닿을 때 다른 일(git 명령이나 빈 파일)을 하거나, 자동 병합의 시간 제한(ms)을 줄이거나,
+ * 실행한 Git을 calls에 받는다(trace, driver는 runnerSource). 그 밖의 결과는 cli와 같다.
  */
 async function integrateWith(ctx, request, options) {
   const { left, ...out } = await runStep(ctx, request, options);
@@ -482,7 +506,7 @@ async function integrateWith(ctx, request, options) {
   return out;
 }
 
-/** 작업 트리를 쓰지 않고 커밋을 만든다. 내용은 from 커밋에 files를 더한 것이다. parent는 부모 하나나 여럿이다. */
+/** 작업 트리를 쓰지 않고 커밋을 만든다. 내용은 from 커밋에 files를 더한 것이다. parent는 부모 하나나 여럿이고, 빈 배열이면 부모가 없다. */
 async function plumbCommit(project, from, files, parent, ...messages) {
   const index = path.join(fx.base, `index${++fx.counter}`);
   const inIndex = async (...args) => {
@@ -509,13 +533,46 @@ async function runningMerges(project) {
   return out.stdout.split('\n').filter(line => line.includes('merge-tree') && line.includes(`${project}.worktrees`));
 }
 
-/** 커밋의 tree 객체를 잠깐 감춰 Git이 그 커밋의 내용을 읽지 못하게 한다. 되돌리는 함수를 돌려준다. */
-async function hideTree(project, commit) {
-  const tree = (await git(project, 'rev-parse', `${commit}^{tree}`)).trim();
-  const file = path.join(project, '.git', 'objects', tree.slice(0, 2), tree.slice(2));
+/** Git 객체 하나를 잠깐 감춘다. broken이면 그 자리에 깨진 파일을 둔다. 되돌리는 함수를 돌려준다. */
+async function hideObject(project, revision, { broken = false } = {}) {
+  const oid = (await git(project, 'rev-parse', '--verify', revision)).trim();
+  const file = path.join(project, '.git', 'objects', oid.slice(0, 2), oid.slice(2));
   fs.renameSync(file, `${file}.hidden`);
-  return () => fs.renameSync(`${file}.hidden`, file);
+  if (broken) put(file, 'broken');
+  return () => {
+    fs.rmSync(file, { force: true });
+    fs.renameSync(`${file}.hidden`, file);
+  };
 }
+/** 커밋의 tree를 감춰 Git이 그 커밋의 내용을 읽지 못하게 한다. */
+const hideTree = (project, commit) => hideObject(project, `${commit}^{tree}`);
+
+/** 폴더에 남은, Git이 병합 드라이버에 넘기는 임시 파일들의 절대 경로다. 사유의 경로와 같이 대소문자를 가리지 않는 글자 순서다. */
+const mergeFiles = dir => fs.readdirSync(dir).filter(name => name.startsWith('.merge_file_')).sort((a, b) => a.toLowerCase() < b.toLowerCase() ? -1 : 1)
+  .map(name => path.join(dir, name));
+/**
+ * data.slow를 양쪽에서 바꾼 병합은 사용자 병합 드라이버가 하는 저장소의 묶음이다. 드라이버는 hold 파일이 있는 동안 끝나지 않는다. exit가 1이면
+ * 충돌로, 0이면 첫 부모의 내용으로 병합하고 끝난다.
+ */
+async function slowSetup(tasks, exit = 1) {
+  const hold = path.join(fx.base, `hold${++fx.counter}`);
+  const ctx = await setup({ tasks, prepare: async project => {
+    put(path.join(project, 'data.slow'), 'base\n');
+    put(path.join(project, '.gitattributes'), '*.slow merge=slow\n');
+    await git(project, 'add', 'data.slow', '.gitattributes');
+    await git(project, 'commit', '-q', '-m', 'slow data');
+    await git(project, 'config', 'merge.slow.driver',
+      `i=0; while [ -e '${hold.replaceAll('\\', '/')}' ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done; exit ${exit}`);
+  } });
+  return { ctx, hold };
+}
+/** 느린 병합을 시간 제한에 걸리게 하는 실행이다(integrateWith). 드라이버가 시작하기 전에 걸렸으면 다시 실행한다. */
+const slowMerge = { mergeLimit: 3000, driver: true };
+/** 실행한 Git 가운데 자동 병합이다(integrateWith의 trace). */
+const mergesOf = out => out.calls.filter(call => call.args.includes('merge-tree'));
+
+/** 수신 기록과 대조하는 출처의 결과 기록이다. */
+const outboxFile = (ctx, name, resultId) => path.join(ctx.pathOf(name), '.memory', 'worktrees', 'outbox', `${resultId}.json`);
 
 // ---------------------------------------------------------------------------------------------------------------------
 
@@ -638,15 +695,42 @@ describe('integrate', { concurrency }, () => {
     await accept(ctx, first);
     stoppedBy(await integrate(first.path, startRequest()), 1, 'blocked', 'integration-space');
 
+    // PATH 앞에 `<Git>\cmd`를 둔다. Windows의 환경 변수 이름은 띄운 쪽에 따라 `Path`일 수 있다. 사본(fx.env)은 대소문자를 가리므로 process.env에서 읽는다.
+    const windows = process.platform === 'win32', tool = windows ? 'git.exe' : 'git';
+    const core = path.resolve((await git(project, '--exec-path')).trim(), tool);
+    const front = path.resolve(path.dirname(core), '..', '..', '..', 'cmd');
+    const search = [...windows && fs.existsSync(path.join(front, tool)) ? [front] : [], ...process.env.PATH.split(path.delimiter)];
+    const found = path.join(search.find(dir => path.isAbsolute(dir) && fs.existsSync(path.join(dir, tool))), tool);
+    const PATH = search.join(path.delimiter);
+
     // 작업 공간은 자기 Task만 지정한다. 병합 커밋을 만들 Git 신원이 없으면 그 묶음만 멈추고, 같은 요청으로 이어 간다.
-    stoppedBy(await start(ctx, { from: worker, task: 'D' }), 1, 'blocked', 'not-assigned');
+    // Git이 본체의 폴더로 답한 곳에 본체가 없으면 PATH의 git을 부른다(Windows는 읽기 명령도 본체로 부른다).
+    stoppedBy(await integrateWith(ctx, startRequest({ task: 'D' }), { from: worker, trace: true, answer: ['--exec-path', 0, `${fx.requests}\n`] }),
+      1, 'blocked', 'not-assigned');
     const request = requestFile(startRequest({ task: 'B' }));
-    batchStopped(await integrate(worker, request, { env: fx.nameless }), ctx, 'candidate-failed');
+    // 본체 폴더의 답에 드라이브가 없으면(MSYS2·Cygwin의 `/usr/…`) 지금 드라이브의 다른 파일로 풀린다. 그 자리에 파일이 있어도 PATH의 git을 부른다.
+    const planted = path.join(fx.base, `core${++fx.counter}`);
+    put(path.join(planted, tool), 'not a program');
+    const rootless = windows ? planted.slice(path.parse(planted).root.length - 1).replaceAll('\\', '/') : path.basename(planted);
+    const nameless = await integrateWith(ctx, request,
+      { from: worker, trace: true, env: { ...fx.nameless, PATH }, answer: ['--exec-path', 0, `${rootless}\n`] });
+    batchStopped(nameless, ctx, 'candidate-failed');
+    assert.deepEqual(nameless.calls.filter(call => call.file !== found), []);
+    assert(nameless.calls.some(call => call.args.includes('merge-tree')), 'the merge ran');
     assert.deepEqual([await tipOf(ctx), await git(first.path, 'status', '--porcelain')], [a, '']);
     // 사용자 설정이 서명을 켜 두었어도 병합 커밋은 서명하지 않는다.
     await git(project, 'config', 'commit.gpgsign', 'true');
     await git(project, 'config', 'gpg.program', 'no-such-program');
-    const second = candidateOf(await integrate(worker, request), 'B');
+    // PATH 앞에 `<Git>\cmd`가 있어도 Windows에서 시간 제한이 있는 실행은 Git 본체를 부른다. `cmd\git.exe`를 끝내면 본체가 남기 때문이다.
+    // 제한 없는 실행과 다른 환경의 읽기 명령은 PATH의 git이다.
+    const traced = await integrateWith(ctx, request, { from: worker, trace: true, env: { ...fx.env, PATH } });
+    const second = candidateOf(traced, 'B');
+    const limited = traced.calls.filter(call => call.timeout !== null && call.args[0] !== '--exec-path');
+    const runsCore = call => limited.includes(call) && (windows || call.args.includes('merge-tree'));
+    assert.deepEqual(traced.calls.filter(call => call.file !== (runsCore(call) ? core : found)), []);
+    assert(limited.some(call => call.args.includes('merge-tree')) && traced.calls.some(call => call.timeout === null), 'both kinds ran');
+    // 본체는 요청 하나에서 한 번만, 제한을 두고 찾는다.
+    assert.deepEqual(traced.calls.filter(call => call.args[0] === '--exec-path').map(({ file, timeout }) => [file, timeout > 0]), [[found, true]]);
     assert.deepEqual([second.path, second.previousOid, second.targetOid], [first.path, a, b]);
     assert.equal((await git(project, 'show', '-s', '--format=%P', second.candidateOid)).trim(), `${a} ${b}`);
     const message = await git(project, 'show', '-s', '--format=%B', second.candidateOid);
@@ -714,7 +798,16 @@ describe('integrate', { concurrency }, () => {
     const still = await start(ctx, { task: 'C' });
     waiting(still);
     assert.deepEqual([stateOf(still, 'B'), stateOf(still, 'C')], [['held', 'validation-undecided'], ['held', 'after-held']], show(still));
-    await accept(ctx, candidateOf(await start(ctx, { task: 'B' }), 'B'));
+    const final = candidateOf(await start(ctx, { task: 'B' }), 'B');
+    await accept(ctx, final);
+    // 이미 통합한 선행은 다시 심사하지 않으므로, 그 결과 기록이 받은 것과 달라졌으면 후속에서 알린다.
+    const source = outboxFile(ctx, 'B', final.resultId);
+    const written = read(source);
+    put(source, `${written}\n`);
+    const altered = await start(ctx, { task: 'C' });
+    waiting(altered);
+    assert.deepEqual([stateOf(altered, 'C'), taskIds(reasonOf(altered, 'C').keys)], [['held', 'record-changed'], ['P01-T02']], show(altered));
+    put(source, written);
     const third = candidateOf(await start(ctx, { from: worker, task: 'C' }), 'C');
     assert.deepEqual([third.previousOid, third.targetOid, third.candidateOid], [b, c, c]);
     await accept(ctx, third, { from: worker });
@@ -735,7 +828,7 @@ describe('integrate', { concurrency }, () => {
   test('one attempt at a time enters the space, and a repeated request gets the same answer', async () => {
     const ctx = await setup({ tasks: ['A', 'D'] });
     const { project } = ctx;
-    const other = await reserve({ project, rootId: ctx.rootId, tasks: ['F', 'N'] });
+    const other = await reserve({ project, rootId: ctx.rootId, tasks: ['F', 'N', 'W'] });
     for (const name of ['A', 'D']) await complete(ctx, name);
     await complete(other, 'F');
 
@@ -789,6 +882,17 @@ describe('integrate', { concurrency }, () => {
     stoppedBy(await integrate(ctx.pathOf(loser), valid), 1, 'blocked', 'attempt-unknown');
     batchStopped(await start(ctx, { task: loser, replaces: id() }), ctx, 'attempt-active');
     assert.deepEqual(memoryFiles(project, { control: true }), before);
+
+    // 이전 시도를 이어받으려던 묶음이 멈추면 그 시도를 닫지 않는다. 이어서 다른 묶음의 기록을 쓸 때도 그렇다.
+    await complete(other, 'W');
+    const elsewhereTree = path.join(fx.base, `other${++fx.counter}`);
+    await git(project, 'worktree', 'add', '-q', elsewhereTree, ctx.integration.branch);
+    const passing = await start(ctx, { replaces: open.attempt });
+    const w = candidateOf(passing, 'W');
+    assert.deepEqual([w.batchId, passing.result.batches.map(item => [item.batchId, codes(item.reasons)]), recordOf(ctx, open.resultId).attempt.verdict],
+      [other.batchId, [[ctx.batchId, ['branch-in-use']]], null], show(passing));
+    await git(project, 'worktree', 'remove', elsewhereTree);
+    assert.equal((await integrate(project, finishRequest(w, 'failed'))).result.status, 'held');
 
     // 사용자가 끝났다고 확인한 시도는 새 시도가 이어받는다. 이전 시도로는 마칠 수 없다.
     const taken = candidateOf(await start(ctx, { task: winner, replaces: open.attempt }), winner);
@@ -949,13 +1053,15 @@ describe('integrate', { concurrency }, () => {
     const changed = await integrate(project, finishRequest(first));
     assert.deepEqual([changed.exit, changed.result.status, stateOf(changed, 'A')], [1, 'held', ['held', 'candidate-changed']], show(changed));
     assert.deepEqual([await tipOf(ctx), read(tracked)], [ctx.baseOid, 'changed while validating\n']);
-    batchStopped(await start(ctx), ctx, 'space-changed');
+    // 근거의 경로는 공간과, 그 안에서 달라진 파일이다.
+    assert.deepEqual(reasonOf(changed, 'A').paths, [spot, tracked]);
+    assert.deepEqual(batchStopped(await start(ctx), ctx, 'space-changed').paths, [spot, tracked]);
     assert.equal(read(tracked), 'changed while validating\n');
     put(tracked, original);
     // 통합 공간에서 만든 커밋도, 다른 공간의 신원이 놓인 폴더도 그대로 두고 멈춘다.
     await git(spot, 'commit', '-q', '--allow-empty', '-m', 'made in the integration space');
     const inside = await oidOf(spot, 'HEAD');
-    batchStopped(await start(ctx), ctx, 'space-changed');
+    assert.deepEqual(batchStopped(await start(ctx), ctx, 'space-changed').paths, [spot]);
     assert.deepEqual([await oidOf(spot, 'HEAD'), await branchOf(spot), await tipOf(ctx)], [inside, null, ctx.baseOid]);
     await git(spot, 'switch', '-q', '--detach', first.candidateOid);
     const identity = path.join(spot, '.memory', 'worktrees', 'identity.json');
@@ -963,6 +1069,16 @@ describe('integrate', { concurrency }, () => {
     put(identity, JSON.stringify({ ...JSON.parse(own), batchId: id() }));
     batchStopped(await start(ctx), ctx, 'space-changed');
     put(identity, own);
+    // 그 폴더가 다른 저장소의 작업 트리가 됐으면 공간의 경로만 알린다. 그 저장소의 파일 이름을 기록에 남기지 않는다.
+    // Windows의 Git은 .git을 숨김 파일로 만들어 그대로는 덮어쓸 수 없다. 옮겨 두었다가 되돌린다.
+    const pointer = path.join(spot, '.git'), kept = path.join(fx.base, `pointer${++fx.counter}`), foreign = path.join(fx.base, `foreign${++fx.counter}`);
+    fs.mkdirSync(foreign);
+    await git(foreign, 'init', '-q');
+    await moveFolder(pointer, kept);
+    put(pointer, `gitdir: ${path.join(foreign, '.git').replaceAll('\\', '/')}\n`);
+    assert.deepEqual(batchStopped(await start(ctx), ctx, 'space-changed').paths, [spot]);
+    fs.rmSync(pointer);
+    await moveFolder(kept, pointer);
 
     // 통합 브랜치를 다른 작업 트리가 쓰면 시도를 열어 둔 채 멈춘다.
     const second = candidateOf(await start(ctx), 'A');
@@ -981,7 +1097,7 @@ describe('integrate', { concurrency }, () => {
     put(build, 'cache\n');
     const stray = path.join(spot, 'stray.txt');
     put(stray, 'stray\n');
-    batchStopped(await start(ctx), ctx, 'space-changed');
+    assert.deepEqual(batchStopped(await start(ctx), ctx, 'space-changed').paths, [spot, stray]);
     assert.equal(read(stray), 'stray\n');
     fs.rmSync(stray);
     const merging = path.join((await git(spot, 'rev-parse', '--absolute-git-dir')).trim(), 'MERGE_HEAD');
@@ -1025,6 +1141,8 @@ describe('integrate', { concurrency }, () => {
     const asked = await start(ctx);
     stoppedBy(asked, 1, 'blocked', 'root-scope');
     assert.deepEqual([asked.result.reasons[0].keys, asked.result.reasons[0].paths], [[T.E.key], [`${folderOf('E')}/task.md`]], show(asked));
+    // 멈춰도 심사한 결과는 알린다. D는 통과했지만 후보를 만들지 않았다.
+    assert.deepEqual([stateOf(asked, 'A'), stateOf(asked, 'D')], [['queued', 'root-overlap'], ['queued']], show(asked));
     await noSpace(ctx);
     assert.equal(fs.existsSync(integrationsFolder(ctx)), false);
     const shared = await start(ctx, { rootWork: work({ contracts: ['API:Shared'] }) });
@@ -1048,8 +1166,16 @@ describe('integrate', { concurrency }, () => {
     await accept(ctx, first, { rootWork: work() });
     assert.equal(await tipOf(ctx), d);
 
-    // 배정 밖 Task가 읽는 파일을 바꾸는 결과도 기다린다. 검증하는 동안 겹치는 파일이 생기면 반영하지 않는다.
+    // 루트의 새 파일이 결과의 폴더 자리를 차지하거나, 결과의 파일 자리에 루트가 폴더를 만들었어도 겹친다.
     fs.rmSync(path.join(project, 'Src'), { recursive: true });
+    for (const file of ['src', 'src/a.js/inner.txt']) {
+      put(path.join(project, ...file.split('/')), 'root draft\n');
+      const crossed = await start(ctx, { task: 'A', rootWork: work() });
+      waiting(crossed);
+      assert.deepEqual([stateOf(crossed, 'A'), reasonOf(crossed, 'A').paths], [['queued', 'root-overlap'], [file]], show(crossed));
+      fs.rmSync(path.join(project, 'src'), { recursive: true });
+    }
+    // 배정 밖 Task가 읽는 파일을 바꾸는 결과도 기다린다. 검증하는 동안 겹치는 파일이 생기면 반영하지 않는다.
     const reading = await start(ctx, { rootWork: work({ reads: ['src/'] }) });
     waiting(reading);
     assert.deepEqual([stateOf(reading, 'A'), taskIds(reasonOf(reading, 'A').keys)], [['queued', 'root-overlap'], ['P01-T05']], show(reading));
@@ -1140,7 +1266,11 @@ describe('integrate', { concurrency }, () => {
     const first = candidateOf(await start(ctx, { task: 'D', confirmed: old }), 'D');
     assert.equal(first.targetOid, d);
 
-    // 검증하는 동안 D를 다시 완료했다. 검증한 후보는 반영하지 않고, 앞 결과에 받은 확인은 새 결과에 쓰지 않는다.
+    // 검증하는 동안 D를 다시 완료했다. 앞 결과를 받을 때 시계가 한 시간 빨랐어도 뒤에 받은 결과를 심사한다. 검증한 후보는 반영하지 않고, 앞
+    // 결과에 받은 확인은 새 결과에 쓰지 않는다.
+    const receipt = path.join(project, '.memory', 'worktrees', 'receipts', `${first.resultId}.json`);
+    const ahead = new Date(Math.floor(Date.now() / 1000) * 1000 + 3600000).toISOString().replace('.000Z', '+00:00');
+    put(receipt, JSON.stringify({ ...JSON.parse(read(receipt)), receivedAt: ahead }, null, 2) + '\n');
     await complete(ctx, 'D');
     const replaced = await integrate(project, finishRequest(first));
     assert.deepEqual([replaced.exit, replaced.result.status, stateOf(replaced, 'D')], [1, 'held', ['held', 'record-changed']], show(replaced));
@@ -1201,20 +1331,29 @@ describe('integrate', { concurrency }, () => {
     // q의 검증이 실패했고 F의 새 커밋이 원인을 고쳤다. 커밋 없이 다시 완료한 Q는 실패한 커밋을 되풀이하지 않고 F와 함께 들어간다.
     assert.equal((await integrate(project, finishRequest(follower, 'failed'))).result.status, 'held');
     await record(ctx, 'Q', null);
-    const both = candidateOf(await start(ctx, { task: 'Q' }), 'F');
+    const shared = await start(ctx, { task: 'Q' });
+    const both = candidateOf(shared, 'F');
     assert.equal(both.targetOid, f);
-    await accept(ctx, both);
+    // 검증하는 동안 F도 커밋 없이 다시 완료했고, 사용자는 Q에 F의 커밋까지 확인했다. 두 결과가 같은 커밋을 통합하므로 서로 기다리지 않는다.
+    await record(ctx, 'F', null);
+    const confirmedTwo = { resultId: rowOf(shared, 'Q').resultId, paths: [], commits: [early, f] };
+    const same = candidateOf(await start(ctx, { task: 'Q', confirmed: confirmedTwo, replaces: both.attempt }), 'Q');
+    assert.equal(same.targetOid, f);
+    await accept(ctx, same);
     assert.equal(await contains(project, q, ctx.integration.branch), true);
     const end = await start(ctx);
     assert.deepEqual([end.exit, end.result.status, ['D', 'F', 'Q'].map(name => stateOf(end, name))],
-      [0, 'none', [['integrated'], ['integrated'], ['not-required']]], show(end));
+      [0, 'none', [['integrated'], ['not-required'], ['integrated']]], show(end));
   });
 
   test('a task that comes along with a later commit is still checked, and its hold ends once that commit is in', async () => {
     const ctx = await setup({ tasks: ['B', 'C', 'Y', 'D'] });
     const { project } = ctx;
-    // C를 선행 B보다 먼저 완료했다. C만 먼저 넣지도, 서로 끝없이 기다리지도 않는다.
-    const c = await complete(ctx, 'C');
+    // C를 선행 B보다 먼저 완료했다. C만 먼저 넣지도, 서로 끝없이 기다리지도 않는다. B의 trailer가 있는 병합 커밋도, 본문에만 B를 적은 커밋도 B의 앞
+    // 완료가 아니다.
+    await commitOther(project, 'notes.txt', 'by the user\n');
+    await git(ctx.pathOf('C'), 'merge', '-q', '--no-ff', '-m', 'take main', '-m', trailersOf('B'), 'main');
+    const c = await complete(ctx, 'C', { body: `Before ${T.B.key.taskId}.` });
     const b = await complete(ctx, 'B');
     const reversed = await start(ctx, { task: 'B' });
     waiting(reversed);
@@ -1268,6 +1407,23 @@ describe('integrate', { concurrency }, () => {
     const second = candidateOf(await start(ctx, { task: 'C', confirmed: { resultId: rowOf(wide, 'C').resultId, paths: ['extra/c.txt'], commits: [] } }), 'C');
     assert.equal(second.targetOid, c2);
     assert.equal((await integrate(project, finishRequest(second, 'failed'))).result.status, 'held');
+    // 다만 C의 결과 기록이 받은 것과 다르거나 없으면 Y도 후보가 되지 않고 C의 사유를 알린다. 보류된 C의 행에는 검증 실패만 보인다.
+    const later = outboxFile(ctx, 'C', second.resultId);
+    const intact = read(later);
+    for (const damage of [() => put(later, `${intact}\n`), () => fs.rmSync(later)]) {
+      damage();
+      const unsure = await start(ctx, { task: 'Y' });
+      waiting(unsure);
+      assert.deepEqual([stateOf(unsure, 'Y'), taskIds(reasonOf(unsure, 'Y').keys)], [['held', 'record-changed'], ['P01-T03']], show(unsure));
+    }
+    put(later, intact);
+    // 받지 않은 C의 커밋이 그 위에 더 있을 때도 그렇다.
+    const unknown = await commitTask(ctx.pathOf('C'), 'C');
+    const early = await start(ctx, { task: 'Y' });
+    waiting(early);
+    assert.deepEqual([stateOf(early, 'Y'), taskIds(reasonOf(early, 'Y').keys), reasonOf(early, 'Y').values],
+      [['held', 'unapproved-commit'], ['P01-T03'], [unknown]], show(early));
+    await git(ctx.pathOf('C'), 'reset', '-q', '--hard', y);
     // 검증에 실패한 C의 보류는 그 위에 쌓인 Y를 막지 않고, C에 확인한 경로는 Y와 함께 들어갈 때도 쓴다. 커밋이 들어가면 C의 보류도 끝난다.
     const third = candidateOf(await start(ctx, { task: 'Y' }), 'Y');
     assert.equal(third.targetOid, y);
@@ -1291,6 +1447,11 @@ describe('integrate', { concurrency }, () => {
     batchStopped(stuck, ctx, 'candidate-failed');
     assert.deepEqual([stuck.result.batches.length, stuck.result.results.some(row => row.batchId === other.batchId)], [1, false], show(stuck));
     fs.rmSync(lock);
+    // 그사이 통합 공간에 새 파일이 생겼으면 그 공간을 후보로 옮기지 않는다.
+    const stray = path.join(spot, 'stray.txt');
+    put(stray, 'stray\n');
+    assert.deepEqual(batchStopped(await integrate(project, request), ctx, 'space-changed').paths, [spot, stray]);
+    fs.rmSync(stray);
     const first = candidateOf(await integrate(project, request), 'A');
 
     // 같은 이름의 근거가 다른 내용으로 있으면 덮지 않는다.
@@ -1326,10 +1487,6 @@ describe('integrate', { concurrency }, () => {
     const unread = batchStopped(await integrate(project, passed), ctx, 'git-error');
     assert.deepEqual([taskIds(unread.keys), unread.values, await tipOf(ctx)], [['P01-T01'], [a], ctx.baseOid], JSON.stringify(unread));
     restore();
-    const recorded = read(evidenceOf(second));
-    put(evidenceOf(second), 'changed by someone else\n');
-    stoppedBy(await integrate(project, finishRequest(second, 'failed')), 1, 'blocked', 'external-change');
-    put(evidenceOf(second), recorded);
     const done = await integrate(project, passed);
     assert.deepEqual([done.exit, done.result.status, await tipOf(ctx)], [0, 'integrated', a], show(done));
     assertSettled(ctx);
@@ -1337,6 +1494,541 @@ describe('integrate', { concurrency }, () => {
     const chained = path.join(integrationsFolder(ctx), `${second.resultId}.json`);
     put(chained, JSON.stringify({ ...JSON.parse(read(chained)), previousOid: foreign }));
     assert.deepEqual(batchStopped(await start(ctx, { task: 'D' }), ctx, 'position-changed').values, [ctx.baseOid]);
+  });
+
+  test('a rejection closes its attempt even while the batch is stopped, unless the branch has moved or cannot be known', async () => {
+    const ctx = await setup({ tasks: ['A', 'D'] });
+    const { project, baseOid } = ctx;
+    const { branch } = ctx.integration;
+    const a = await complete(ctx, 'A');
+    const setRef = (name, oid) => git(project, 'update-ref', `refs/heads/${name}`, oid);
+    const evidenceOf = candidate => path.join(integrationsFolder(ctx), 'evidence', `${candidate.attempt}.md`);
+    const foreign = await plumbCommit(project, baseOid, { 'x.txt': 'outside\n' }, baseOid, 'outside');
+    const orphan = await plumbCommit(project, baseOid, {}, [], 'another history');
+    /** 배정이 승인한 것과 달라지게 한다. 되돌리는 함수를 돌려준다. */
+    const alterAssignment = () => {
+      const file = path.join(project, '.memory', 'worktrees', 'registry.json'), text = read(file);
+      const [{ proposalHash }] = JSON.parse(text).batches;
+      put(file, swap(text, proposalHash, hash(proposalHash)));
+      return () => put(file, text);
+    };
+    /** 통과를 기록했지만, 다른 작업 트리가 통합 브랜치를 쓰고 있어 반영하지 못한 시도다. */
+    const passedOnly = async () => {
+      const candidate = candidateOf(await start(ctx, { task: 'A' }), 'A');
+      const elsewhere = path.join(fx.base, `other${++fx.counter}`);
+      await git(project, 'worktree', 'add', '-q', elsewhere, branch);
+      batchStopped(await integrate(project, finishRequest(candidate)), ctx, 'branch-in-use');
+      await git(project, 'worktree', 'remove', elsewhere);
+      return candidate;
+    };
+    /** 판정을 기록하고 시도를 닫았는지, 묶음을 되돌린(restore) 뒤의 start가 앞의 통과로 반영하지 않는지 본다. stopped는 함께 알린 묶음 사유다. */
+    const rejected = async (candidate, verdict, { stopped = [], extra = [], restore } = {}) => {
+      const request = finishRequest(candidate, verdict);
+      const out = await integrate(project, request);
+      const state = ['held', `validation-${verdict}`, ...extra];
+      assert.deepEqual([out.exit, out.result.status, stateOf(out, 'A'), out.result.batches.flatMap(item => codes(item.reasons))],
+        [1, 'held', state, stopped], show(out));
+      await restore?.();
+      const next = await start(ctx);
+      waiting(next);
+      const stored = recordOf(ctx, candidate.resultId);
+      assert.deepEqual([stateOf(next, 'A'), stored.state, stored.attempt.verdict, stored.candidateOid, await tipOf(ctx)],
+        [state, 'held', verdict, null, baseOid], show(next));
+      return { out, stored, request };
+    };
+
+    // 통과를 기록한 뒤 통합 브랜치가 밖에서 움직여 묶음이 멈췄다.
+    const first = await passedOnly();
+    await setRef(branch, foreign);
+    const moved = await rejected(first, 'failed', { stopped: ['position-changed'], restore: () => setRef(branch, baseOid) });
+    assertEvidence(ctx, moved.stored, moved.request);
+    // 기준 브랜치가 배정한 커밋을 벗어나 멈췄다. 통과를 기록한 적이 없는 시도도 같다. 옮긴 것이 없으므로 배정이 승인한 것과 달라 멈췄을 때도 기록한다.
+    const second = candidateOf(await start(ctx, { task: 'A' }), 'A');
+    await setRef('main', orphan);
+    // 멈춘 묶음에 보낸 통과는 기록하지 않는다.
+    batchStopped(await integrate(project, finishRequest(second)), ctx, 'base-changed');
+    assert.equal(recordOf(ctx, second.resultId).attempt.verdict, null);
+    await rejected(second, 'undecided', { stopped: ['base-changed'], restore: () => setRef('main', baseOid) });
+    // 근거를 둘 자리에 폴더가 있으면 건드리지 않고 판정만 기록한다.
+    const open = candidateOf(await start(ctx, { task: 'A' }), 'A');
+    const mine = path.join(evidenceOf(open), 'mine.txt');
+    put(mine, 'user file\n');
+    await rejected(open, 'failed', { stopped: ['assignment-changed'], extra: ['external-change'], restore: alterAssignment() });
+    assert.equal(read(mine), 'user file\n');
+    // 기록한 근거 파일이 밖에서 바뀌었다. 그 파일은 덮지 않고 판정만 기록한다.
+    const third = await passedOnly();
+    put(evidenceOf(third), 'changed by someone else\n');
+    const { out, stored } = await rejected(third, 'failed', { extra: ['external-change'] });
+    assert.deepEqual([rowOf(out, 'A').reasons[1].paths, stored.evidence, read(evidenceOf(third))],
+      [[`worktrees/integrations/evidence/${third.attempt}.md`], null, 'changed by someone else\n']);
+
+    // 통과를 기록했으면 배정이 승인한 것과 달라 통합 브랜치를 알 수 없을 때 이미 옮겼을 수 있다. 시도를 열어 두고, 되돌린 뒤 다시 보낸 판정을 기록한다.
+    const fourth = await passedOnly();
+    const repair = alterAssignment();
+    batchStopped(await integrate(project, finishRequest(fourth, 'failed')), ctx, 'assignment-changed');
+    assert.equal(recordOf(ctx, fourth.resultId).attempt.verdict, 'passed');
+    repair();
+    // Git이 통합 브랜치나 그 이력(부모 커밋이 없는 커밋)을 읽지 못할 때도 그렇다. 브랜치가 없는 것과 다르다.
+    const refFile = path.join(project, '.git', 'refs', 'heads', ...branch.split('/'));
+    const absent = hash(foreign).slice(0, foreign.length), source = path.join(fx.base, `commit${++fx.counter}`);
+    put(source, (await git(project, 'cat-file', 'commit', foreign)).replace(/^parent .*$/m, `parent ${absent}`));
+    const severed = (await git(project, 'hash-object', '-t', 'commit', '-w', '--no-filters', source)).trim();
+    for (const text of ['broken\n', `${absent}\n`, `${severed}\n`]) {
+      put(refFile, text);
+      batchStopped(await integrate(project, finishRequest(fourth, 'failed')), ctx, 'position-changed');
+      assert.equal(recordOf(ctx, fourth.resultId).attempt.verdict, 'passed');
+    }
+    // 브랜치가 없어도 브랜치 목록을 읽지 못하면 없는 것을 확인하지 못한 것이다.
+    fs.rmSync(refFile);
+    await setRef('main', orphan);
+    batchStopped(await integrateWith(ctx, finishRequest(fourth, 'failed'), { trace: true, answer: ['for-each-ref', 128, ''] }), ctx, 'base-changed');
+    assert.equal(recordOf(ctx, fourth.resultId).attempt.verdict, 'passed');
+    await setRef('main', baseOid);
+    await rejected(fourth, 'failed', { stopped: ['position-changed'], restore: () => setRef(branch, baseOid) });
+
+    // 통합 브랜치를 이미 옮긴 뒤에는 묶음이 멈춰 있어도 그 판정을 쓰지 않는다. 묶음이 풀리면 반영한 기록을 마친다. 참조 폴더 이름의 대소문자가 달라졌거나
+    // (Git이 그 이름으로 옮겨 적은 뒤까지) 폴더를 읽지 못해 Git의 브랜치 목록에서 말없이 빠져도 브랜치가 없는 것으로 보지 않는다.
+    const fifth = candidateOf(await start(ctx, { task: 'A' }), 'A');
+    await crashAt(ctx, requestFile(finishRequest(fifth)), 'branch-moved');
+    await setRef('main', orphan);
+    const heads = path.join(project, '.git', 'refs', 'heads'), folder = path.join(heads, 'prj'), renamed = path.join(heads, 'PRJ');
+    const packed = path.join(project, '.git', 'packed-refs'), copied = path.join(fx.base, `heads${++fx.counter}`);
+    assert.equal(fs.existsSync(packed), false);
+    fs.cpSync(heads, copied, { recursive: true });
+    const pack = async () => {
+      fs.renameSync(folder, renamed);
+      await git(project, 'pack-refs', '--all');
+    };
+    const unpack = () => {
+      for (const target of [packed, renamed]) fs.rmSync(target, { recursive: true, force: true });
+      fs.cpSync(copied, heads, { recursive: true });
+    };
+    for (const [hide, restore] of [[() => {}, () => {}], [() => fs.renameSync(folder, renamed), () => fs.renameSync(renamed, folder)], [pack, unpack],
+      ...process.platform === 'win32' ? [] : [[() => fs.chmodSync(folder, 0), () => fs.chmodSync(folder, 0o700)]]]) {
+      await hide();
+      try { batchStopped(await afterCrash(() => integrate(project, finishRequest(fifth, 'failed'))), ctx, 'base-changed'); }
+      finally { restore(); }
+      assert.deepEqual([recordOf(ctx, fifth.resultId).attempt.verdict, await tipOf(ctx)], ['passed', a]);
+    }
+    await setRef('main', baseOid);
+    const last = await start(ctx);
+    assert.deepEqual([last.exit, last.result.status, stateOf(last, 'A'), await tipOf(ctx)], [0, 'none', ['integrated'], a], show(last));
+    assertSettled(ctx);
+  });
+
+  test('a hold on a task completed again without a commit ends once it is confirmed or its commit is in, and stays its own', async () => {
+    const ctx = await setup({ tasks: ['A', 'B', 'C', 'Y', 'D', 'F', 'Q'] });
+    const { project } = ctx;
+    await commitOther(project, 'notes.txt', 'by the user\n');
+    // Y는 선행이 아닌 C의 커밋과, 그 뒤에 사용자가 다른 파일을 넣어 병합한 커밋, 그대로 병합한 커밋 위에 있다.
+    const worker = ctx.pathOf('B');
+    await complete(ctx, 'B');
+    await complete(ctx, 'C');
+    await git(worker, 'merge', '-q', '--no-ff', '--no-commit', 'main');
+    put(path.join(worker, 'merged.txt'), 'added while merging\n');
+    await git(worker, 'add', 'merged.txt');
+    await git(worker, 'commit', '-q', '-m', 'take main and more');
+    const hand = await oidOf(worker, 'HEAD');
+    const main = await commitOther(project, 'more.txt', 'by the user\n');
+    await git(worker, 'merge', '-q', '--no-ff', '-m', 'take main again', 'main');
+    await complete(ctx, 'Y');
+    // D는 두 번 완료한 뒤 커밋 없이 다시 완료했다. F는 받은 커밋을 브랜치에서 빼고 커밋 없이 다시 완료했고, 그 위에서 Q를 완료했다.
+    const early = await complete(ctx, 'D');
+    const d = await complete(ctx, 'D');
+    await record(ctx, 'D', null);
+    const dropped = await complete(ctx, 'F');
+    await git(ctx.pathOf('F'), 'reset', '-q', '--hard', 'HEAD~1');
+    await record(ctx, 'F', null);
+    const q = await complete(ctx, 'Q');
+    // A는 받은 커밋을 고쳐 쓰고 고친 커밋으로 다시 완료했다.
+    const space = ctx.pathOf('A');
+    await complete(ctx, 'A');
+    await git(space, 'commit', '-q', '--amend', '--no-edit', '--date', '2026-01-03T00:00:00+0000');
+    const a = await oidOf(space, 'HEAD');
+    await record(ctx, 'A', a);
+
+    // C를 기다리는 동안에는 Y의 이력에 든 병합을 아직 대조하지 않는다.
+    await accept(ctx, candidateOf(await start(ctx, { task: 'B' }), 'B'));
+    const waited = await start(ctx, { task: 'Y' });
+    const c = candidateOf(waited, 'C');
+    assert.deepEqual([stateOf(waited, 'Y'), taskIds(reasonOf(waited, 'Y').keys)], [['queued', 'after-pending'], ['P01-T03']], show(waited));
+    await accept(ctx, c);
+    const checked = await integrateWith(ctx, startRequest({ task: 'Y' }), { trace: true });
+    waiting(checked);
+    assert.deepEqual([stateOf(checked, 'Y'), reasonOf(checked, 'Y').values], [['held', 'unapproved-commit'], [hand]], show(checked));
+    // 두 병합을 대조하는 시간은 모두 합쳐 60초다.
+    const [whole, rest] = checked.calls.filter(call => call.args.includes('merge-tree')).map(call => call.timeout);
+    assert(whole === 60000 && rest < whole && rest > 5000, `${whole} ${rest}`);
+
+    // 뺀 커밋을 확인받아 통합할 것이 없게 된 결과는 확인을 기록에 남긴다. 다음 start에서도 그대로이고 후속 Q도 풀린다(아래).
+    const asked = await start(ctx, { task: 'F' });
+    waiting(asked);
+    assert.deepEqual([stateOf(asked, 'F'), reasonOf(asked, 'F').values], [['held', 'commit-changed'], [dropped]], show(asked));
+    const { resultId } = rowOf(asked, 'F');
+    const settled = await start(ctx, { task: 'F', confirmed: { resultId, paths: [], commits: [dropped] } });
+    assert.deepEqual([settled.exit, settled.result.status, stateOf(settled, 'F')], [0, 'none', ['not-required']], show(settled));
+    const kept = recordOf(ctx, resultId);
+    assert.deepEqual([kept.state, kept.reasons, kept.targetOid, kept.candidateOid, kept.affectedKeys, kept.confirmed],
+      ['queued', [], null, null, [], { paths: [], commits: [dropped] }]);
+
+    // D의 앞 커밋이 검증에서 실패했다. 그 이력을 Git이 읽지 못해도 D에만 알리고, 독립 결과는 후보가 된다. D의 기록은 바뀌지 않는다.
+    const failing = candidateOf(await start(ctx, { task: 'D' }), 'D');
+    assert.equal(failing.targetOid, d);
+    assert.equal((await integrate(project, finishRequest(failing, 'failed'))).result.status, 'held');
+    const restore = await hideObject(project, early, { broken: true });
+    const partly = await start(ctx);
+    restore();
+    const first = candidateOf(partly, 'A');
+    assert.equal(first.targetOid, a);
+    assert.deepEqual([stateOf(partly, 'D'), rowOf(partly, 'D').reasons[0].values, codes(recordOf(ctx, failing.resultId).reasons), stateOf(partly, 'F')],
+      [['held', 'git-error', 'validation-failed'], [d], ['validation-failed'], ['not-required']], show(partly));
+    await accept(ctx, first);
+    // 사용자가 D의 커밋을 기준 브랜치에 반영했다. D의 보류도 끝난다.
+    const taken = { 'notes.txt': 'by the user\n', 'more.txt': 'by the user\n' };
+    await git(project, 'update-ref', 'refs/heads/main', await plumbCommit(project, d, taken, [main, d], 'take D'));
+    const ended = await start(ctx);
+    const second = candidateOf(ended, 'Q');
+    assert.deepEqual([second.targetOid, stateOf(ended, 'D'), stateOf(ended, 'F')], [q, ['not-required'], ['not-required']], show(ended));
+    await accept(ctx, second);
+
+    // 통합한 커밋과 그것으로 대체된 옛 커밋은 브랜치에 없어도 알리지 않는다.
+    await git(space, 'reset', '-q', '--hard', 'HEAD~1');
+    await record(ctx, 'A', null);
+    const same = await start(ctx, { task: 'A' });
+    assert.deepEqual([same.exit, same.result.status, stateOf(same, 'A')], [0, 'none', ['not-required']], show(same));
+    // 받지 않은 A의 커밋은 trailer에 공백이 없어도, 병합 커밋이어도 찾는다. 이런 커밋이 많아져도 Git을 더 부르지 않는다.
+    const trailers = trailersOf('A');
+    const again = async (...args) => {
+      await git(space, ...args);
+      return oidOf(space, 'HEAD');
+    };
+    const unknown = [await again('commit', '-q', '--allow-empty', '-m', 'fix: A', '-m', trailers.replaceAll(': ', ':')),
+      await again('merge', '-q', '--no-ff', '-m', 'take main', '-m', trailers, 'main')];
+    const counts = [];
+    for (const more of [0, 8]) {
+      for (let index = 0; index < more; index++) unknown.push(await again('commit', '-q', '--allow-empty', '-m', `fix: A ${index}`, '-m', trailers));
+      const out = await integrateWith(ctx, startRequest({ task: 'A' }), { trace: true });
+      waiting(out);
+      assert.deepEqual([stateOf(out, 'A'), reasonOf(out, 'A').values], [['held', 'unapproved-commit'], [...unknown].sort()], show(out));
+      counts.push(out.calls.length);
+    }
+    assert.equal(counts[0], counts[1]);
+    // 그 목록을 끝까지 읽지 못했으면 찾은 것이 없어도 통과시키지 않는다.
+    const cut = await integrateWith(ctx, startRequest({ task: 'A' }), { trace: true, answer: [`--grep=${T.A.key.taskId}`, 128, ''] });
+    waiting(cut);
+    assert.deepEqual(stateOf(cut, 'A'), ['queued', 'git-error'], show(cut));
+  });
+
+  test('later commits bring the tasks completed again along with them, together with what those tasks still wait for', async () => {
+    const ctx = await setup({ tasks: ['F', 'Q', 'G', 'J', 'W'], prepare: project => put(taskFile(project, 'Z'), taskDoc('Z')) });
+    const { project } = ctx;
+    // F와 후속 Q를 번갈아 두 번 고친 뒤, 둘 다 커밋 없이 다시 완료했다. F의 커밋만 먼저 검증하지 않고 뒤 커밋과 함께 넣는다.
+    for (const name of ['F', 'Q', 'F']) await complete(ctx, name);
+    const q = await complete(ctx, 'Q');
+    for (const name of ['F', 'Q']) await record(ctx, name, null);
+    // G를 커밋 없이 다시 완료해 J와 함께 들어간다. 그런데 G의 배정 밖 선행 Z를 다시 열었다.
+    const g = await complete(ctx, 'G');
+    await complete(ctx, 'J');
+    await record(ctx, 'G', null);
+    const w = await complete(ctx, 'W');
+    put(taskFile(project, 'Z'), taskDoc('Z', { status: 'in_progress' }));
+
+    const out = await start(ctx);
+    const first = candidateOf(out, 'Q');
+    assert.deepEqual([first.targetOid, stateOf(out, 'F'), taskIds(reasonOf(out, 'F').keys)], [q, ['queued', 'after-pending'], ['P01-T09']], show(out));
+    assert.deepEqual([stateOf(out, 'J'), taskIds(reasonOf(out, 'J').keys), stateOf(out, 'W')], [['held', 'after-missing'], ['P01-T10'], ['queued']], show(out));
+    await accept(ctx, first);
+    // 폴더로 배정한 Task는 그 아래의 파일을 바꿀 수 있다.
+    const next = await start(ctx);
+    const second = candidateOf(next, 'W');
+    assert.deepEqual([second.targetOid, stateOf(next, 'F'), stateOf(next, 'Q')], [w, ['not-required'], ['integrated']], show(next));
+    await accept(ctx, second);
+    put(taskFile(project, 'Z'), taskDoc('Z'));
+    const last = await start(ctx);
+    assert.deepEqual([candidateOf(last, 'G').targetOid, stateOf(last, 'J')], [g, ['queued']], show(last));
+  });
+
+  test('a merge stopped by its time limit is remembered with the files it left, and a confirmed one is compared only briefly', async () => {
+    const { ctx, hold } = await slowSetup(['A', 'S', 'D', 'W']);
+    const { project } = ctx;
+    const { path: spot } = ctx.integration;
+    // 기준 브랜치의 새 data.slow를 A가 받아 통합했다. S는 옛 data.slow를 고쳤다. D도 고친 뒤 기준 브랜치를 손으로 병합하고 다시 완료했다.
+    const main = await commitOther(project, 'data.slow', 'main\n');
+    await git(ctx.pathOf('A'), 'merge', '-q', '--ff-only', 'main');
+    await complete(ctx, 'A');
+    await accept(ctx, candidateOf(await start(ctx), 'A'));
+    const worker = ctx.pathOf('D');
+    const early = await complete(ctx, 'D', { extra: { 'data.slow': 'D\n' } });
+    const merge = await plumbCommit(project, early, { 'data.slow': 'main and D\n' }, [early, main], 'take main');
+    await git(worker, 'merge', '-q', '--ff-only', merge);
+    await complete(ctx, 'D');
+    await complete(ctx, 'S');
+    await complete(ctx, 'W');
+    put(taskFile(project, 'E'), taskDoc('E', { status: 'in_progress' }));
+    const current = path.join(project, '.memory', 'current.md'), activeE = `# Current Context\n\n## Active Task\n\n- [E](./${folderOf('E')}/task.md)\n`;
+    put(current, activeE);
+    const rootWork = [{ key: T.E.key, writes: ['elsewhere/'], reads: [], contracts: [] }];
+
+    // D의 병합을 시간 안에 대조하지 못했다. 배정 밖 Task의 범위를 몰라 요청을 멈춰도 그 보류와, D의 공간에 새로 남은 파일을 기록한다.
+    const old = path.join(worker, '.merge_file_old');
+    put(old, 'left by another merge\n');
+    put(hold, '');
+    const asked = await integrateWith(ctx, startRequest(), slowMerge);
+    stoppedBy(asked, 1, 'blocked', 'root-scope');
+    const left = mergeFiles(worker).filter(file => file !== old);
+    assert.deepEqual([stateOf(asked, 'D'), reasonOf(asked, 'D').values, reasonOf(asked, 'D').paths, left.length, stateOf(asked, 'S'), stateOf(asked, 'W')],
+      [['held', 'merge-timeout'], [merge], left, 3, ['queued'], ['queued']], show(asked));
+    const { resultId } = rowOf(asked, 'D');
+    assert.deepEqual(recordOf(ctx, resultId).reasons, rowOf(asked, 'D').reasons);
+    // 다음 start는 D를 다시 대조하지 않는다. S의 후보를 만들던 병합이 통합 공간에 파일을 남기면 다음 후보 W를 내지 않고 멈춘다.
+    const stopped = await integrateWith(ctx, startRequest({ rootWork }), { ...slowMerge, trace: true });
+    const files = mergeFiles(spot);
+    assert.deepEqual(batchStopped(stopped, ctx, 'space-changed').paths, [spot, ...files]);
+    assert.deepEqual([stateOf(stopped, 'S'), reasonOf(stopped, 'S').paths, files.length, stateOf(stopped, 'W')], [['held', 'merge-timeout'], files, 3, ['queued']],
+      show(stopped));
+    assert.deepEqual([mergesOf(stopped).length, codes(recordOf(ctx, rowOf(stopped, 'S').resultId).reasons)], [1, ['merge-timeout']]);
+    // 드라이버가 끝난 뒤 사용자가 그 파일을 지우면 다음 후보로 간다.
+    fs.rmSync(hold);
+    for (const file of [old, ...left, ...files]) fs.rmSync(file);
+    put(current, idleCurrent);
+    const first = candidateOf(await start(ctx), 'W');
+    assert.equal((await integrate(project, finishRequest(first, 'failed'))).result.status, 'held');
+
+    // 바쁜 컴퓨터에서는 제한을 줄이지 않은 실행의 대조도 5초를 넘겨 D의 공간에 파일을 남길 수 있다. 느린 병합은 그 파일을 지우고 시작한다.
+    const stall = () => {
+      for (const file of mergeFiles(worker)) fs.rmSync(file);
+      put(hold, '');
+    };
+    // 사용자가 확인한 병합은 바꾼 경로를 좁히려고만 대조하므로, 시간을 넘겨도 D를 보류하지 않고 D의 공간에 남은 파일만 알린다. 요청을 멈췄을 때도 같다.
+    const known = startRequest({ task: 'D', confirmed: { resultId, paths: ['data.slow'], commits: [merge] } });
+    put(current, activeE);
+    stall();
+    const scoped = await integrateWith(ctx, known, slowMerge);
+    stoppedBy(scoped, 1, 'blocked', 'root-scope');
+    assert.deepEqual([stateOf(scoped, 'D'), reasonOf(scoped, 'D').values, reasonOf(scoped, 'D').paths, mergeFiles(worker).length, recordOf(ctx, resultId).state],
+      [['queued', 'merge-timeout'], [merge], mergeFiles(worker), 3, 'held'], show(scoped));
+    fs.rmSync(hold);
+    for (const file of mergeFiles(worker)) fs.rmSync(file);
+    put(current, idleCurrent);
+    // 그 대조는 짧게 제한한다. 본체의 폴더를 묻는 실행이 실패했으면 출력에 폴더가 있어도 쓰지 않고 PATH의 git을 부른다.
+    const planted = path.join(fx.base, `core${++fx.counter}`);
+    put(path.join(planted, process.platform === 'win32' ? 'git.exe' : 'git'), 'not a program');
+    const brief = await integrateWith(ctx, known, { trace: true, answer: ['--exec-path', 1, `${planted}\n`] });
+    const second = candidateOf(brief, 'D');
+    const own = mergesOf(brief).filter(call => call.args.includes(early));
+    assert(own.length === 1 && own[0].timeout > 0 && own[0].timeout <= 5000, JSON.stringify(own));
+    // 다른 결과(S의 새 완료)의 후보를 만들지 못해 다시 심사할 때 그 대조를 되풀이하지 않는다.
+    await complete(ctx, 'S');
+    stall();
+    const again = await integrateWith(ctx, startRequest({ rootWork, replaces: second.attempt }), { ...slowMerge, trace: true });
+    batchStopped(again, ctx, 'space-changed');
+    assert.deepEqual([mergesOf(again).filter(call => call.args.includes(early)).length, mergesOf(again).length, stateOf(again, 'S'), stateOf(again, 'D')],
+      [1, 2, ['held', 'merge-timeout'], ['queued', 'merge-timeout']], show(again));
+    fs.rmSync(hold);
+    for (const file of [...mergeFiles(spot), ...mergeFiles(worker)]) fs.rmSync(file);
+    // 통과를 기록하고 반영하기 전에 끊겼다. 심사한 결과를 알리기 전에 묶음이 멈춰도(다른 작업 트리가 통합 브랜치를 씀) 남은 파일은 알린다.
+    const third = candidateOf(await start(ctx, { task: 'D' }), 'D');
+    await crashAt(ctx, requestFile(finishRequest(third)), 'verdict-recorded');
+    const elsewhere = path.join(fx.base, `other${++fx.counter}`);
+    await git(project, 'worktree', 'add', '-q', elsewhere, ctx.integration.branch);
+    stall();
+    const inUse = await afterCrash(() => integrateWith(ctx, startRequest({ rootWork }), slowMerge));
+    batchStopped(inUse, ctx, 'branch-in-use');
+    assert.deepEqual([stateOf(inUse, 'D'), reasonOf(inUse, 'D').paths, mergeFiles(worker).length], [['queued', 'merge-timeout'], mergeFiles(worker), 3],
+      show(inUse));
+    await git(project, 'worktree', 'remove', elsewhere);
+    for (const file of mergeFiles(worker)) fs.rmSync(file);
+    // 통합 공간에 파일이 생겨 그 시도를 보류로 닫는다. 다른 Task를 지정했어도 D의 행이 있고, 상태와 사유는 통합 기록과 같다.
+    const stray = path.join(spot, 'stray.txt');
+    put(stray, 'stray\n');
+    const aside = await integrateWith(ctx, startRequest({ task: 'W', rootWork }), slowMerge);
+    batchStopped(aside, ctx, 'space-changed');
+    assert.deepEqual([stateOf(aside, 'D'), rowOf(aside, 'D').reasons[1]?.paths, mergeFiles(worker).length, codes(recordOf(ctx, third.resultId).reasons)],
+      [['held', 'candidate-changed', 'merge-timeout'], mergeFiles(worker), 3, ['candidate-changed']], show(aside));
+    fs.rmSync(hold);
+    for (const file of [stray, ...mergeFiles(worker)]) fs.rmSync(file);
+    await crashAt(ctx, requestFile(finishRequest(candidateOf(await start(ctx, { task: 'D' }), 'D'))), 'verdict-recorded');
+    stall();
+    // 그사이 루트에 겹치는 변경이 생겼다. 다음 start는 그 시도와 D를 차례로 심사하지만 대조는 한 번이다. 남은 파일은 통합 기록에 두지 않는다.
+    put(path.join(project, 'data.slow'), 'root draft\n');
+    const twice = await afterCrash(() => integrateWith(ctx, startRequest({ rootWork }), { ...slowMerge, trace: true }));
+    waiting(twice);
+    const [overlap, remains] = rowOf(twice, 'D').reasons;
+    assert.deepEqual([stateOf(twice, 'D'), overlap.paths, remains?.paths, mergesOf(twice).length, codes(recordOf(ctx, third.resultId).reasons)],
+      [['queued', 'root-overlap', 'merge-timeout'], ['data.slow'], mergeFiles(worker), 1, ['root-overlap']], show(twice));
+    fs.rmSync(hold);
+    put(path.join(project, 'data.slow'), 'main\n');
+    for (const file of mergeFiles(worker)) fs.rmSync(file);
+    // 반영하기 전에 다시 심사하면서 남은 파일도 알린다.
+    const fourth = candidateOf(await start(ctx, { task: 'D' }), 'D');
+    stall();
+    const passed = await integrateWith(ctx, finishRequest(fourth), slowMerge);
+    assert.deepEqual([passed.exit, passed.result.status, stateOf(passed, 'D'), reasonOf(passed, 'D').paths, mergeFiles(worker).length, await tipOf(ctx),
+      recordOf(ctx, fourth.resultId).reasons], [0, 'integrated', ['integrated', 'merge-timeout'], mergeFiles(worker), 3, fourth.candidateOid, []], show(passed));
+    fs.rmSync(hold);
+    for (const file of mergeFiles(worker)) fs.rmSync(file);
+    // 기준 브랜치가 지운 파일을 D가 병합하면서 남겼다. 해결한 내용이 자동 병합이 남긴 것과 같아도, 충돌한 그 파일을 루트의 작업과 비교한다.
+    await git(project, 'rm', '-q', 'data.slow');
+    await git(project, 'commit', '-q', '-m', 'drop the data');
+    assert.notEqual((await exec('git', ['merge', '-q', '-m', 'take main again', 'main'], { cwd: worker })).code, 0);
+    await git(worker, 'add', 'data.slow');
+    await git(worker, 'commit', '-q', '--no-edit');
+    const hand = await oidOf(worker, 'HEAD');
+    const late = await complete(ctx, 'D');
+    const unsure = await start(ctx, { task: 'D' });
+    waiting(unsure);
+    assert.deepEqual([stateOf(unsure, 'D'), reasonOf(unsure, 'D').values], [['held', 'unapproved-commit'], [hand]], show(unsure));
+    put(path.join(project, 'data.slow'), 'root draft\n');
+    const confirmed = { resultId: rowOf(unsure, 'D').resultId, paths: [], commits: [hand] };
+    const drafted = await start(ctx, { task: 'D', confirmed });
+    waiting(drafted);
+    assert.deepEqual([stateOf(drafted, 'D'), reasonOf(drafted, 'D').paths], [['queued', 'root-overlap'], ['data.slow']], show(drafted));
+    fs.rmSync(path.join(project, 'data.slow'));
+    assert.equal(candidateOf(await start(ctx, { task: 'D' }), 'D').targetOid, late);
+  });
+
+  test('a merge that runs out of time is remembered and shown for its own task, whichever task was asked for', async () => {
+    const { ctx, hold } = await slowSetup(['S', 'F', 'W'], 0);
+    const { project } = ctx, worker = ctx.pathOf('S'), other = ctx.pathOf('F');
+    const main = await commitOther(project, 'data.slow', 'main\n');
+    const early = await complete(ctx, 'S');
+    await accept(ctx, candidateOf(await start(ctx, { task: 'S' }), 'S'));
+    // S가 기준 브랜치를 병합하고(자동 병합과 같다) 한 번 더 커밋했다. F가 아직 받지 않은 그 커밋들을 병합해 완료했고, 사용자가 확인해 후보가 됐다.
+    const merge = await plumbCommit(project, early, {}, [early, main], 'take main');
+    await git(worker, 'merge', '-q', '--ff-only', merge);
+    const next = await commitTask(worker, 'S');
+    await git(other, 'merge', '-q', '--ff-only', next);
+    await complete(ctx, 'F');
+    const unsure = await start(ctx, { task: 'F' });
+    assert.deepEqual([stateOf(unsure, 'F'), reasonOf(unsure, 'F').values], [['held', 'unapproved-commit'], [next]], show(unsure));
+    const confirmed = { resultId: rowOf(unsure, 'F').resultId, paths: [], commits: [merge, next] };
+    // 확인한 병합을 대조할 시간이 없어도 남은 파일이 없으면 알리지 않는다. 이 후보를 만드는 데는 병합이 필요 없다.
+    const quiet = await integrateWith(ctx, startRequest({ task: 'F', confirmed }), { mergeLimit: 0 });
+    const open = candidateOf(quiet, 'F');
+    assert.deepEqual(stateOf(quiet, 'F'), ['queued'], show(quiet));
+    // 통과를 기록했지만 다른 작업 트리가 통합 브랜치를 쓰고 있어 반영하지 못했다. 그 뒤에 S의 완료를 받았다.
+    const elsewhere = path.join(fx.base, `other${++fx.counter}`);
+    await git(project, 'worktree', 'add', '-q', elsewhere, ctx.integration.branch);
+    batchStopped(await integrate(project, finishRequest(open)), ctx, 'branch-in-use');
+    await git(project, 'worktree', 'remove', elsewhere);
+    await record(ctx, 'S', next);
+    await complete(ctx, 'W');
+
+    // 이제 F보다 S가 먼저여야 한다. F를 심사하면 S가 보류됐는지 보려고 S도 심사한다. 그때 S의 병합이 시간 제한에 걸리면, 어느 요청에서든 대조는 한
+    // 번이고 S의 보류와 남은 파일을 알린다.
+    const fileOf = resultId => path.join(integrationsFolder(ctx), `${resultId}.json`);
+    const passed = read(fileOf(open.resultId));
+    const slowly = async (request, options) => {
+      put(hold, '');
+      const out = await integrateWith(ctx, request, { ...slowMerge, trace: true, ...options });
+      const row = rowOf(out, 'S'), left = mergeFiles(worker);
+      assert.deepEqual([row.workspaceId, stateOf(out, 'S'), row.reasons[0]?.values, row.reasons[0]?.paths, left.length, mergesOf(out).length],
+        [ctx.spaceOf('S').workspaceId, ['held', 'merge-timeout'], [merge], left, 3, 1], show(out));
+      for (const file of [hold, ...left]) fs.rmSync(file);
+      return { out, row };
+    };
+    /** 보류를 통합 기록에도 남긴 요청이다. 그 기록을 지워 다음 요청도 S를 처음 심사하게 한다. */
+    const remembered = async (request, options) => {
+      const { out, row } = await slowly(request, options);
+      assert.deepEqual(recordOf(ctx, row.resultId).reasons, row.reasons);
+      fs.rmSync(fileOf(row.resultId));
+      return out;
+    };
+    // finish가 F를 다시 심사한다.
+    const finished = await remembered(finishRequest(open));
+    assert.deepEqual([finished.exit, finished.result.status, stateOf(finished, 'F')], [1, 'held', ['held', 'after-held']], show(finished));
+    // start가 F의 반영을 마치려고 다시 심사한 뒤, 지정한 S를 또 심사한다.
+    put(fileOf(open.resultId), passed);
+    waiting(await remembered(startRequest({ task: 'S' })));
+    const closed = recordOf(ctx, open.resultId);
+    assert.deepEqual([closed.state, codes(closed.reasons), closed.attempt.verdict], ['held', ['after-held'], 'dropped']);
+    // 루트에서 F를 지정한다.
+    const named = await remembered(startRequest({ task: 'F' }));
+    waiting(named);
+    assert.deepEqual(stateOf(named, 'F'), ['held', 'after-held'], show(named));
+    // 다른 Task를 심사하다 요청 전체가 멈추면 기록하지 못해도 알린다.
+    const { out: failed, row } = await slowly(startRequest(), { answer: ['status', 128, ''] });
+    assert.deepEqual([failed.exit, failed.result.status, failed.result.results.length, fs.existsSync(fileOf(row.resultId))], [2, 'error', 1, false], show(failed));
+    // F의 공간에서 부르면 F만 대상이다. 다음 요청은 S를 다시 대조하지 않는다.
+    const { out: asked } = await slowly(startRequest(), { from: other });
+    waiting(asked);
+    assert.deepEqual([stateOf(asked, 'F'), recordOf(ctx, row.resultId).reasons], [['held', 'after-held'], rowOf(asked, 'S').reasons], show(asked));
+    const again = await integrateWith(ctx, startRequest({ task: 'F' }), { from: other, trace: true });
+    assert.deepEqual([stateOf(again, 'F'), mergesOf(again).length], [['held', 'after-held'], 0], show(again));
+
+    // S를 지정하면 다시 대조해 후보를 낸다. 통과를 기록하고 반영하기 전에 끊긴 뒤 S의 병합이 걸리면, 그 시도를 닫으면서 함께 기록한다. 먼저 기록하면
+    // 그 사이에 또 끊겼을 때 통합할 커밋이 달라진 것을 다음 요청이 모른다.
+    const second = candidateOf(await start(ctx, { task: 'S' }), 'S');
+    await crashAt(ctx, requestFile(finishRequest(second)), 'verdict-recorded');
+    put(hold, '');
+    await crashAt(ctx, requestFile(startRequest({ task: 'W' })), 'journal-done', slowMerge);
+    fs.rmSync(hold);
+    const shut = recordOf(ctx, second.resultId);
+    assert.deepEqual([shut.state, codes(shut.reasons), shut.attempt.verdict], ['held', ['merge-timeout'], 'dropped']);
+  });
+
+  test('a follower waits once a merge timeout of its predecessor is recorded, and a confirmed merge can time out as the commit to integrate', async () => {
+    const ctx = await setup({ tasks: ['A', 'F', 'Q'] });
+    // 남은 시간이 0이면 Git을 실행하지 않고 바로 제한에 걸린다. 바쁜 컴퓨터에서도 결과가 같다.
+    const { project } = ctx, noTime = { mergeLimit: 0 };
+    /** 기준 브랜치에 새 커밋이 생긴 뒤 그 공간에서 병합한 커밋이다. */
+    const takeMain = async (name, text, ...body) => {
+      await commitOther(project, 'notes.txt', text);
+      await git(ctx.pathOf(name), 'merge', '-q', '--no-ff', '-m', 'take main', ...body, 'main');
+      return oidOf(ctx.pathOf(name), 'HEAD');
+    };
+    const ranOut = commit => ['held', [{ code: 'merge-timeout', keys: [], paths: [], values: [commit] }]];
+    const heldAs = (out, name) => { const { state, reasons } = rowOf(out, name); return [state, reasons]; };
+    // F가 기준 브랜치를 병합하고(메시지에 F의 trailer가 있다) 한 번 더 커밋해 완료한 뒤, 커밋 없이 다시 완료했다. 후속 Q의 커밋에는 F의 커밋이 있다.
+    await complete(ctx, 'F');
+    const merge = await takeMain('F', 'main\n', '-m', trailersOf('F'));
+    await complete(ctx, 'F');
+    await record(ctx, 'F', null);
+    const q = await complete(ctx, 'Q');
+
+    // Q를 지정하면 F의 병합 때문에 Q가 보류된다. 사용자가 그 병합을 Q에 확인했다.
+    const alone = await integrateWith(ctx, startRequest({ task: 'Q' }), noTime);
+    waiting(alone);
+    assert.deepEqual([alone.result.results.length, heldAs(alone, 'Q')], [1, ranOut(merge)], show(alone));
+    const confirmed = { resultId: rowOf(alone, 'Q').resultId, paths: [], commits: [merge] };
+    const open = candidateOf(await start(ctx, { task: 'Q', confirmed }), 'Q');
+    // 다음 start가 F를 처음 심사하다 시간 제한으로 보류했다. 심사를 시작할 때 그 기록이 없었으므로 Q는 그대로 후보다.
+    const both = await integrateWith(ctx, startRequest({ replaces: open.attempt }), noTime);
+    const early = candidateOf(both, 'Q');
+    assert.deepEqual([heldAs(both, 'F'), stateOf(both, 'Q')], [ranOut(merge), ['queued']], show(both));
+    // 그 뒤로는 F의 보류를 기다린다. finish는 그 후보를 반영하지 않고, 다음 start도 Q를 후보로 내지 않는다.
+    const closed = await integrate(project, finishRequest(early));
+    assert.deepEqual([closed.exit, closed.result.status, stateOf(closed, 'Q'), taskIds(reasonOf(closed, 'Q').keys), await tipOf(ctx)],
+      [1, 'held', ['held', 'after-held'], [T.F.key.taskId], ctx.baseOid], show(closed));
+    const later = await start(ctx, { task: 'Q' });
+    waiting(later);
+    assert.deepEqual([heldAs(later, 'F'), stateOf(later, 'Q')], [ranOut(merge), ['held', 'after-held']], show(later));
+    // F를 지정하면 다시 대조한다. 통합할 커밋에 든 병합은 자동 병합과 같으면 trailer가 있어도 확인받지 않는다.
+    await accept(ctx, candidateOf(await start(ctx, { task: 'F' }), 'F'));
+    await accept(ctx, candidateOf(await start(ctx, { task: 'Q' }), 'Q'));
+    assert.equal(await contains(project, q, ctx.integration.branch), true);
+
+    // A는 기준 브랜치를 병합하고 커밋 없이 다시 완료했다. 후보를 만들던 병합이 걸리면 values는 통합할 커밋이고, 확인한 병합이 그 커밋일 수 있다.
+    // 확인한 병합을 대조하다 남은 파일을 알리는 것과 달리 보류이며, 남은 파일이 없으면 paths도 없다.
+    const a = await complete(ctx, 'A');
+    const last = await takeMain('A', 'again\n');
+    await record(ctx, 'A', null);
+    const asked = await integrateWith(ctx, startRequest({ task: 'A' }), noTime);
+    const { resultId } = rowOf(asked, 'A');
+    const stuck = await integrateWith(ctx, startRequest({ task: 'A', confirmed: { resultId, paths: [], commits: [last] } }), noTime);
+    for (const [out, target] of [[asked, a], [stuck, last]]) {
+      waiting(out);
+      assert.deepEqual(heldAs(out, 'A'), ranOut(target), show(out));
+    }
+    const kept = recordOf(ctx, resultId);
+    assert.deepEqual([kept.state, kept.reasons, kept.targetOid, kept.confirmed.commits], [...ranOut(last), last, [last]]);
+    // 지정하지 않으면 다시 해 보지 않는다. 지정하면 확인한 병합까지 후보로 낸다.
+    const idle = await start(ctx);
+    waiting(idle);
+    assert.deepEqual(heldAs(idle, 'A'), ranOut(last), show(idle));
+    const final = candidateOf(await start(ctx, { task: 'A' }), 'A');
+    assert.equal(final.targetOid, last);
+    await accept(ctx, final);
   });
 
   test('the root can go on with its assigned task, while its other work, submodules and confirmed files are compared', async () => {
@@ -1420,7 +2112,14 @@ describe('integrate', { concurrency }, () => {
     // 이미 들어온 D의 커밋으로 병합 커밋을 또 만들지 않는다.
     const third = candidateOf(await start(ctx, { task: 'D' }), 'D');
     assert.deepEqual([third.targetOid, third.previousOid, third.candidateOid], [d, second.candidateOid, second.candidateOid]);
-    await accept(ctx, third);
+    // 옮길 것이 없는 후보다. 통과를 기록한 뒤 끊기고 묶음까지 멈췄어도, 이미 옮긴 것으로 보지 않고 실패를 기록한다.
+    await crashAt(ctx, requestFile(finishRequest(third)), 'verdict-recorded');
+    await git(project, 'update-ref', 'refs/heads/main', await plumbCommit(project, ctx.baseOid, {}, [], 'another history'));
+    const refused = await afterCrash(() => integrate(project, finishRequest(third, 'failed')));
+    assert.deepEqual([refused.exit, refused.result.status, stateOf(refused, 'D'), refused.result.batches.flatMap(item => codes(item.reasons))],
+      [1, 'held', ['held', 'validation-failed'], ['base-changed']], show(refused));
+    await git(project, 'update-ref', 'refs/heads/main', d);
+    await accept(ctx, candidateOf(await start(ctx, { task: 'D' }), 'D'));
   });
 
   test('a merge that Git cannot finish in time or without a conflict stops only that result', async () => {
@@ -1518,10 +2217,13 @@ describe('integrate', { concurrency }, () => {
     const { project } = ctx;
     const control = path.join(project, '.memory', 'worktrees');
     await complete(ctx, 'A');
-    // D의 커밋은 이름이 매우 긴 파일도 바꿨다. 작업 트리에는 그 파일을 뺀 다음 커밋이 있다.
+    // D의 커밋은 이름이 매우 긴 파일과, 배정한 `src/d.js`와 앞부분만 같거나 대소문자만 다른 파일도 바꿨다. 작업 트리에는 그 파일들을 뺀 다음
+    // 커밋이 있다.
     const long = [...'01234567'].map(digit => digit.repeat(200)).join('/') + '/x.txt';
-    const d = await plumbCommit(project, ctx.baseOid, { 'src/d.js': '// D\n', [long]: 'x\n' }, ctx.baseOid, 'feat: D', trailersOf('D'));
-    await git(ctx.pathOf('D'), 'merge', '-q', '--ff-only', await plumbCommit(project, ctx.baseOid, { 'src/d.js': '// D\n' }, d, 'drop the long name'));
+    const near = ['src/D.js', 'src/d.js.bak'];
+    const d = await plumbCommit(project, ctx.baseOid, Object.fromEntries(['src/d.js', long, ...near].map(file => [file, '// D\n'])), ctx.baseOid, 'feat: D',
+      trailersOf('D'));
+    await git(ctx.pathOf('D'), 'merge', '-q', '--ff-only', await plumbCommit(project, ctx.baseOid, { 'src/d.js': '// D\n' }, d, 'drop the other files'));
     await record(ctx, 'D', d);
     // F와 K는 기준 브랜치가 `.memory`로 읽힐 수 있는 이름을 추적할 때 그 위에서 완료했다.
     for (const [name, file] of [['F', '.MEMORY/leak.md'], ['K', 'memory~1/leak.md']]) {
@@ -1548,8 +2250,14 @@ describe('integrate', { concurrency }, () => {
     // 긴 경로는 잘라 두어 통합 기록이 판독 한도를 넘지 않게 한다.
     const wide = await start(ctx, { task: 'D' });
     waiting(wide);
-    assert.deepEqual([stateOf(wide, 'D'), reasonOf(wide, 'D').paths], [['held', 'out-of-scope'], [`${long.slice(0, 1024)}…`]], show(wide));
-    assert.deepEqual(recordOf(ctx, rowOf(wide, 'D').resultId).reasons, rowOf(wide, 'D').reasons);
+    const cut = `${long.slice(0, 1024)}…`;
+    assert.deepEqual([stateOf(wide, 'D'), reasonOf(wide, 'D').paths], [['held', 'out-of-scope'], [cut, ...near]], show(wide));
+    const { resultId } = rowOf(wide, 'D');
+    assert.deepEqual(recordOf(ctx, resultId).reasons, rowOf(wide, 'D').reasons);
+    // 확인한 경로는 글자 그대로 같은 파일에만 쓴다.
+    const narrow = await start(ctx, { task: 'D', confirmed: { resultId, paths: ['src/D.js', 'src/d.js.b'], commits: [] } });
+    waiting(narrow);
+    assert.deepEqual([stateOf(narrow, 'D'), reasonOf(narrow, 'D').paths], [['held', 'out-of-scope'], [cut, 'src/d.js.bak']], show(narrow));
 
     // 끝나지 않은 통합의 journal이 통합이 쓰지 않는 파일을 가리키면 적용하지 않는다.
     const journal = path.join(control, 'journal.json');

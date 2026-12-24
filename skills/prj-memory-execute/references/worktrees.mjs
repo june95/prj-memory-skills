@@ -152,13 +152,13 @@ const gitTimeout = 30000;
 
 /**
  * 셸 없이 Git을 실행하고 spawnSync 결과를 그대로 돌려준다. 시작 실패·시간 제한 초과·출력 한도 초과는 result.error에 있다.
- * Git을 찾지 못하면 git-error다. 시간 제한은 호출부가 정한다(읽기 30초, 통합의 자동 병합은 mergeLimit, 준비와 통합의 쓰기 명령은 없음).
+ * Git을 찾지 못하면 git-error다. 시간 제한은 호출부가 정한다(읽기 30초, 통합의 자동 병합은 mergeLimit까지, 준비와 통합의 쓰기 명령은 없음).
  * 조회와 쓰기 모두 GIT_NO_LAZY_FETCH=1을 전달한다. 지원하는 Git에서만 부분 클론의 지연 받기를 막는다.
  * 지원하지 않는 Git은 누락 객체를 원격에서 받아 로컬에 저장할 수 있다. 이 변수는 준비 중 훅·필터의 원격 접근을 막지 않는다.
  * 외부 Git 변수를 지운 뒤 루트 신규 전환에만 도우미가 만든 전환 문구를 전달한다.
- * file은 실행할 Git이다. 시간 제한으로 끝낼 수 있는 자동 병합만 coreGit의 파일을 넘긴다.
+ * file은 실행할 Git이다. Windows에서 시간 제한이 있는 실행은 제한에 걸렸을 때 Git이 남지 않게 본체(coreGit)를 부르고, 그 밖에는 PATH의 git을 부른다.
  */
-function spawnGit(cwd, args, input, timeout, reflogAction, file = findGit()) {
+function spawnGit(cwd, args, input, timeout, reflogAction, file = process.platform === 'win32' && timeout ? coreGit() : findGit()) {
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
     const name = key.toUpperCase();
@@ -175,20 +175,22 @@ function spawnGit(cwd, args, input, timeout, reflogAction, file = findGit()) {
 
 /**
  * Git 본체의 실행 파일이다(`git --exec-path`의 git). Windows의 `cmd\git.exe`는 본체를 따로 띄우므로, 시간 제한으로 그 파일만 끝내면 본체가
- * 남아 계속 돈다. 본체를 찾지 못하면 findGit의 파일이다.
+ * 남아 계속 돈다. 본체를 찾지 못하면 findGit의 파일이다. 찾는 실행은 저장소와 관계없으므로 findGit의 파일을 그 폴더에서 부른다.
+ * Windows에서 드라이브가 없는 답(MSYS2·Cygwin의 `/usr/…`)은 지금 드라이브의 다른 파일로 풀리므로 쓰지 않는다.
  */
 let corePath;
-function coreGit(cwd) {
+function coreGit() {
   if (corePath) return corePath;
-  const result = spawnGit(cwd, ['--exec-path'], undefined, gitTimeout);
+  const found = findGit();
+  const result = spawnGit(path.dirname(found), ['--exec-path'], undefined, gitTimeout, undefined, found);
   const folder = result.error || result.status !== 0 ? '' : result.stdout.toString('utf8').replace(/\r?\n$/, '');
-  const file = path.resolve(folder, process.platform === 'win32' ? 'git.exe' : 'git');
-  return (corePath = path.isAbsolute(folder) && fs.existsSync(file) ? file : findGit());
+  const file = path.join(folder, process.platform === 'win32' ? 'git.exe' : 'git');
+  return (corePath = nativeAbsolute(file) && fs.existsSync(file) ? file : found);
 }
 
 /**
- * 셸 없이 Git을 실행한다. 읽기 명령은 git()으로 부른다. 실행 오류를 나눠 보는 상태 판독(interruptedClean)과, UTF-8이 아닐 수 있는 경로를
- * 읽는 통합의 판독만 spawnGit을 직접 부른다. 쓰는 명령은 배정의 최초 등록이 저장소 ID 설정을 쓸 때(configRepositoryId), 준비가 워크트리·작업
+ * 셸 없이 Git을 실행한다. 읽기 명령은 git()으로 부른다. 실행 오류를 나눠 보는 상태 판독(interruptedClean)과, UTF-8이 아닐 수 있는 경로나 커밋
+ * 메시지를 읽는 통합의 판독만 spawnGit을 직접 부른다. 쓰는 명령은 배정의 최초 등록이 저장소 ID 설정을 쓸 때(configRepositoryId), 준비가 워크트리·작업
  * 브랜치를 만들고 루트를 전환할 때(gitWrite), 통합이 통합 공간을 만들고 옮기거나(gitWrite) 후보 커밋을 만들고(merge-tree·commit-tree) 통합
  * 브랜치를 옮길 때(update-ref)뿐이다.
  */
@@ -5459,11 +5461,17 @@ function taskEvents(memory, key, taskFile, blocks = null) {
 
 /** 커밋 메시지의 마지막 trailer 블록에 Plan·Phase·Task가 각각 하나이고 Task 키와 같은지 본다. */
 function commitIdentity(project, commit, key) {
-  const result = git(project, ['show', '-s', '--no-show-signature', '--no-notes', '--no-color', '--format=%(trailers:only=true,unfold=true)',
-    '--end-of-options', commit, '--']);
+  const result = git(project, ['show', '-s', '--no-show-signature', '--no-notes', '--no-color', `--format=${trailerFormat}`, '--end-of-options', commit, '--']);
   if (result.status !== 0) throw fail('git-error');
+  return trailersName(result.stdout, key);
+}
+
+/** 마지막 trailer 블록의 줄들이다. 공백 없는 `Task:값`도 `Task: 값`으로 나온다. */
+const trailerFormat = '%(trailers:only=true,unfold=true)';
+/** trailer 줄들에 Plan·Phase·Task가 각각 하나이고 Task 키와 같은지 본다. */
+function trailersName(text, key) {
   const found = { plan: [], phase: [], task: [] };
-  for (const line of result.stdout.split('\n')) {
+  for (const line of text.split('\n')) {
     const match = /^([^:\s]+)[ \t]*:[ \t]*(.*)$/.exec(line);
     const name = match?.[1].toLowerCase();
     if (match && Object.hasOwn(found, name)) found[name].push({ key: match[1], value: match[2].trim() });
@@ -6366,6 +6374,15 @@ function keepsRootText(root, next) {
   return Boolean(kept) && kept.every(block => have.has(block));
 }
 
+/**
+ * 새 수신 기록의 시각이다. 가장 늦은 결과를 이 시각으로 고르므로(latestReceipt), 시계가 뒤로 갔거나 같은 초에 다시 받았어도 같은 Task의 앞선 수신
+ * 기록(prior)보다 늦게 적는다. 읽을 수 없는 시각은 무시한다.
+ */
+function receivedStamp(prior, now) {
+  const times = prior.map(receipt => Date.parse(receipt.receivedAt) + 1000).filter(time => !Number.isNaN(time));
+  return stampOf(new Date(Math.max(now.getTime(), ...times)));
+}
+
 /** 수집 순서 8: 옮길 대상(내용 포함)과 쓰기 직전에 다시 할 출처 대조다. */
 function planCollect(ctx, item, space, env, built, prior, registry) {
   const { memory } = ctx;
@@ -6434,7 +6451,7 @@ function planCollect(ctx, item, space, env, built, prior, registry) {
   planProgress(ctx, item, rootTask, status, targets);
   const receipt = { version: 1, resultId: built.resultId, rootId: record.rootId, batchId: record.batchId, workspaceId: record.workspaceId,
     task: taskKeyOf(item.key), revision: record.revision, commitOid: record.commitOid, result: digest(built.bytes), files, events,
-    receivedAt: stampOf(ctx.now) };
+    receivedAt: receivedStamp(prior, ctx.now) };
   const receiptBytes = Buffer.from(JSON.stringify(receipt, null, 2) + '\n');
   // 수신 기록의 판독 한도(readReceipts)를 넘으면 쓰지 않는다. 쓴 뒤 읽지 못하면 이후 모든 수집이 receipt-unreadable로 멈추기 때문이다.
   // 수신 기록은 files마다 지문을 하나 더 적으므로 결과 기록이 한도 안이어도 넘을 수 있다.
@@ -6732,7 +6749,7 @@ const queuedReasons = new Set(['after-pending', 'root-overlap', 'unreachable', '
 // 통합 사유의 순서다(통합 결과 표의 순서. 마지막은 요청 전체를 멈추는 사유다).
 const integrationOrder = [...queuedReasons, 'after-held', 'after-missing', 'no-commit', 'record-changed', 'commit-changed', 'contract-changed',
   'contract-unreadable', 'unapproved-commit', 'out-of-scope', 'tracked-memory', 'conflict', 'merge-timeout', 'validation-failed',
-  'validation-undecided', 'candidate-changed', 'source-mismatch', 'root-scope'];
+  'validation-undecided', 'external-change', 'candidate-changed', 'source-mismatch', 'root-scope'];
 // 다시 보려면 오래 걸리는 사유다. 이 사유로 보류한 결과는 그 Task를 지정했을 때만 다시 심사한다.
 const namedReasons = new Set(['merge-timeout', 'validation-failed', 'validation-undecided']);
 
@@ -6779,25 +6796,37 @@ const factsOf = env => env.cache.commits ??= new Map();
  * 이 결과의 커밋을 Git으로 읽거나(git-error) 시간 안에 자동 병합하지(merge-timeout) 못한 오류인지다. 그 결과만 멈추고 다른 결과는 이어서 본다.
  * 루트 자체를 읽지 못한 오류는 Outcome으로 던져 요청 전체를 멈춘다(rootChanges).
  */
-const resultFailure = caught => caught instanceof Stop && ['git-error', 'merge-timeout'].includes(caught.reason);
+const unfinishedCodes = ['git-error', 'merge-timeout'];
+const resultFailure = caught => caught instanceof Stop && unfinishedCodes.includes(caught.reason);
 
 // 한 결과의 병합 대조 전체와, 후보를 만드는 병합 한 번에 각각 쓰는 시간의 한도다(ms). 이 동안 루트의 쓰기 잠금을 잡고 있다.
 const mergeLimit = 60000;
+// 사용자가 확인한 병합들이 바꾼 경로를 좁히려고 한 결과가 모두 합쳐 쓰는 시간의 한도다(ms). 넘으면 넓은 경로를 쓰므로 결과를 보류하지 않는다.
+const confirmedLimit = 5000;
+
+/** Git이 사용자 설정의 병합 드라이버에 넘기려고 작업 폴더에 만드는 임시 파일의 이름들이다. 읽지 못하면 없는 것으로 본다. */
+function mergeLeftovers(cwd) {
+  try { return fs.readdirSync(cwd).filter(name => name.startsWith('.merge_file_')); }
+  catch { return []; }
+}
 
 /**
  * 두 커밋을 Git이 자동 병합한 내용이다: {tree, clean, conflicts}. 참조·작업 트리·index는 바꾸지 않고 객체만 쓴다.
  * 충돌해도(clean이 false) tree(충돌 표시가 든 내용)가 있다. conflicts는 충돌한 경로인데, 폴더 이름 변경이 갈린 충돌처럼 비어 있을 수 있다.
  * 충돌과 객체 없음은 모두 exit 1이라 출력으로 나눈다(객체가 없으면 tree가 없다).
  * 공통 조상이 여럿인 병합을 층층이 쌓은 이력은 시간이 층마다 배로 늘 수 있고 병합 드라이버도 길어질 수 있어, limit(ms)을 넘으면 끝낸다
- * (merge-timeout).
+ * (merge-timeout). 오류의 paths는 그때 새로 남은 임시 파일의 절대 경로다. 드라이버가 아직 쓰고 있을 수 있어 지우지 않는다.
  * 병합 속성은 첫 커밋의 .gitattributes에서 읽는다. 작업 트리의 커밋하지 않은 속성(merge=union 등)이 충돌을 가리지 않게 한다.
  * attr.tree를 모르는 Git(2.43 전)은 cwd의 작업 트리에서 읽는다.
  */
 function mergeTree(cwd, first, second, limit) {
-  const git = limit > 0 && coreGit(cwd);
-  const result = git && spawnGit(cwd, ['-c', `attr.tree=${first}`, 'merge-tree', '--write-tree', '-z', '--name-only', '--no-messages',
-    '--allow-unrelated-histories', first, second], undefined, Math.ceil(limit), undefined, git);
-  if (!result || result.error?.code === 'ETIMEDOUT') throw fail('merge-timeout');
+  if (limit <= 0) throw fail('merge-timeout');
+  const before = new Set(mergeLeftovers(cwd));
+  const result = spawnGit(cwd, ['-c', `attr.tree=${first}`, 'merge-tree', '--write-tree', '-z', '--name-only', '--no-messages',
+    '--allow-unrelated-histories', first, second], undefined, Math.ceil(limit), undefined, coreGit());
+  if (result.error?.code === 'ETIMEDOUT') {
+    throw Object.assign(fail('merge-timeout'), { paths: mergeLeftovers(cwd).filter(name => !before.has(name)).map(name => path.join(cwd, name)) });
+  }
   const [tree, ...rest] = result.error ? [''] : result.stdout.toString('utf8').split('\0');
   if (!oidText.test(tree) || ![0, 1].includes(result.status)) throw fail('git-error');
   return { tree, clean: result.status === 0, conflicts: rest.filter(Boolean) };
@@ -6891,12 +6920,25 @@ function rootContract(env, key) {
   });
 }
 
-/** 통합 위치와 기준 브랜치에 없고 commit에 든 이력에서, 그 Task의 trailer가 있는 커밋들이다. above가 있으면 그 커밋에 든 것은 뺀다. */
+/** 커밋이 통합 위치나 기준 브랜치에 이미 들어 있는지다. */
+const isInside = (env, commit) => [env.tip, env.base].some(at => at !== null && holdsCommit(env, commit, at));
+
+/**
+ * 통합 위치와 기준 브랜치에 없고 commit에 든 이력에서, 그 Task의 trailer가 있는 커밋들이다: {commit, parents(부모 수)}. above가 있으면 그 커밋에 든
+ * 것은 뺀다. 이런 커밋이 많아도 Git을 한 번만 실행한다. 메시지는 UTF-8이 아닐 수 있어 대체 문자로 읽고, 키와 글자 그대로 비교한다.
+ */
 function taskCommits(env, key, commit, above = null) {
-  const listed = git(env.project, ['rev-list', '--no-merges', '-F', `--grep=Task: ${key.taskId}`, commit, '--not',
-    ...[env.tip, env.base, above].filter(Boolean)]);
-  if (listed.status !== 0) throw fail('git-error');
-  return listed.stdout.split('\n').filter(oid => oid && commitIdentity(env.project, oid, key));
+  const result = spawnGit(env.project, ['rev-list', '--no-commit-header', '--encoding=UTF-8', `--format=%x00%H %P%x00${trailerFormat}`, '-F',
+    `--grep=${key.taskId}`, commit, '--not', ...[env.tip, env.base, above].filter(Boolean)], undefined, gitTimeout);
+  if (result.error || result.status !== 0) throw fail('git-error');
+  // 커밋마다 `<커밋> <부모들>`과 trailer 줄들이 NUL로 나뉘어 있다.
+  const fields = result.stdout.toString('utf8').split('\0').slice(1);
+  const found = [];
+  for (let index = 0; index < fields.length; index += 2) {
+    const [oid, ...parents] = fields[index].split(' ').filter(Boolean);
+    if (trailersName(fields[index + 1], key)) found.push({ commit: oid, parents: parents.length });
+  }
+  return found;
 }
 
 /**
@@ -6905,22 +6947,22 @@ function taskCommits(env, key, commit, above = null) {
  * 없으면 null이다. 알리지 않으면 통합에서 빠질 커밋이 더 있으면 사유로 둔다.
  */
 function earlierCommit(env, item, tip, reasons) {
-  const inside = [env.tip, env.base].filter(Boolean);
-  const left = commit => !inside.some(at => holdsCommit(env, commit, at));
   const here = commit => tip !== null && holdsCommit(env, commit, tip);
   const lastOf = receipts => receipts.length ? latestReceipt(receipts).commitOid : null;
-  const received = receiptsOf(env, item.key).filter(({ commitOid }) => commitOid !== null && left(commitOid));
+  const received = receiptsOf(env, item.key).filter(({ commitOid }) => commitOid !== null);
   const confirmed = item.confirmed?.commits ?? [];
-  // 마지막으로 받은 커밋이 브랜치에 없으면 이력을 다시 만들었거나 뺀 것이다. 사용자가 확인했으면 넘어간다.
+  // 마지막으로 받은 커밋이 이미 들어가지도 않았고 브랜치에도 없으면 이력을 다시 만들었거나 뺀 것이다. 사용자가 확인했으면 넘어간다. 그보다 먼저
+  // 받은 커밋은 마지막 커밋으로 대체된 것이라 보지 않는다.
   const last = lastOf(received);
-  if (last !== null && !here(last) && !confirmed.includes(last)) reasons.add('commit-changed', { values: [last] });
+  if (last !== null && !here(last) && !isInside(env, last) && !confirmed.includes(last)) reasons.add('commit-changed', { values: [last] });
   if (tip === null) return null;
-  let target = lastOf(received.filter(({ commitOid }) => here(commitOid)));
+  const left = commit => here(commit) && !isInside(env, commit);
+  let target = lastOf(received.filter(({ commitOid }) => left(commitOid)));
   for (const commit of confirmed) {
-    if (here(commit) && left(commit) && (target === null || holdsCommit(env, target, commit))) target = commit;
+    if (left(commit) && (target === null || holdsCommit(env, target, commit))) target = commit;
   }
   // 수집하기 전에 다시 완료했거나 이력을 다시 만들었으면, 받지 않은 그 Task의 커밋이 브랜치에 남아 있을 수 있다.
-  const values = taskCommits(env, item.key, tip, target).filter(commit => !receivedIndex(env).commits.has(commit));
+  const values = taskCommits(env, item.key, tip, target).map(({ commit }) => commit).filter(commit => !receivedIndex(env).commits.has(commit));
   if (values.length) reasons.add('unapproved-commit', { values });
   return target;
 }
@@ -6971,8 +7013,8 @@ function designHolds(env, item, reasons, first = item.key) {
  * 아직 통합하지 않은 묶음 안 선행과의 순서다: waits(선행이 먼저), missing(이 커밋에 선행의 완료가 없다), null(기다리지 않는다).
  * 커밋 없이 다시 완료한 선행의 커밋이 이 커밋에 들어 있으면 함께 들어간다(alongHolds가 그 선행을 본다). 그 선행이 보류 중이면 기다린다.
  * 선행의 커밋이 이 커밋을 포함하면 선행이 이 커밋 뒤에 다시 완료된 것이라 이 커밋이 먼저 들어가야 한다. 그때는 선행의 앞 완료가 이 커밋에
- * 있어야 한다. 받지 않은 앞 완료는 커밋의 trailer로 찾는다(심사 5가 따로 확인한다). 이 결과가 커밋 없는 완료면 먼저 넣지 않고 그 선행과
- * 함께 들어간다. 이렇게 기다리는 쪽을 정하므로 서로 기다리는 일이 없다.
+ * 있어야 한다. 받지 않은 앞 완료는 커밋의 trailer로 찾는다(심사 5가 따로 확인한다). Task 커밋은 부모가 하나이므로 병합 커밋은 세지 않는다. 이
+ * 결과가 커밋 없는 완료면 먼저 넣지 않고 그 선행과 함께 들어간다. 이렇게 기다리는 쪽을 정하므로 서로 기다리는 일이 없다.
  */
 function predecessorOrder(env, item, key) {
   const { state, target, committed } = openResult(env, key);
@@ -6982,7 +7024,7 @@ function predecessorOrder(env, item, key) {
   if (!item.committed || target === item.target || !holdsCommit(env, item.target, target)) return 'waits';
   const latest = latestOf(env, key);
   const earlier = receiptsOf(env, key).some(receipt => receipt !== latest && (receipt.commitOid === null || holdsCommit(env, receipt.commitOid, item.target)));
-  return earlier || taskCommits(env, key, item.target).length ? null : 'missing';
+  return earlier || taskCommits(env, key, item.target).some(({ parents }) => parents === 1) ? null : 'missing';
 }
 
 /** 심사 4다. 선행은 루트의 지금 계약에서 푼다. 먼저 통합돼야 하는 이 묶음의 선행은 item.waits에 둔다. */
@@ -7002,43 +7044,54 @@ function predecessorHolds(env, item, reasons, first = item.key) {
   }
 }
 
-/** 병합 커밋의 두 부모를 자동 병합한 내용이다. 한 결과의 대조는 모두 합쳐 남은 시간(item.mergeLeft, ms) 안에 한다. */
-function autoMerge(env, item, parents) {
+/**
+ * 시간 제한에 걸린 병합을 적어 둔다. state는 그래서 결과를 보류하면 held, 남은 파일만 알리면 queued다. 요청이 고른 Task가 아니어도 보류는
+ * 기록하고(recordTimeouts) 모두 출력에 알린다(showTimeouts).
+ */
+const noteTimeout = (env, { key, resultId }, state, detail) => env.timeouts.push({ key, resultId, state, reason: reasonOf('merge-timeout', detail) });
+
+/** 병합 커밋의 두 부모를 자동 병합한 내용이다. 한 결과의 대조는 모두 합쳐 남은 시간(item의 left 값, ms) 안에 한다. */
+function autoMerge(env, item, parents, left) {
   return remember(factsOf(env), `merge ${parents.join(' ')}`, () => {
     const started = performance.now();
-    try { return mergeTree(integrationSource(env, item.space).project, ...parents, item.mergeLeft); }
-    finally { item.mergeLeft -= performance.now() - started; }
+    try { return mergeTree(integrationSource(env, item.space).project, ...parents, item[left]); }
+    finally { item[left] -= performance.now() - started; }
   });
 }
 
 /**
  * 사용자가 확인한 커밋이 바꾼 경로다. 병합이면 두 부모의 자동 병합과 다르거나 충돌한 경로다. 자동 병합과 대조할 수 없으면(부모가 셋 이상이거나 시간
- * 초과) 부모마다 달라진 경로를 모두 넣어 더 넓게 본다.
+ * 초과) 부모마다 달라진 경로를 모두 넣어 더 넓게 본다. 요청 하나에서 같은 커밋을 다시 대조하지 않는다. 시간 초과로 남은 파일은 알리기만 한다.
  */
 function confirmedPaths(env, item, commit, parents) {
-  if (parents.length === 2) {
-    try {
-      const { tree, conflicts } = autoMerge(env, item, parents);
-      return [...new Set([...conflicts, ...changedOnce(env, tree, commit)])];
-    } catch (caught) {
-      if (!resultFailure(caught)) throw caught;
+  return remember(factsOf(env), `confirmed ${commit}`, () => {
+    if (parents.length === 2) {
+      try {
+        const { tree, conflicts } = autoMerge(env, item, parents, 'confirmedLeft');
+        return [...new Set([...conflicts, ...changedOnce(env, tree, commit)])];
+      } catch (caught) {
+        if (!resultFailure(caught)) throw caught;
+        if (caught.paths?.length) noteTimeout(env, item, 'queued', { paths: caught.paths, values: [commit] });
+      }
     }
-  }
-  return [...new Set(parents.flatMap(parent => changedOnce(env, parent, commit)))];
+    return [...new Set(parents.flatMap(parent => changedOnce(env, parent, commit)))];
+  });
 }
 
 /**
  * 이 이력에 든 다른 Task의 커밋을 받아들이는 순서다: waits(그 Task가 먼저), along(그 Task도 함께 들어간다), null(커밋만 들어간다).
  * - 그 Task의 가장 늦은 결과의 커밋이면 그 Task가 먼저다.
- * - 뒤에 다른 커밋으로 다시 완료했으면 커밋만 들어간다. 다만 이 결과가 커밋 없는 완료이고 그 새 커밋에 들어 있으면 그 Task를 기다려 함께 들어간다.
- *   앞 커밋에서 실패한 검증을 되풀이하지 않는다.
+ * - 이 결과가 커밋 없는 완료이고 그 Task가 통합할 커밋(커밋 없이 다시 완료했으면 앞 완료의 커밋)이 이 커밋 뒤에 있으면 그 Task를 기다려 함께
+ *   들어간다. 앞 커밋에서 실패한 검증을 되풀이하지 않는다.
+ * - 뒤에 다른 커밋으로 다시 완료했으면 커밋만 들어간다.
  * - 커밋 없이 다시 완료했고 그 Task의 커밋까지 이 이력에 있으면 함께 들어간다. 변경을 커밋하지 않은 완료(no-commit)는 커밋만 들어간다.
  */
 function otherOrder(env, item, key, commit) {
   const { state, target, committed, reasons } = openResult(env, key);
   if (sameTask(key, item.key) || state === 'integrated' || state === 'not-required') return null;
   if (latestOf(env, key).commitOid === commit) return 'waits';
-  if (committed) return !item.committed && holdsCommit(env, item.target, target) ? 'waits' : null;
+  if (!item.committed && target !== null && target !== item.target && holdsCommit(env, item.target, target)) return 'waits';
+  if (committed) return null;
   if (target === null) return reasons.some(({ code }) => code === 'no-commit') ? null : 'along';
   return holdsCommit(env, target, item.target) ? 'along' : null;
 }
@@ -7067,11 +7120,13 @@ function rangeHolds(env, item, reasons) {
   if (reasons.state() !== 'ready' || item.waits.length) return;
   for (const { commit, tree, parents } of merges) {
     try {
-      const merged = autoMerge(env, item, parents);
+      const merged = autoMerge(env, item, parents, 'mergeLeft');
       if (!merged.clean || merged.tree !== tree) reasons.add('unapproved-commit', { values: [commit] });
     } catch (caught) {
       if (!resultFailure(caught)) throw caught;
-      reasons.add(caught.reason, { values: [commit] });
+      const detail = { paths: caught.paths, values: [commit] };
+      reasons.add(caught.reason, detail);
+      if (caught.reason === 'merge-timeout') noteTimeout(env, item, 'held', detail);
       return;
     }
   }
@@ -7080,11 +7135,17 @@ function rangeHolds(env, item, reasons) {
 /**
  * 함께 들어가는 Task(item.along)도 설계와 선행을 본다. 출처나 커밋을 확인하지 못한 Task는 item.waits에 둔다. 앞서 검증에서 보류된 Task(kept)는
  * 기다리지 않는다. 이 커밋이 그 원인을 고친 것일 수 있고, 후보를 검증할 때 그 Task의 완료 조건도 확인하기 때문이다(worktrees.md의 통합 검증 2).
+ * 그 Task의 심사 결과에는 보류 사유만 있으므로, 출처와 커밋을 지금 다시 보고 걸리면 그 사유를 그 Task의 키와 함께 이 결과에 둔다.
  */
 function alongHolds(env, item, reasons) {
   for (const key of item.along) {
-    const { state, kept } = openResult(env, key);
-    if (state !== null && !kept) {
+    const other = openResult(env, key);
+    if (other.kept) {
+      const found = integrationReasons();
+      checkResult(sourceHolds, env, { ...other }, found);
+      for (const { code, paths, values } of found.list()) reasons.add(code, { keys: [key], paths, values });
+      if (reasons.state() !== 'ready') return;
+    } else if (other.state !== null) {
       item.waits.push(key);
       continue;
     }
@@ -7107,14 +7168,21 @@ function scopeHolds(env, item, reasons) {
 }
 
 /**
- * 루트에 커밋하지 않은 경로다: 추적 파일과 하위 모듈의 변경, staged 변경, 무시되지 않는 새 파일. 이름 변경은 삭제와 추가로 본다.
- * 읽지 못하면 어느 결과도 심사할 수 없으므로 요청 전체를 멈춘다.
+ * 작업 트리에 커밋하지 않은 경로다: 추적 파일과 하위 모듈의 변경, staged 변경, 무시되지 않는 새 파일. 이름 변경은 삭제와 추가로 본다.
+ * 읽지 못하면 null이다.
  */
+function uncommittedPaths(cwd) {
+  const result = spawnGit(cwd, [...wholeStatusArgs, '--no-renames'], undefined, gitTimeout);
+  if (result.error || result.status !== 0 || result.stderr.length) return null;
+  return result.stdout.toString('utf8').split('\0').filter(Boolean).map(record => record.slice(3).replace(/\/$/, ''));
+}
+
+/** 루트에 커밋하지 않은 경로다. 읽지 못하면 어느 결과도 심사할 수 없으므로 요청 전체를 멈춘다. */
 function rootChanges(env) {
   return remember(readsOf(env), 'root changes', () => {
-    const result = spawnGit(env.project, [...wholeStatusArgs, '--no-renames'], undefined, gitTimeout);
-    if (result.error || result.status !== 0 || result.stderr.length) throw broken('git-error');
-    return result.stdout.toString('utf8').split('\0').filter(Boolean).map(record => record.slice(3).replace(/\/$/, ''));
+    const paths = uncommittedPaths(env.project);
+    if (!paths) throw broken('git-error');
+    return paths;
   });
 }
 
@@ -7219,10 +7287,11 @@ function openResult(env, key) {
       confirmed: (named && env.confirmed) || (record?.confirmed ?? null), state: null, reasons: [], kept: false };
     if (!receipt) return { ...item, state: 'uncollected' };
     if (record?.state === 'integrated') return { ...item, state: 'integrated' };
-    // 커밋 없는 완료의 커밋이 그동안 다른 결과와 함께 들어갔으면 앞의 보류는 끝난 것이다.
-    const entered = record && !item.committed && record.targetOid !== null && holdsCommit(env, record.targetOid, env.tip);
-    if (record && !named && !entered && record.reasons.some(reason => namedReasons.has(reason.code))) {
-      return { ...item, target: record.targetOid, state: record.state, reasons: record.reasons, kept: true };
+    if (record && !named && record.reasons.some(reason => namedReasons.has(reason.code))) {
+      // 커밋 없는 완료의 커밋이 그동안 통합 위치나 기준 브랜치에 들어갔으면 앞의 보류는 끝난 것이다. 읽지 못하면 그 사유를 더하고 보류를 그대로 둔다.
+      const held = { ...item, target: record.targetOid }, unread = integrationReasons();
+      const entered = !item.committed && held.target !== null && checkResult(() => isInside(env, held.target), env, held, unread);
+      if (!entered) return { ...held, state: record.state, reasons: [...unread.list(), ...record.reasons], kept: true };
     }
     const reasons = integrationReasons();
     if (checkResult(sourceHolds, env, item, reasons)) return { ...item, state: 'not-required' };
@@ -7236,7 +7305,8 @@ function openResult(env, key) {
  */
 function ownJudgement(env, key) {
   return remember(readsOf(env), `own ${taskText(key)}`, () => {
-    const item = { ...openResult(env, key), changes: [], waits: [], along: [], mergeLeft: env.mergeLimit };
+    const item = { ...openResult(env, key), changes: [], waits: [], along: [], mergeLeft: env.mergeLimit,
+      confirmedLeft: Math.min(env.mergeLimit, confirmedLimit) };
     if (item.state !== null) return item;
     const reasons = integrationReasons();
     for (const holds of [designHolds, predecessorHolds, rangeHolds, alongHolds, scopeHolds, rootHolds]) {
@@ -7500,27 +7570,38 @@ function integrationPosition(batch, records) {
   return tip;
 }
 
-/** 이 묶음에서 끝나지 않은 시도의 기록이다. 판정을 기록하지 않았거나(null), 통과를 기록하고 반영을 마치지 않았다. */
+/** 기록에 끝나지 않은 시도가 있는지다. 판정을 기록하지 않았거나(null), 통과를 기록하고 반영을 마치지 않았다. */
+const isOpen = ({ state, attempt }) => state !== 'integrated' && attempt !== null && [null, 'passed'].includes(attempt.verdict);
+/** 이 묶음에서 끝나지 않은 시도 가운데 판정이 verdict인 기록이다. 없으면 null이다. */
 const unfinishedAttempt = (ctx, batchId, verdict) => [...ctx.records.values()]
-  .find(record => record.batchId === batchId && record.state !== 'integrated' && record.attempt && record.attempt.verdict === verdict) ?? null;
+  .find(record => record.batchId === batchId && isOpen(record) && record.attempt.verdict === verdict) ?? null;
+
+/** 배정의 승인을 확인할 때 쓰는 값이다. 승인한 지문은 배정 자신의 것이다. */
+const batchRequest = (ctx, batchId) =>
+  ({ batchId, fingerprint: ctx.registry.value.batches.find(batch => batch.batchId === batchId).approval?.fingerprint });
+/** 승인한 그대로인 배정의 통합 공간이다. 배정이 바뀌었거나 읽을 수 없으면 blocked다. */
+function integrationSpace(ctx, batchId) {
+  const { batch } = provisionBatch(ctx.registry.value, batchRequest(ctx, batchId), ctx.scope.rootId);
+  const spaces = batch.spaces.filter(space => space.role === 'integration');
+  if (spaces.length !== 1) throw blocked('assignment-unreadable');
+  return spaces[0];
+}
 
 /** 묶음의 배정·기준 커밋·통합 위치를 확인하고 심사 문맥을 만든다(통합 순서 start 4의 1). 걸리면 그 묶음만 멈춘다. */
 function openBatch(ctx, batchId, named, confirmed) {
   const { scope } = ctx;
-  const entry = ctx.registry.value.batches.find(item => item.batchId === batchId);
-  let inputs;
+  let space, inputs;
   try {
+    space = integrationSpace(ctx, batchId);
     inputs = provisionInputs({ project: scope.rootProject, memory: ctx.memory, control: ctx.control, rootId: scope.rootId,
-      request: { batchId, fingerprint: entry.approval?.fingerprint } }, ctx.registry.value);
+      request: batchRequest(ctx, batchId) }, ctx.registry.value);
   } catch (caught) {
     const outcome = outcomeOf(caught);
     if (outcome.status !== 'blocked') throw caught;
     throw stopBatch(outcome.reason === 'approval-mismatch' ? 'assignment-unreadable' : outcome.reason);
   }
   const { batch, env } = inputs;
-  const spaces = batch.spaces.filter(space => space.role === 'integration');
-  if (spaces.length !== 1) throw stopBatch('assignment-unreadable');
-  const work = { batch, space: spaces[0], env, tip: integrationPosition(batch, ctx.records), judge: null };
+  const work = { batch, space, env, tip: integrationPosition(batch, ctx.records), judge: null };
   const actual = integrationHead(work);
   const passed = unfinishedAttempt(ctx, batchId, 'passed');
   work.moved = passed !== null && passed.attempt.candidateOid !== work.tip && actual === passed.attempt.candidateOid;
@@ -7530,7 +7611,8 @@ function openBatch(ctx, batchId, named, confirmed) {
   }
   work.judge = { project: env.project, memory: ctx.memory, control: ctx.control, rootId: scope.rootId, batch, receipts: ctx.receipts,
     records: ctx.records, tip: work.tip, base: commitOf(env.project, batch.baseRef), rootWork: ctx.rootWork, named, confirmed,
-    mergeLimit: ctx.mergeLimit, cache: newCache(), judged: new Map(), fixed: new Map() };
+    mergeLimit: ctx.mergeLimit, timeouts: [], cache: newCache(), judged: new Map(), fixed: new Map() };
+  ctx.judges.push(work.judge);
   return work;
 }
 
@@ -7577,6 +7659,21 @@ function writeSpaceState(ctx, work, state) {
   work.space = work.batch.spaces[at];
 }
 
+/**
+ * 통합 공간이 달라졌다는 사유의 경로다: 공간 경로와, 그 안의 커밋하지 않은 파일들의 절대 경로. 그 폴더가 이 저장소의 작업 트리가 아니거나 읽지
+ * 못하면 공간 경로만이다.
+ */
+function spaceChanges({ env, space }) {
+  let files = null;
+  try {
+    const location = gitLocation(space.path);
+    if (location?.top === space.path && location.commonDir === env.commonDir) files = uncommittedPaths(space.path);
+  } catch { /* 공간 경로만 알린다 */ }
+  return [space.path, ...(files ?? []).map(file => path.join(space.path, file))];
+}
+/** 통합 공간을 쓰지 못해 묶음을 멈추는 사유다. */
+const stopSpace = (work, code) => stopBatch(code, { paths: code === 'space-changed' ? spaceChanges(work) : [work.space.path] });
+
 /** 통합 공간을 만들거나 재사용할 수 있게 한다(worktrees.md의 통합 공간). 마치면 통합 위치의 통합 브랜치에 있다. */
 function openSpace(ctx, work) {
   checkBranchFree(work);
@@ -7584,20 +7681,20 @@ function openSpace(ctx, work) {
   const { state } = work.space;
   if (state === 'prepared' && presentOrUnknown(work.space.path)) {
     const place = spacePlace(ctx, work);
-    if (place === null) throw stopBatch('space-changed', { paths: [work.space.path] });
-    if (place !== work.space.branch && !moveSpace(work, work.space.branch)) throw stopBatch('candidate-failed', { paths: [work.space.path] });
+    if (place === null) throw stopSpace(work, 'space-changed');
+    if (place !== work.space.branch && !moveSpace(work, work.space.branch)) throw stopSpace(work, 'candidate-failed');
     return;
   }
   // 처음 만들거나, 중단된 생성을 잇거나, 없어진 폴더를 다시 만든다. 판정과 생성은 worker 공간과 같고 기준은 통합 위치다.
   const placed = { ...env, baseOid: tip };
   const item = judgeWorker(placed, work.batch, state === 'prepared' ? { ...work.space, state: 'preparing' } : work.space);
-  if (item.reason) throw new BatchHold([reasonOf(item.reason, { paths: [work.space.path] }), ...item.changes ?? []]);
+  if (item.reason) throw new BatchHold([...stopSpace(work, item.reason).reasons, ...item.changes ?? []]);
   // 다시 만들 때도 먼저 적는다. 만들다 끊기면 다음 start가 이어 만든다.
   if (state !== 'preparing') writeSpaceState(ctx, work, 'preparing');
   let reason;
   try { reason = prepareWorker(ctx, placed, work.batch, { ...item, space: work.space }); }
   catch { reason = 'create-failed'; }
-  if (reason) throw stopBatch(reason, { paths: [work.space.path] });
+  if (reason) throw stopSpace(work, reason);
   writeSpaceState(ctx, work, 'prepared');
 }
 
@@ -7618,7 +7715,9 @@ function makeCandidate(work, row) {
   try { return buildCandidate(work, row); }
   catch (caught) {
     if (!resultFailure(caught)) throw caught;
-    return { reason: reasonOf(caught.reason, { values: [row.target] }) };
+    const detail = { paths: caught.paths, values: [row.target] };
+    if (caught.reason === 'merge-timeout') noteTimeout(work.judge, row, 'held', detail);
+    return { reason: reasonOf(caught.reason, detail) };
   }
 }
 
@@ -7655,19 +7754,54 @@ function latestIntegrated(ctx, batchId, key) {
 const confirmedOf = value => value && (value.paths.length || value.commits.length)
   ? { paths: sortedTexts(value.paths), commits: [...new Set(value.commits)].sort() } : null;
 
-/** 심사 결과를 통합 기록으로 둔다. 통합할 것이 없거나 이미 통합한 결과와, 다시 심사하지 않은 보류(kept)는 그대로 둔다. */
+/**
+ * 심사 결과를 통합 기록으로 둔다. 통합할 것이 없거나 이미 통합한 결과와, 다시 심사하지 않은 보류(kept)는 그대로 둔다. 다만 이번에 받은 확인으로
+ * 통합할 것이 없게 됐으면 그 확인을 남긴다. 남기지 않으면 다음 심사가 다시 보류한다.
+ */
 function recordRow(ctx, work, row) {
-  if (!['queued', 'held', 'ready'].includes(row.state) || row.kept) return;
+  const settled = row.state === 'not-required' && sameTask(work.judge.named, row.key) && confirmedOf(work.judge.confirmed) !== null;
+  if (row.kept || !settled && !['queued', 'held', 'ready'].includes(row.state)) return;
   const old = ctx.records.get(row.resultId);
   setRecord(ctx, { version: 1, resultId: row.resultId, batchId: work.batch.batchId, task: taskKeyOf(row.key), previousOid: work.tip,
     targetOid: row.target, candidateOid: null, state: row.state === 'held' ? 'held' : 'queued', reasons: row.reasons.map(cappedReason),
-    affectedKeys: affectedBy(ctx, work.batch, row.key), evidence: old?.evidence ?? null, attempt: old?.attempt ?? null,
+    affectedKeys: settled ? [] : affectedBy(ctx, work.batch, row.key), evidence: old?.evidence ?? null, attempt: old?.attempt ?? null,
     confirmed: confirmedOf(row.confirmed), updatedAt: '' });
 }
 
 /** 출력의 결과 행이다. 통과했지만 차례를 기다리는 결과는 queued다. */
 const resultRow = (batchId, { key, workspaceId, resultId, state, reasons }) => ({ key: taskKeyOf(key), batchId, workspaceId, resultId,
   state: state === 'ready' ? 'queued' : state, reasons: reasons.map(cappedReason) });
+
+/**
+ * 병합이 시간 제한에 걸려 보류한 결과를 먼저 기록한다. 아래에서 멈춰도 다음 요청이 오래 걸린 대조를 되풀이하지 않는다. 요청이 고른 Task가 아니어도
+ * (다른 Task가 보류됐는지 보다가 심사했다) 기록한다. 이 요청이 앞의 시도를 마친 뒤 다시 심사할 때도 그 결과를 그대로 쓴다.
+ * 반영을 마치는 중인 시도의 기록은 그 시도를 닫을 때 쓴다. 여기서 targetOid를 바꾼 채 끊기면 다음 요청이 통합할 커밋이 달라진 것을 모른다.
+ */
+function recordTimeouts(ctx, work) {
+  const held = work.judge.timeouts.filter(({ state }) => state === 'held');
+  for (const { key } of held) {
+    const row = judgeIntegration(work.judge, key), old = ctx.records.get(row.resultId);
+    work.judge.fixed.set(taskText(key), row);
+    if (!old || !isOpen(old)) recordRow(ctx, work, row);
+  }
+  if (held.length) writeRecords(ctx);
+}
+
+/**
+ * 시간 제한에 걸린 병합을 그 결과의 행에 알린다. 요청이 고른 Task가 아니거나 심사한 결과를 알리기 전에 멈췄으면 행이 없다. 그때는 통합 기록의 상태와
+ * 사유로 행을 두고, 기록이 없으면 병합이 걸렸을 때의 상태를 쓴다. 이미 행에 있는 사유는 더하지 않는다.
+ */
+function showTimeouts({ judges, records }, results) {
+  for (const { env, key, resultId, state, reason } of judges.flatMap(env => env.timeouts.map(item => ({ env, ...item })))) {
+    let row = results.find(item => item.resultId === resultId);
+    if (!row) {
+      results.push(row = resultRow(env.batch.batchId, { state, reasons: [], ...records.get(resultId), key, resultId,
+        workspaceId: batchTask(env, key).space.workspaceId }));
+    }
+    const found = cappedReason(reason);
+    if (!row.reasons.some(seen => JSON.stringify(seen) === JSON.stringify(found))) row.reasons.push(found);
+  }
+}
 
 /** 심사할 Task다. 지정한 Task가 있으면 그 Task와, 그보다 먼저 통합해야 하는 같은 공간의 Task(선행·조상 커밋)만 배정 순서로 고른다. */
 function judgeScope(work, items, named) {
@@ -7714,17 +7848,21 @@ function startBatch(ctx, request, batchId, rows) {
   if (open) setRecord(ctx, { ...open, attempt: { ...open.attempt, verdict: 'dropped' } });
   let ready;
   work.judge.judged.clear();
-  for (let opened = false; ; opened = true) {
+  for (let opened = false; ;) {
     const judged = judgeScope(work, all, named);
     rows.splice(0, rows.length, ...judged.map(row => resultRow(batchId, row)));
     ready = judged.find(row => row.state === 'ready');
+    recordTimeouts(ctx, work);
     if (ready && !opened) {
       checkRootScope(work);
       openSpace(ctx, work);
       ctx.step('space-ready');
+      opened = true;
     }
     const made = ready ? makeCandidate(work, ready) : null;
     if (made?.reason) {
+      // Git이 병합을 마치지 못했으면 통합 공간에 파일이 남았을 수 있다. 다음 후보를 만들기 전에 공간을 다시 확인한다.
+      if (unfinishedCodes.includes(made.reason.code)) opened = false;
       work.judge.fixed.set(taskText(ready.key), { ...ready, state: queuedReasons.has(made.reason.code) ? 'queued' : 'held', reasons: [made.reason] });
       forgetJudged(work.judge);
       continue;
@@ -7739,7 +7877,7 @@ function startBatch(ctx, request, batchId, rows) {
   }
   if (!ready) return null;
   ctx.step('recorded');
-  if (!moveSpace(work, ctx.records.get(ready.resultId).attempt.candidateOid)) throw stopBatch('candidate-failed', { paths: [work.space.path] });
+  if (!moveSpace(work, ctx.records.get(ready.resultId).attempt.candidateOid)) throw stopSpace(work, 'candidate-failed');
   return candidateOf(work, ctx.records.get(ready.resultId));
 }
 
@@ -7748,19 +7886,22 @@ function resumeCandidate(ctx, work, record) {
   const { candidateOid } = record.attempt;
   const entry = worktreeEntries(work.env.project).find(item => item.path === work.space.path);
   if (!entry || entry.branch !== null || entry.head !== candidateOid) {
-    if (spacePlace(ctx, work) === null) throw stopBatch('space-changed', { paths: [work.space.path] });
-    if (!moveSpace(work, candidateOid)) throw stopBatch('candidate-failed', { paths: [work.space.path] });
+    if (spacePlace(ctx, work) === null) throw stopSpace(work, 'space-changed');
+    if (!moveSpace(work, candidateOid)) throw stopSpace(work, 'candidate-failed');
   }
   return candidateOf(work, record);
 }
 
-/** 시도를 닫고 기록한 뒤 통합 공간을 통합 브랜치로 돌린다. 변경이 있거나 돌리지 못하면 그대로 두고 다음 start가 다시 본다. */
+/**
+ * 시도를 닫고 기록한 뒤 통합 공간을 통합 브랜치로 돌린다. 변경이 있거나 돌리지 못하거나 묶음이 멈춰 있으면(work가 null) 그대로 두고 다음 start가
+ * 다시 본다.
+ */
 function closeAttempt(ctx, work, record, files) {
   setRecord(ctx, record);
   writeRecords(ctx, files);
   ctx.step('closed');
   try {
-    if (spacePlace(ctx, work) === record.attempt.candidateOid) moveSpace(work, work.space.branch);
+    if (work && spacePlace(ctx, work) === record.attempt.candidateOid) moveSpace(work, work.space.branch);
   } catch { /* 결과는 이미 기록했다 */ }
   return ctx.records.get(record.resultId);
 }
@@ -7774,6 +7915,7 @@ function settleAttempt(ctx, work, record) {
   if (!work.moved) {
     checkRootScope(work);
     const row = judgeIntegration(work.judge, record.task);
+    recordTimeouts(ctx, work);
     // 이 결과의 커밋을 읽지 못해 다시 심사하지 못했을 뿐이면, 검증을 마친 시도를 버리지 않고 열어 둔다.
     if (row.resultId === record.resultId && row.reasons.length && row.reasons.every(reason => reason.code === 'git-error')) {
       throw stopBatch('git-error', { keys: [record.task], values: row.reasons.flatMap(reason => reason.values) });
@@ -7783,7 +7925,7 @@ function settleAttempt(ctx, work, record) {
     let issue = same && ['queued', 'held'].includes(row.state) ? row
       : same && row.state === 'ready' && row.target === record.targetOid ? null : { state: 'held', reasons: [reasonOf('record-changed')] };
     if (!issue && (record.previousOid !== work.tip || spacePlace(ctx, work) !== candidateOid)) {
-      issue = { state: 'held', reasons: [reasonOf('candidate-changed', { paths: [work.space.path] })] };
+      issue = { state: 'held', reasons: [reasonOf('candidate-changed', { paths: spaceChanges(work) })] };
     }
     if (issue) {
       return closeAttempt(ctx, work, { ...record, state: issue.state === 'held' ? 'held' : 'queued', reasons: issue.reasons.map(cappedReason),
@@ -7823,7 +7965,7 @@ function startIntegration(ctx, request, output) {
     const rows = [];
     if (own.every(item => latestIntegrated(ctx, batchId, item.key))) {
       // 대상이 모두 통합된 묶음은 배정·공간을 다시 확인하지 않는다.
-      rows.push(...own.map(item => resultRow(batchId, { ...item, resultId: latestIntegrated(ctx, batchId, item.key), state: 'integrated', reasons: [] })));
+      output.results.push(...own.map(item => resultRow(batchId, { ...item, resultId: latestIntegrated(ctx, batchId, item.key), state: 'integrated', reasons: [] })));
     } else {
       try {
         output.candidate = startBatch(ctx, request, batchId, rows);
@@ -7832,9 +7974,11 @@ function startIntegration(ctx, request, output) {
         // 쓰지 않은 변경은 버린다. 다음 묶음은 디스크의 기록에서 다시 시작한다.
         if (ctx.dirty.size) Object.assign(ctx, readIntegrations(ctx.control), { dirty: new Set() });
         output.batches.push({ batchId, reasons: caught.reasons.map(cappedReason) });
+      } finally {
+        // 요청 전체를 멈춰도(root-scope 등) 이 묶음에서 심사한 결과를 알린다.
+        output.results.push(...rows);
       }
     }
-    output.results.push(...rows);
     if (output.candidate) return 'candidate';
     // 시도를 기록한 뒤 멈췄으면 다른 묶음에서 같은 시도를 또 열지 않는다. 같은 요청 파일로 다시 실행하면 그 시도를 이어 간다.
     if ([...ctx.records.values()].some(record => record.attempt?.id === request.attempt)) break;
@@ -7847,42 +7991,90 @@ function finishIntegration(ctx, request, verification, output) {
   let record = [...ctx.records.values()].find(item => item.attempt?.id === request.attempt);
   const item = record && ctx.scope.items.find(other => other.batchId === record.batchId && sameTask(other.key, record.task));
   if (!item) throw blocked('attempt-unknown');
-  const { verdict } = record.attempt;
-  if (verdict === null || verdict === 'passed' && record.state !== 'integrated') {
-    try {
-      const work = openBatch(ctx, record.batchId, record.task, null);
-      // 통과를 기록했어도 통합 브랜치를 옮기기 전이면 실패나 판정 불가로 바꾼다.
-      if (verdict === null || request.verdict !== 'passed' && !work.moved) {
-        if (!verification.text.includes(record.attempt.candidateOid)) {
-          throw stopRequest('invalid', reasonOf('evidence', { values: ['candidate'] }));
-        }
-        const passed = request.verdict === 'passed';
-        if (passed) checkRootScope(work);
-        const file = `worktrees/integrations/evidence/${request.attempt}.md`;
-        const sha256 = digest(verification.bytes);
-        const before = contentDigest(targetPath(ctx.memory, file), () => blocked('external-change'));
-        // 근거는 시도마다 하나다. 이 시도에 기록한 근거를 바뀐 판정의 근거로 바꿀 때만 다른 내용을 덮는다.
-        const stored = record.evidence?.path === file ? record.evidence.sha256 : null;
-        if (before !== null && before !== sha256 && before !== stored) throw blocked('external-change');
-        const files = [{ path: file, before, bytes: verification.bytes }];
-        const judged = { ...record, evidence: { path: file, sha256 }, attempt: { ...record.attempt, verdict: request.verdict } };
-        if (passed) {
-          setRecord(ctx, judged);
-          writeRecords(ctx, files);
-          ctx.step('verdict-recorded');
-          record = settleAttempt(ctx, work, ctx.records.get(record.resultId));
-        } else {
-          record = closeAttempt(ctx, work, { ...judged, state: 'held', reasons: [reasonOf(`validation-${request.verdict}`)],
-            affectedKeys: affectedBy(ctx, work.batch, record.task) }, files);
-        }
-      } else record = settleAttempt(ctx, work, record);
-    } catch (caught) {
+  if (isOpen(record)) {
+    const holdBatch = caught => {
       if (!(caught instanceof BatchHold)) throw caught;
       output.batches.push({ batchId: record.batchId, reasons: caught.reasons.map(cappedReason) });
+    };
+    let work = null;
+    try { work = openBatch(ctx, record.batchId, record.task, null); }
+    catch (caught) { holdBatch(caught); }
+    // 묶음이 멈춰 있어도 실패와 판정 불가는 기록한다. 기록하지 않으면 앞서 기록한 통과를 다음 start가 반영한다.
+    if (work || request.verdict !== 'passed' && notMoved(ctx, record)) {
+      try { record = applyVerdict(ctx, work, record, request, verification); }
+      catch (caught) { holdBatch(caught); }
     }
   }
   output.results.push(resultRow(record.batchId, { ...record, key: record.task, workspaceId: item.workspaceId }));
-  return output.batches.length ? 'waiting' : record.state === 'integrated' ? 'integrated' : 'held';
+  return isOpen(record) ? 'waiting' : record.state === 'integrated' ? 'integrated' : 'held';
+}
+
+/**
+ * 묶음이 멈춰 openBatch로 알 수 없을 때, 시도의 후보로 통합 브랜치를 옮기지 않았음을 확인했는지다. 통과를 기록한 적이 없거나 후보가 이전 위치 그대로면
+ * 옮긴 것이 없다. 배정이 승인한 것과 달라 통합 브랜치를 알 수 없거나 Git이 브랜치나 후보를 읽지 못하면 확인하지 못한 것이다.
+ * commitOf는 없는 브랜치와 읽지 못한 브랜치를 가르지 못한다. symbolic-ref가 읽기 오류(exit 128)로 끝나지 않고 브랜치 목록에도 없어야 없는 브랜치다.
+ * 목록은 읽을 수 없는 폴더를 말없이 빼고, symbolic-ref는 없는 커밋을 가리키는 브랜치를 알리지 않는다. 목록에 대소문자만 다른 이름이 있으면, 대소문자를
+ * 무시하는 폴더에서 Git이 이 브랜치를 그 이름으로 옮겨 적은 것일 수 있다(pack-refs).
+ */
+function notMoved(ctx, { batchId, previousOid, attempt: { verdict, candidateOid } }) {
+  if (verdict === null || candidateOid === previousOid) return true;
+  const project = ctx.scope.rootProject;
+  try {
+    const { branch } = integrationSpace(ctx, batchId);
+    const head = commitOf(project, `refs/heads/${branch}`);
+    if (head !== null) {
+      // 2.43 같은 오래된 Git은 이력을 읽지 못해도 진단만 남기고 들어 있지 않다고(exit 1) 답한다.
+      const read = git(project, ['merge-base', '--is-ancestor', candidateOid, head]);
+      return read.status === 1 && !read.hasDiagnostics;
+    }
+    return git(project, ['symbolic-ref', '--quiet', `refs/heads/${branch}`]).status === 1 &&
+      !localBranches(project).some(name => samePath(name, branch));
+  } catch (caught) {
+    const { status, reason } = outcomeOf(caught);
+    if (status !== 'blocked' && reason !== 'git-error') throw caught;
+    return false;
+  }
+}
+
+/** 열린 시도에 이번 판정을 적용하고 그 기록을 돌려준다. work가 null이면 묶음이 멈춰 있는 것이고, 실패와 판정 불가만 온다. */
+function applyVerdict(ctx, work, record, request, verification) {
+  const { attempt } = record;
+  const passed = request.verdict === 'passed';
+  // 통과를 기록했어도 통합 브랜치를 옮기기 전이면 실패나 판정 불가로 바꾼다.
+  if (attempt.verdict === 'passed' && (passed || work?.moved)) return settleAttempt(ctx, work, record);
+  if (!verification.text.includes(attempt.candidateOid)) throw stopRequest('invalid', reasonOf('evidence', { values: ['candidate'] }));
+  if (passed) checkRootScope(work);
+  const file = `worktrees/integrations/evidence/${attempt.id}.md`;
+  const evidence = { path: file, sha256: digest(verification.bytes) };
+  const judged = { ...record, evidence, attempt: { ...attempt, verdict: request.verdict } };
+  let files = [];
+  try { files = [{ path: file, before: evidenceDigest(ctx, record, evidence), bytes: verification.bytes }]; }
+  catch (caught) {
+    // 밖에서 바뀐 근거 파일은 덮지 않는다. 실패와 판정 불가는 그 파일을 두고 판정만 기록한다.
+    if (passed || !(caught instanceof Outcome) || caught.reason !== 'external-change') throw caught;
+    judged.evidence = null;
+  }
+  if (passed) {
+    setRecord(ctx, judged);
+    writeRecords(ctx, files);
+    ctx.step('verdict-recorded');
+    return settleAttempt(ctx, work, ctx.records.get(record.resultId));
+  }
+  const reasons = [reasonOf(`validation-${request.verdict}`), ...judged.evidence ? [] : [reasonOf('external-change', { paths: [file] })]];
+  const batch = ctx.registry.value.batches.find(item => item.batchId === record.batchId);
+  return closeAttempt(ctx, work, { ...judged, state: 'held', reasons, affectedKeys: affectedBy(ctx, batch, record.task) }, files);
+}
+
+/**
+ * 근거를 둘 파일의 지금 지문이다. 없으면 null이다. 근거는 시도마다 하나다. 이 시도에 기록한 근거를 바뀐 판정의 근거로 바꿀 때만 다른 내용을 덮으며,
+ * 그 밖의 내용이면 external-change다.
+ */
+function evidenceDigest(ctx, record, { path: file, sha256 }) {
+  const changed = () => blocked('external-change');
+  const before = contentDigest(targetPath(ctx.memory, file, changed), changed);
+  const stored = record.evidence?.path === file ? record.evidence.sha256 : null;
+  if (before !== null && before !== sha256 && before !== stored) throw changed();
+  return before;
 }
 
 /**
@@ -7893,7 +8085,7 @@ function finishIntegration(ctx, request, verification, output) {
  */
 export function integrate(args, hooks = {}) {
   const ctx = { step: (name, detail) => hooks.onStep?.(name, detail), phase: 'checking', own: null, targets: null, dirty: new Set(),
-    mergeLimit: hooks.mergeLimit ?? mergeLimit };
+    mergeLimit: hooks.mergeLimit ?? mergeLimit, judges: [] };
   const output = { candidate: null, results: [], batches: [] };
   let operation = null;
   try {
@@ -7925,6 +8117,9 @@ export function integrate(args, hooks = {}) {
     if (!abandon(ctx)) outcome = broken('write-failed');
     return { exit: outcome.status === 'error' ? 2 : 1, result: { status: outcome.status,
       reasons: [cappedReason(outcome.extra.detail ?? reasonOf(outcome.reason ?? outcome.status))], operation: outcome.extra.operation ?? operation, ...output, candidate: null } };
+  } finally {
+    // 요청이 멈췄어도 알린다. 돌려주는 결과와 같은 배열이다.
+    showTimeouts(ctx, output.results);
   }
 }
 

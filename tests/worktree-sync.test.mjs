@@ -899,17 +899,32 @@ test('an already received task with a new completion keeps its hold, while an un
   const receivedOf = name => receiptsOf(project).filter(item => sameKey(item.task, T[name].key));
   const pointAt = (space, name) => put(path.join(space, '.memory', 'current.md'),
     `# Current Context\n\n## Active Task\n\n- [${name}](./${folderOf(name)}/task.md)\n`);
+  const store = receipt => {
+    put(path.join(project, '.memory', 'worktrees', 'receipts', `${receipt.resultId}.json`), JSON.stringify(receipt, null, 2) + '\n');
+    return receipt;
+  };
+  const fake = (name, receivedAt) => store({ version: 1, resultId: id() + id(), rootId, batchId, workspaceId: spaceOf(name).workspaceId, task: T[name].key,
+    revision: 1, commitOid: null, result: hash(Buffer.from(receivedAt)), files: [], events: [], receivedAt });
 
   // A: 받은 뒤 출처가 새 커밋으로 다시 완료했다. 결과를 기록하기 전에는 원래 보류(unrecorded)이고, 기록하면 새 결과로 모은다.
+  // 앞 수집 때는 시계가 한 시간 빨랐고, 시각을 읽을 수 없는 옛 기록도 있다.
   complete(a, 'A');
   assert.equal(collectOne(project, 'A').result.status, 'collected');
-  const firstA = receiptOf(project, 'A');
+  const ahead = Math.floor(Date.now() / 1000) * 1000 + 3600000;
+  const firstA = store({ ...receiptOf(project, 'A'), receivedAt: new Date(ahead).toISOString().replace('.000Z', '+00:00') });
+  const oldA = fake('A', 'unknown');
   complete(a, 'A', { record: false });
   const freshA = held('A', 'retry', ['unrecorded']);
   assert.notEqual(freshA.resultId, firstA.resultId);
   assert.equal(result(['result', a, ...keyArgs('A')]).result.status, 'recorded');
   assert.equal(collectOne(project, 'A').result.status, 'collected');
-  assert.deepEqual(receivedOf('A').map(item => item.resultId).sort(), [firstA.resultId, freshA.resultId].sort());
+  // 뒤에 받은 결과를 앞의 것보다 1초 늦게 적어 가장 늦은 결과로 본다. 앞 수신 기록은 그대로다.
+  const byId = (x, y) => x.resultId < y.resultId ? -1 : 1;
+  const secondA = receivedOf('A').find(item => item.resultId === freshA.resultId);
+  assert.deepEqual(receivedOf('A').sort(byId), [firstA, oldA, secondA].sort(byId));
+  assert.equal(Date.parse(secondA.receivedAt), ahead + 1000);
+  pointAt(a, 'A');
+  assert.equal(held('A', 'duplicate', ['pointer-pending']).resultId, freshA.resultId);
 
   // B: 커밋 없는 완료를 받은 뒤 같은 Revision에서 다른 사유로 다시 완료했다. 새 결과 ID가 받은 기록과 같은 Task·커밋 없음이면 conflict다.
   completeWithoutCommit(b, 'B', '바꿀 파일이 없어 커밋하지 않았다.');
@@ -942,15 +957,8 @@ test('an already received task with a new completion keeps its hold, while an un
   assert.equal(held('C', 'retry', ['pointer-pending']).resultId, null);
 
   // D: 시간대 오프셋이 다른 수신 기록 둘. 글자 순으로는 앞이지만 시각이 늦은 쪽이 가장 늦은 수신 기록이다.
-  const control = path.join(project, '.memory', 'worktrees');
-  const fake = receivedAt => {
-    const value = { version: 1, resultId: id() + id(), rootId, batchId, workspaceId: spaceOf('D').workspaceId, task: T.D.key, revision: 1,
-      commitOid: null, result: hash(Buffer.from(receivedAt)), files: [], events: [], receivedAt };
-    put(path.join(control, 'receipts', `${value.resultId}.json`), JSON.stringify(value, null, 2) + '\n');
-    return value;
-  };
-  fake('2026-01-02T10:00:00+09:00');
-  const later = fake('2026-01-02T02:00:00+00:00');
+  fake('D', '2026-01-02T10:00:00+09:00');
+  const later = fake('D', '2026-01-02T02:00:00+00:00');
   assert.equal(held('D', 'duplicate', ['not-done']).resultId, later.resultId);
   const away = `${d}-away`;
   fs.renameSync(d, away);
