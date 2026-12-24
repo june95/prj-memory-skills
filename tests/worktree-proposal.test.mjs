@@ -689,6 +689,38 @@ test('declaration link follow-up: path separators in an adjacent label do not hi
   }
 });
 
+test('declaration link follow-up: spaces before an address, backslashes, nested brackets and repeated definitions keep one destination', () => {
+  const done = key('P01-T20');
+  const local = '../T20-done/task.md';
+  const web = 'https://example.invalid';
+  // [선언, 문서의 정의, 보류할 링크(보류하지 않으면 null), 보류하지 않을 때의 선행]
+  const cases = [
+    // ]( 뒤의 공백은 주소가 아니다.
+    [`- [선행]( ${web}/r/task.md)`, '', 'https://…/task.md'],
+    // \ 사이의 대괄호는 폴더 이름이다. 같은 이름의 정의가 있어도 링크가 아니다.
+    ['- [자료](C:\\[a][b]\\task.md [문서](/plan.md)', `[b]: ${local}`, 'C:/…/task.md'],
+    // 이름이 같은 정의가 둘이면 앞의 것을 쓴다.
+    ['- [선행][외부]', `[외부]: ${web}/task.md\n[외부]: ${local}`, 'https://…/task.md'],
+    // 짝이 없는 [ 뒤의 링크도 읽는다.
+    [`- [자료](${web}/a[b[선행](${local})`, '', null, [done]],
+    // 대괄호가 든 이름은 통째로 지난다. 그 안의 [r]은 링크가 아니다.
+    [`- 없음\n- [자료](${web}/doc[x[r]]=1 [문서](/note.md)`, `[r]: ${local}`, null, []],
+  ];
+  const records = cases.map(([line, changeLog], i) => {
+    const k = key(`P01-T0${i + 1}`);
+    return { folder: folderOf(k, 'address'), key: k, deps: [line], changeLog };
+  });
+  seed(fx.plain, [{ folder: folderOf(done, 'done'), key: done, status: 'done' }, ...records]);
+  const before = state(fx.plain);
+  const out = runPropose(fx.plain, records.map(x => candidate(x.key)));
+  assert.equal(out.exit, 0);
+  assert.deepEqual(evidenceOf(out), Object.fromEntries(cases.flatMap(([, , link], i) =>
+    link ? [[`${planX}/${records[i].key.taskId}`, { 'after-missing': ev({ values: [`link:${link}`] }) }]] : [])));
+  assert.deepEqual(out.result.streams.flatMap(s => s.tasks.map(x => [x.key, x.after])),
+    cases.flatMap(([, , link, after], i) => link ? [] : [[records[i].key, after]]));
+  assert.deepEqual(state(fx.plain), before);
+});
+
 test('an unclosed fence or a missing Workflow section holds instead of hiding later sections', () => {
   seed(fx.plain, [
     { folder: folders.A, key: A, text: taskDoc({ key: A }).replace('## Workflow', '## Flow') },

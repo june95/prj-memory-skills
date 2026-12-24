@@ -5350,6 +5350,7 @@ const mentionCandidates = raw => [...new Set([
   trimMarks(/^[A-Za-z0-9._\/-]+/.exec(raw)[0], '.\\'),
 ])];
 // 비밀 형태 값이다. 기존 Secret Check의 이름 키워드는 보고서 문구(예: Secret Check 결과)에도 걸리므로 값의 형태로 한정한다.
+// 규칙은 값이 있는지만 본다. 그래서 끝의 N자 이상은 {N}으로 적는다. {N,}은 글자마다 정규식 스택을 써서 수백만 자인 값에서 예외가 난다.
 // 이름 앞에는 다른 이름 글자가 붙어도 된다(DB_PASSWORD, client_secret, access_token).
 // 이름 뒤에는 이 순서로만 붙는다: 비밀 접미 key·access key·value(앞에 _·- 허용), 복수형 s, 키 재료 base64·base·passphrase·hash·salt,
 // 환경 이름 prod·production·dev·development·test·staging·local(이 둘은 앞에 _·- 필요), 숫자(앞에 _·- 허용).
@@ -5358,27 +5359,27 @@ const mentionCandidates = raw => [...new Set([
 const secretSuffix = /(?:[_-]?(?:access[_-]?)?key|[_-]?value)?s?(?:[_-](?:base64|base|passphrase|hash|salt))?(?:[_-](?:prod|production|dev|development|test|staging|local))?(?:[_-]?[0-9]+)?/.source;
 // 값은 placeholder(<…>·*…·${…}·(…)·{…}·[…])로 시작하지 않는 공백 없는 ASCII 8자 이상이다. 그래서 "Secret Check: 0건"·"토큰 336798(누적)" 같은 보고 문구는 걸리지 않는다.
 const secretAssign = /["']?\s*[:=]\s*["']?(?![<*$({[])/.source;
-const secretValue = /(?:(?!["'`<>])[\x21-\x7e]){8,}/.source;
+const secretValue = /(?:(?!["'`<>])[\x21-\x7e]){8}/.source;
 // token 계열(이름 뒤 접미를 모두 뺀 이름이 token으로 끝남. ACCESS_TOKEN_PROD 포함) 값은 숫자·쉼표만이면 비밀로 보지 않는다(total_tokens: 12345678 같은 개수 제외). 숫자·쉼표 뒤에 . ; ) ] } * _ | ! ? \만 이어지고
 // 값이 끝나면 그 기호는 값이 아니다(문장 끝, JSON, Markdown 강조·표·줄 끝). 숫자에 다른 기호가 섞이면(1234-5678-9012, 1234.5678, -12345678, 12345678%) 비밀로 본다.
 // 다른 이름은 숫자만인 값도 비밀로 본다.
 const tokenCount = /(?![0-9,]+[.;)\]}*_|!?\\]*(?:["'`<>]|[^\x21-\x7e]|$))/.source;
 const secretPatterns = [
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
-  /(?<![A-Za-z0-9])(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,}/,
-  /(?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]{22,}/,
-  /(?<![A-Za-z0-9])glpat-[A-Za-z0-9_-]{20,}/,
-  /(?<![A-Za-z0-9])npm_[A-Za-z0-9]{36,}/,
-  /(?<![A-Za-z0-9])xox[abposr]-[A-Za-z0-9-]{10,}/,
+  /(?<![A-Za-z0-9])(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}/,
+  /(?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]{22}/,
+  /(?<![A-Za-z0-9])glpat-[A-Za-z0-9_-]{20}/,
+  /(?<![A-Za-z0-9])npm_[A-Za-z0-9]{36}/,
+  /(?<![A-Za-z0-9])xox[abposr]-[A-Za-z0-9-]{10}/,
   /(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![0-9A-Za-z])/,
   /(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{35}/,
-  /(?<![A-Za-z0-9])sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}/,
+  /(?<![A-Za-z0-9])sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20}/,
   // JWT(eyJ…10자 이상.…10자 이상.)다. eyJ마다 이름 글자의 끝까지 훑으면 길이의 제곱이 걸리므로, 첫 .에서 찾고 그 앞을 한 번 본다.
-  // 10자 이상은 {10}과 *로 나눈다. {10,}은 글자마다 정규식 스택을 써서 긴 글에서 예외가 난다.
+  // 둘째 조각 뒤에 .이 와야 하므로 10자 이상을 {10}과 *로 나눈다.
   /\.(?<=(?<![A-Za-z0-9])(?=eyJ[A-Za-z0-9_-]{10})eyJ[A-Za-z0-9_-]*\.)[A-Za-z0-9_-]{10}[A-Za-z0-9_-]*\./,
   // URL 자격 증명(스킴://이름:값@)이다. 낱말마다 스킴 글자의 끝까지 훑지 않도록, ://에서 찾고 그 앞의 스킴을 한 번 본다.
   /:\/\/(?<=\b[a-z][a-z0-9+.-]*:\/\/)[^\s/:@"'<>]+:[^\s/@"'<>]+@/i,
-  /\bAuthorization\s*:\s*(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/i,
+  /\bAuthorization\s*:\s*(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8}/i,
   new RegExp(`(?:password|passwd|secret|api[_-]?key|private[_-]?key|credential)${secretSuffix}${secretAssign}${secretValue}`, 'i'),
   new RegExp(`token${secretSuffix}${secretAssign}${tokenCount}${secretValue}`, 'i'),
 ];

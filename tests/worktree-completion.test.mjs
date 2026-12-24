@@ -682,6 +682,34 @@ test('the evidence list is held for missing, aliased, linked, over-budget or sec
   assert.deepEqual(outboxOf(a), []);
 });
 
+test('a JWT or a URL credential is held without a secret name, and near misses are recorded', () => {
+  const { spaceOf } = setup();
+  const a = spaceOf('A').path;
+  const { dir } = complete(a, 'A');
+  const { held, recorded } = recordChecks(a, 'A');
+  // 비밀 이름이나 다른 접두어를 붙이면 그 규칙에도 걸려, 이 두 규칙이 망가져도 드러나지 않는다. 값은 실제 비밀이 아닌 합성 값이다(조각을 잇는다).
+  const ten = 'Zq8-Lm2_w7';
+  const jwt = (head, body) => ['ey', 'J', head, '.', body, '.k3Vn'].join('');
+  const url = (scheme, value = 'Zq8xLm2P') => [scheme, '://demo:', value, '@db.invalid/x'].join('');
+  const secrets = {
+    'jwt.txt': jwt(ten, ten), 'url.txt': url('https'), 'url-upper.txt': url('HTTPS'), 'url-colon.txt': url('https', 'Zq8x:Lm2P'),
+    // 스킴의 글자·숫자·+·-·.을 하나씩 본다. 그 글자를 빼면 ://의 바로 앞에서 스킴을 찾지 못한다.
+    'url-digit.txt': url('s3'), 'url-plus.txt': url('a+1'), 'url-hyphen.txt': url('a-1'), 'url-dot.txt': url('a.1'),
+  };
+  const others = {
+    // 조각이 한 자 모자라거나 다른 낱말에 이어진 eyJ는 JWT가 아니다.
+    'jwt-head.txt': jwt(ten.slice(1), ten), 'jwt-body.txt': jwt(ten, ten.slice(1)), 'jwt-letter.txt': 'x' + jwt(ten, ten), 'jwt-digit.txt': '0' + jwt(ten, ten),
+    // 스킴은 글자로 시작한다. 포트 뒤의 @, 값이 없는 사용자 이름, 자리 표시는 자격 증명이 아니다.
+    'url-scheme.txt': url('9a'), 'url-port.txt': 'http://localhost:5173/@vite/client', 'url-user.txt': 'ssh://git@host.invalid:22/demo',
+    'url-placeholder.txt': 'https://demo:<password>@db.invalid/x',
+  };
+  for (const [name, content] of Object.entries({ ...secrets, ...others })) put(path.join(dir, 'evidence', name), content + '\n');
+  const cite = files => Object.keys(files).map(name => `[값](./evidence/${name})\n`).join('');
+  held(cite({ ...secrets, ...others }), Object.keys(secrets).sort().map(name => ({ reason: 'secret', path: `evidence/${name}` })));
+  const cited = recorded(cite(others)).files.map(item => item.path);
+  assert.deepEqual(Object.keys(others).filter(name => !cited.includes(`evidence/${name}`)), []);
+});
+
 test('general setting keys are not secret names, and backslash mentions or UTF-16 secrets are still held', () => {
   const { spaceOf } = setup();
   const a = spaceOf('A').path;
@@ -1109,6 +1137,29 @@ test('long runs of scheme or token characters are checked for secrets in time wi
       put(path.join(space, '.memory', 'history', '2026-01-02.md'), history(chars));
       const out = within();
       assert.deepEqual([out.exit, out.result.status, out.result.issues], [0, 'recorded', []], JSON.stringify(out.result));
+    });
+  }
+});
+
+test('secret values of millions of characters are held as secrets instead of stopping with an error', async t => {
+  const { spaceOf } = setup();
+  const a = spaceOf('A').path;
+  const { dir } = complete(a, 'A', { files: { 'evidence/value.txt': 'x\n', 'guide-update.md': '# 안내\n\n[값](./evidence/value.txt)\n' } });
+  // 규칙이 값의 글자마다 정규식 스택을 쓰면 이만한 길이에서 예외가 나고, 어느 파일 때문인지 알 수 없는 error(internal)로 멈춘다.
+  // 규칙마다 근거 파일과 history 기록에 함께 둔다. 값은 실제 비밀이 아닌 합성 값이다(조각을 잇는다).
+  const long = 'a1'.repeat(4_000_000);
+  const values = [
+    ['a GitHub token', 'ghp_'], ['a fine-grained GitHub token', 'github_pat_'], ['a GitLab token', 'glpat-'], ['an npm token', 'npm_'],
+    ['a Slack token', 'xoxb-'], ['an sk- key', 'sk-'], ['an Authorization header', 'Authorization: Bearer '], ['a password', 'password='],
+    ['a token', 'token='], ['a JWT', ['ey', 'J', 'Zq8xLm2Pw7', '.'].join(''), '.k3Vn'],
+  ];
+  for (const [label, head, tail = ''] of values) {
+    await t.test(label, () => {
+      const value = head + long + tail;
+      put(path.join(dir, 'evidence', 'value.txt'), value + '\n');
+      put(path.join(a, '.memory', 'history', '2026-01-02.md'), `# 2026-01-02\n\n${historyRecord(1, 'registered', 'A')}\n` +
+        swap(historyRecord(2, 'done', 'A'), '- Evidence: 없음', `- Evidence: ${value}`));
+      expectBlocked(cli('result', a, ...Object.values(T.A.key)), ['files', 'history-secret'], [{ reason: 'secret', path: 'evidence/value.txt' }]);
     });
   }
 });
