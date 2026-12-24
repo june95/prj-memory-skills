@@ -124,7 +124,7 @@ current Status의 보류 줄이 가리키는 실제 task.md의 `Status: done`을
 
 ### 관리 공간의 중단된 쓰기
 
-제어 폴더가 있는 공간에서 쓰기 관문이 `busy`(`interrupted`·`running`)나 쓰기 도중 실패를 돌려주면 [중단과 복구](worktrees.md#중단과-복구)를 따른다. 그 요청 파일이 남아 있으면 그대로 다시 실행한다. 받은 operation이 [결과 상태](worktrees.md#결과-상태)의 어느 항목 operation과 같으면 요청 파일 대신 그 Task의 결과 기록(`result`)을 다시 실행한다. 루트에서 받은 operation이 [수집](worktrees.md#수집-결과)의 operation이면 루트에서 수집(`collect`)을 다시 실행해 이어 마친다. [통합](worktrees.md#통합-결과)의 operation이면 같은 요청 파일로 통합(`integrate`)을 다시 실행한다. 그 파일이 없으면 새 `start` 요청이 이어받는다. 요청 파일이 없거나 복구가 차단되면 잠금·이양 기록·journal·pending을 지우지 않고, 상태와 다음 행동을 사용자에게 알린다.
+제어 폴더가 있는 공간에서 쓰기 관문이 `busy`(`interrupted`·`running`)나 쓰기 도중 실패를 돌려주면 [중단과 복구](worktrees.md#중단과-복구)를 따른다. 그 요청 파일이 남아 있으면 그대로 다시 실행한다. 받은 operation이 [결과 상태](worktrees.md#결과-상태)의 어느 항목 operation과 같으면 요청 파일 대신 그 Task의 결과 기록(`result`)을 다시 실행한다. 루트에서 받은 operation이 [수집](worktrees.md#수집-결과)의 operation이면 루트에서 수집(`collect`)을 다시 실행해 이어 마친다. [통합](worktrees.md#통합-결과)과 [반영](worktrees.md#반영-결과)은 operation이 같다. 그 값이면 같은 요청 파일로 통합(`integrate`)이나 반영(`promote`)을 다시 실행한다. 그 파일이 없으면 새 `start` 요청이 이어받는다. 요청 파일이 없거나 복구가 차단되면 잠금·이양 기록·journal·pending을 지우지 않고, 상태와 다음 행동을 사용자에게 알린다.
 
 ### 커밋 실패 또는 미시도
 

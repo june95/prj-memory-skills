@@ -16,7 +16,7 @@ import { planAppend, planAppendAll, readHistoryBody, parseHistoryBody } from './
 // Git을 찾아 셸 없이 읽기 명령만 실행한다. 관리 공간의 쓰기(write)와 상태 읽기(status)는 아래 쓰기 관문 절에, 병렬 배정 제안(propose)과
 // 영향 확인(impact)은 그 뒤 Proposal 절에, 승인한 배정의 예약(assign)은 Assignment 절에, 예약한 공간의 준비(provision)는 Provision 절에, 재개 판정(readiness)은
 // Readiness 절에, 완료 결과의 기록(result)과 상태 확인(result-status)은 Result 절에, 루트의 결과 수집(collect)은 Collection 절에, 수집한 결과의
-// 통합(integrate)은 마지막 Integration 절에 있다.
+// 통합(integrate)은 Integration 절에, 통합한 결과를 승인받아 기준 브랜치에 반영하는 것(promote)은 마지막 Promotion 절에 있다.
 
 const recordLimit = 1024 * 1024;
 const hex32 = /^[0-9a-f]{32}$/;
@@ -147,18 +147,19 @@ function git(cwd, args, input) {
   return runGit(cwd, args, input);
 }
 
-/** Git 실행의 기본 시간 제한이다. 준비와 통합의 쓰기 명령은 checkout·훅·필터가 길어질 수 있어 제한 없이(null) 끝날 때까지 기다린다. */
+/** Git 실행의 기본 시간 제한이다. 준비·통합·반영의 쓰기 명령은 checkout·훅·필터가 길어질 수 있어 제한 없이(null) 끝날 때까지 기다린다. */
 const gitTimeout = 30000;
 
 /**
  * 셸 없이 Git을 실행하고 spawnSync 결과를 그대로 돌려준다. 시작 실패·시간 제한 초과·출력 한도 초과는 result.error에 있다.
- * Git을 찾지 못하면 git-error다. 시간 제한은 호출부가 정한다(읽기 30초, 통합의 자동 병합은 mergeLimit까지, 준비와 통합의 쓰기 명령은 없음).
+ * Git을 찾지 못하면 git-error다. 시간 제한은 호출부가 정한다(읽기 30초, 통합·반영의 자동 병합은 mergeLimit까지, 준비·통합·반영의 쓰기 명령은 없음).
  * 조회와 쓰기 모두 GIT_NO_LAZY_FETCH=1을 전달한다. 지원하는 Git에서만 부분 클론의 지연 받기를 막는다.
  * 지원하지 않는 Git은 누락 객체를 원격에서 받아 로컬에 저장할 수 있다. 이 변수는 준비 중 훅·필터의 원격 접근을 막지 않는다.
- * 외부 Git 변수를 지운 뒤 루트 신규 전환에만 도우미가 만든 전환 문구를 전달한다.
+ * 외부 Git 변수를 지운 뒤 루트 신규 전환과 기준 브랜치 갱신에만 도우미가 만든 reflog 문구를 전달한다.
  * file은 실행할 Git이다. Windows에서 시간 제한이 있는 실행은 제한에 걸렸을 때 Git이 남지 않게 본체(coreGit)를 부르고, 그 밖에는 PATH의 git을 부른다.
+ * setting은 이 실행에만 쓸 설정 [이름, 값]이다. -c는 이름을 첫 `=`에서 끊으므로 `=`가 든 브랜치 이름의 설정은 이것으로 준다.
  */
-function spawnGit(cwd, args, input, timeout, reflogAction, file = process.platform === 'win32' && timeout ? coreGit() : findGit()) {
+function spawnGit(cwd, args, input, timeout, reflogAction, file = process.platform === 'win32' && timeout ? coreGit() : findGit(), setting = null) {
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
     const name = key.toUpperCase();
@@ -169,6 +170,7 @@ function spawnGit(cwd, args, input, timeout, reflogAction, file = process.platfo
   }
   Object.assign(env, { GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_TRACE2: '0', GIT_TRACE2_EVENT: '0', GIT_TRACE2_PERF: '0' });
   if (reflogAction !== undefined) env.GIT_REFLOG_ACTION = reflogAction;
+  if (setting) Object.assign(env, { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: setting[0], GIT_CONFIG_VALUE_0: setting[1] });
   return spawnSync(file, ['--no-optional-locks', '--no-replace-objects', '-c', 'core.fsmonitor=false', '-C', cwd, ...args],
     { cwd, env, input, windowsHide: true, timeout: timeout ?? undefined, maxBuffer: 16 * 1024 * 1024 });
 }
@@ -190,9 +192,10 @@ function coreGit() {
 
 /**
  * 셸 없이 Git을 실행한다. 읽기 명령은 git()으로 부른다. 실행 오류를 나눠 보는 상태 판독(interruptedClean)과, UTF-8이 아닐 수 있는 경로나 커밋
- * 메시지를 읽는 통합의 판독만 spawnGit을 직접 부른다. 쓰는 명령은 배정의 최초 등록이 저장소 ID 설정을 쓸 때(configRepositoryId), 준비가 워크트리·작업
- * 브랜치를 만들고 루트를 전환할 때(gitWrite), 통합이 통합 공간을 만들고 옮기거나(gitWrite) 후보 커밋을 만들고(merge-tree·commit-tree) 통합
- * 브랜치를 옮길 때(update-ref)뿐이다.
+ * 메시지를 읽는 통합·반영의 판독과, 끝난 방법을 나눠 보는 기준 브랜치 갱신(moveBase)만 spawnGit을 직접 부른다. 쓰는 명령은 배정의 최초 등록이 저장소
+ * ID 설정을 쓸 때(configRepositoryId), 준비가 워크트리·작업 브랜치를 만들고 루트를 전환할 때(gitWrite), 통합과 반영이 통합 공간을 만들고
+ * 옮기거나(gitWrite) 후보 커밋을 만들 때(merge-tree·commit-tree), 통합이 통합 브랜치를 옮길 때(update-ref), 반영이 기준 브랜치를 옮길 때
+ * (update-ref 또는 merge --ff-only)뿐이다.
  */
 function runGit(cwd, args, input, timeout = gitTimeout, reflogAction) {
   const result = spawnGit(cwd, args, input, timeout, reflogAction);
@@ -3220,6 +3223,9 @@ const stampText = value => {
   const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
   return new Date(Date.UTC(year, month - 1, day)).getUTCDate() === day && !Number.isNaN(Date.parse(value));
 };
+/** 사용자의 승인 기록이다: 답변을 옮긴 근거, 승인한 표의 지문, 확인한 시각. */
+const approvalShape = value => plainObject(value) && exactKeys(value, approvalKeys) && evidenceText(value.evidence) && isDigest(value.fingerprint) &&
+  stampText(value.checkedAt);
 /** 승인·정리 동의를 정해진 키 순서로 둔다. */
 const approvalOf = value => value === null ? null : { evidence: value.evidence, fingerprint: value.fingerprint, checkedAt: value.checkedAt };
 const cleanupOf = value => value === null ? null : { evidence: value.evidence, checkedAt: value.checkedAt };
@@ -3246,8 +3252,7 @@ function checkAssignRequest(request, project) {
   if (!isId(request.operationId) || !isId(request.rootId) || !plainObject(proposal) || !exactKeys(proposal, assignProposalKeys) ||
       typeof request.baseOid !== 'string' || !oidText.test(request.baseOid) || !isDigest(request.proposalHash)) throw bad();
   checkProposeRequest(proposal);
-  if (!(approval === null || plainObject(approval) && exactKeys(approval, approvalKeys) && evidenceText(approval.evidence) &&
-      isDigest(approval.fingerprint) && stampText(approval.checkedAt))) throw bad();
+  if (!(approval === null || approvalShape(approval))) throw bad();
   if (!Array.isArray(spaces) || spaces.length < 2 || spaces.length > maxEntries + 1) throw bad();
   let roots = 0;
   spaces.forEach((space, index) => {
@@ -4281,8 +4286,8 @@ function readProvisionRequest(file) {
 }
 
 /**
- * 준비와 통합의 Git 쓰기 명령이다. 시간 제한 없이 끝날 때까지 기다린다(전체 checkout과 사용자 설정의 훅·필터가 이 안에서 돈다).
- * 성공하면 true다. 실패(실행 오류 포함)는 준비에서 그 공간의 create-failed, 통합에서 그 묶음의 candidate-failed다.
+ * 준비·통합·반영의 Git 쓰기 명령이다. 시간 제한 없이 끝날 때까지 기다린다(전체 checkout과 사용자 설정의 훅·필터가 이 안에서 돈다).
+ * 성공하면 true다. 실패(실행 오류 포함)는 준비에서 그 공간의 create-failed, 통합과 반영에서 그 묶음의 candidate-failed다.
  */
 function gitWrite(cwd, args, reflogAction) {
   try { return runGit(cwd, args, undefined, null, reflogAction).status === 0; }
@@ -6749,7 +6754,9 @@ const queuedReasons = new Set(['after-pending', 'root-overlap', 'unreachable', '
 // 통합 사유의 순서다(통합 결과 표의 순서. 마지막은 요청 전체를 멈추는 사유다).
 const integrationOrder = [...queuedReasons, 'after-held', 'after-missing', 'no-commit', 'record-changed', 'commit-changed', 'contract-changed',
   'contract-unreadable', 'unapproved-commit', 'out-of-scope', 'tracked-memory', 'conflict', 'merge-timeout', 'validation-failed',
-  'validation-undecided', 'external-change', 'candidate-changed', 'source-mismatch', 'root-scope'];
+  'validation-undecided', 'external-change', 'candidate-changed', 'source-mismatch', 'root-scope',
+  // 반영에만 있는 사유다(worktrees.md의 반영 결과).
+  'commit-missing', 'result-changed', 'base-moved', 'evidence-changed', 'base-in-use', 'base-dirty', 'approval-mismatch', 'approval-early'];
 // 다시 보려면 오래 걸리는 사유다. 이 사유로 보류한 결과는 그 Task를 지정했을 때만 다시 심사한다.
 const namedReasons = new Set(['merge-timeout', 'validation-failed', 'validation-undecided']);
 
@@ -6833,8 +6840,8 @@ function mergeTree(cwd, first, second, limit) {
 }
 
 /** 두 커밋(또는 tree) 사이에 달라진 경로다. 이름 변경은 삭제와 추가로 본다. UTF-8이 아닌 이름은 대체 문자로 읽는다. */
-function changedPaths(cwd, from, to) {
-  const result = spawnGit(cwd, ['diff-tree', '-r', '-z', '--name-only', '--no-renames', '--ignore-submodules=none', from, to], undefined, gitTimeout);
+function changedPaths(cwd, from, to, ...only) {
+  const result = spawnGit(cwd, ['diff-tree', '-r', '-z', '--name-only', '--no-renames', '--ignore-submodules=none', ...only, from, to], undefined, gitTimeout);
   if (result.error || result.status !== 0) throw fail('git-error');
   return result.stdout.toString('utf8').split('\0').filter(Boolean);
 }
@@ -7347,7 +7354,8 @@ const integrateStartKeys = ['version', 'action', 'attempt', 'replaces', 'task', 
 const integrateFinishKeys = ['version', 'action', 'attempt', 'verdict', 'evidence', 'rootWork'];
 const integrationKeys = ['version', 'resultId', 'batchId', 'task', 'previousOid', 'targetOid', 'candidateOid', 'state', 'reasons',
   'affectedKeys', 'evidence', 'attempt', 'confirmed', 'updatedAt'];
-const integrationTarget = /^worktrees\/(?:registry\.json|integrations\/(?:[0-9a-f]{64}\.json|evidence\/[0-9a-f]{32}\.md))$/;
+const integrationTarget = /^worktrees\/(?:registry\.json|(?:integrations\/[0-9a-f]{64}|promotions\/[0-9a-f]{32})\.json|(?:integrations|promotions)\/evidence\/[0-9a-f]{32}\.md)$/;
+const integrationEvidence = /^worktrees\/integrations\/evidence\/[0-9a-f]{32}\.md$/;
 const finishVerdicts = ['passed', 'failed', 'undecided'];
 const verificationLimit = 256 * 1024;
 const integrateExit = new Set(['candidate', 'integrated', 'none']);
@@ -7389,13 +7397,27 @@ const confirmedShape = value => plainObject(value) && exactKeys(value, ['paths',
 const confirmedRequest = value => plainObject(value) && isDigest(value.resultId) &&
   confirmedShape(Object.fromEntries(Object.entries(value).filter(([name]) => name !== 'resultId')));
 
-/** 통합 요청 파일을 읽고 형식을 확인한다. 형식 규칙은 쓰기 요청과 같다. */
-function readIntegrateRequest(file) {
+/** 통합·반영 요청 파일의 내용이다. */
+function requestBytes(file) {
   if (typeof file !== 'string' || file.includes('\0') || !path.isAbsolute(file)) throw broken('usage');
   let bytes;
   try { bytes = readPlain(file, recordLimit, () => broken('unreadable-request')); }
   catch { throw broken('unreadable-request'); }
   if (!bytes) throw broken('unreadable-request');
+  return bytes;
+}
+/** 루트의 배정 밖 Task 범위다. 영향 확인 요청의 tasks와 같은 형식이다. 다만 모르는 값(null)은 받지 않는다. */
+function checkRootWork(rootWork) {
+  const bad = () => invalid('request');
+  if (!Array.isArray(rootWork) || rootWork.some(item => !plainObject(item) || [item.key, item.writes, item.contracts].includes(null))) throw bad();
+  if (rootWork.length) checkImpactRequest({ generated: [], tasks: rootWork });
+  if (rootWork.some((item, index) => rootWork.slice(0, index).some(other => sameTask(other.key, item.key)))) throw bad();
+}
+const evidenceFile = value => typeof value === 'string' && !value.includes('\0') && path.isAbsolute(value);
+
+/** 통합 요청 파일을 읽고 형식을 확인한다. 형식 규칙은 쓰기 요청과 같다. finish면 검증 근거 글도 읽는다(verification). */
+function readIntegrateRequest(file) {
+  const bytes = requestBytes(file);
   const start = parseStrict(bytes, integrateStartKeys);
   const request = start ?? parseStrict(bytes, integrateFinishKeys);
   const bad = () => invalid('request');
@@ -7404,14 +7426,9 @@ function readIntegrateRequest(file) {
     const { replaces, task, confirmed } = request;
     if (!(replaces === null || isId(replaces) && replaces !== request.attempt) || !(task === null || isTaskKey(task)) ||
         !(confirmed === null || task !== null && confirmedRequest(confirmed))) throw bad();
-  } else if (!finishVerdicts.includes(request.verdict) || typeof request.evidence !== 'string' || request.evidence.includes('\0') ||
-      !path.isAbsolute(request.evidence)) throw bad();
-  // 루트의 배정 밖 Task 범위는 영향 확인 요청의 tasks와 같은 형식이다. 다만 모르는 값(null)은 받지 않는다.
-  const { rootWork } = request;
-  if (!Array.isArray(rootWork) || rootWork.some(item => !plainObject(item) || [item.key, item.writes, item.contracts].includes(null))) throw bad();
-  if (rootWork.length) checkImpactRequest({ generated: [], tasks: rootWork });
-  if (rootWork.some((item, index) => rootWork.slice(0, index).some(other => sameTask(other.key, item.key)))) throw bad();
-  return request;
+  } else if (!finishVerdicts.includes(request.verdict) || !evidenceFile(request.evidence)) throw bad();
+  checkRootWork(request.rootWork);
+  return start ? request : { ...request, verification: readVerification(request.evidence) };
 }
 
 /** 검증 근거 글이다. 크기·인코딩·비밀 형태를 본다. 후보 ID가 있는지는 시도를 찾은 뒤에 본다. 값은 출력하지 않는다. */
@@ -7438,7 +7455,7 @@ const integrationShape = value => isDigest(value.resultId) && isId(value.batchId
   (value.state === 'integrated' ? oidText.test(value.candidateOid) : value.candidateOid === null) &&
   Array.isArray(value.reasons) && value.reasons.every(reasonShape) && Array.isArray(value.affectedKeys) && value.affectedKeys.every(isTaskKey) &&
   (value.evidence === null || plainObject(value.evidence) && exactKeys(value.evidence, ['path', 'sha256']) &&
-    integrationTarget.test(value.evidence.path) && isDigest(value.evidence.sha256)) &&
+    integrationEvidence.test(value.evidence.path) && isDigest(value.evidence.sha256)) &&
   (value.attempt === null || attemptShape(value.attempt)) && (value.confirmed === null || confirmedShape(value.confirmed)) &&
   typeof value.updatedAt === 'string';
 
@@ -7540,14 +7557,21 @@ function setRecord(ctx, record) {
   ctx.dirty.add(record.resultId);
 }
 
-/** 바뀐 통합 기록과 함께 쓸 파일을 journal 하나로 쓴다. */
+/** 바뀐 통합 기록·반영 기록과 함께 쓸 파일을 journal 하나로 쓴다. */
 function writeRecords(ctx, files = []) {
-  const records = [...ctx.dirty].map(resultId => ({ path: `worktrees/integrations/${resultId}.json`, resultId,
-    before: ctx.digests.get(resultId) ?? null, bytes: Buffer.from(JSON.stringify(ctx.records.get(resultId), null, 2) + '\n') }));
+  const changed = (folder, ids, values, digests) => [...ids].map(id => ({ path: `worktrees/${folder}/${id}.json`, id, digests,
+    before: digests.get(id) ?? null, bytes: Buffer.from(JSON.stringify(values.get(id), null, 2) + '\n') }));
+  const records = [...changed('integrations', ctx.dirty, ctx.records, ctx.digests),
+    ...changed('promotions', ctx.dirtyPromotions, ctx.promotions, ctx.promotionDigests)];
   writeIntegration(ctx, [...files, ...records]);
-  for (const file of records) ctx.digests.set(file.resultId, digest(file.bytes));
+  for (const { id, digests, bytes } of records) digests.set(id, digest(bytes));
   ctx.dirty.clear();
+  ctx.dirtyPromotions.clear();
 }
+
+/** 디스크의 통합 기록과 반영 기록을 읽어 둔다. 쓰지 않은 변경은 버린다. */
+const readRecords = ctx => Object.assign(ctx, readIntegrations(ctx.control), readPromotions(ctx.control, ctx.registry.value),
+  { dirty: new Set(), dirtyPromotions: new Set() });
 
 /**
  * 통합 위치다. baseOid에서 시작해 integrated 기록의 previousOid에서 candidateOid로 이어 간 끝이다.
@@ -7620,8 +7644,8 @@ function openBatch(ctx, batchId, named, confirmed) {
 const integrationHead = ({ env, space }) => commitOf(env.project, `refs/heads/${space.branch}`);
 
 /**
- * 이미 만든 통합 공간이 그대로인지 본다. 통합 위치의 통합 브랜치에 있으면 그 브랜치 이름, 이 묶음의 기록에 있는 후보에 분리돼 있으면
- * 그 커밋 ID다. 하나라도 다르면 null이다. 아무것도 바꾸지 않는다.
+ * 이미 만든 통합 공간이 그대로인지 본다. 통합 위치의 통합 브랜치에 있으면 그 브랜치 이름, 이 묶음의 통합·반영 기록에 있는 후보에 분리돼
+ * 있으면 그 커밋 ID다. 하나라도 다르면 null이다. 아무것도 바꾸지 않는다.
  */
 function spacePlace(ctx, { env, batch, space, tip }) {
   const entry = worktreeEntries(env.project).find(item => item.path === space.path);
@@ -7631,8 +7655,8 @@ function spacePlace(ctx, { env, batch, space, tip }) {
   if (!location || location.top !== space.path || location.commonDir !== env.commonDir || location.gitDir === location.commonDir ||
       unfinishedMarks.some(name => presentOrUnknown(path.join(location.gitDir, name))) || !interruptedClean(space.path, wholeStatusArgs)) return null;
   if (entry.branch !== null) return entry.branch === space.branch && entry.head === tip ? space.branch : null;
-  return [...ctx.records.values()].some(record => record.batchId === batch.batchId && record.attempt?.candidateOid === entry.head)
-    ? entry.head : null;
+  const candidates = [...[...ctx.records.values()].map(({ batchId, attempt }) => ({ batchId, candidateOid: attempt?.candidateOid })), ...ctx.promotions.values()];
+  return candidates.some(({ batchId, candidateOid }) => batchId === batch.batchId && candidateOid === entry.head) ? entry.head : null;
 }
 
 /** 통합 공간의 HEAD를 옮긴다. to가 커밋이면 분리하고, 통합 브랜치 이름이면 그 브랜치로 돌린다. 옮겼으면 true다. */
@@ -7845,7 +7869,13 @@ function startBatch(ctx, request, batchId, rows) {
   if (open && open.attempt.id !== replaces) {
     throw stopBatch('attempt-active', { keys: [open.task], values: [open.attempt.id, open.attempt.startedAt] });
   }
+  // 반영 후보를 검증하는 동안에도 통합 공간을 쓴다.
+  const promoting = livePromotion(ctx, batchId);
+  if (promoting?.state === 'open' && promoting.attempt !== replaces) {
+    throw stopBatch('attempt-active', { values: [promoting.attempt, promoting.startedAt] });
+  }
   if (open) setRecord(ctx, { ...open, attempt: { ...open.attempt, verdict: 'dropped' } });
+  if (promoting?.state === 'open') setPromotion(ctx, replaced(promoting));
   let ready;
   work.judge.judged.clear();
   for (let opened = false; ;) {
@@ -7881,28 +7911,34 @@ function startBatch(ctx, request, batchId, rows) {
   return candidateOf(work, ctx.records.get(ready.resultId));
 }
 
-/** 이미 연 시도의 후보를 다시 돌려준다. 통합 공간을 후보로 옮기지 못한 채 멈췄으면 옮긴다. 검증 중인 공간의 파일은 보지 않는다. */
+/** 이미 연 시도의 후보를 다시 돌려준다. */
 function resumeCandidate(ctx, work, record) {
-  const { candidateOid } = record.attempt;
+  returnToCandidate(ctx, work, record.attempt.candidateOid);
+  return candidateOf(work, record);
+}
+
+/** 통합 공간을 후보로 옮기지 못한 채 멈췄으면 옮긴다. 이미 후보에 있으면 검증 중이므로 공간의 파일은 보지 않는다. */
+function returnToCandidate(ctx, work, candidateOid) {
   const entry = worktreeEntries(work.env.project).find(item => item.path === work.space.path);
   if (!entry || entry.branch !== null || entry.head !== candidateOid) {
     if (spacePlace(ctx, work) === null) throw stopSpace(work, 'space-changed');
     if (!moveSpace(work, candidateOid)) throw stopSpace(work, 'candidate-failed');
   }
-  return candidateOf(work, record);
 }
 
-/**
- * 시도를 닫고 기록한 뒤 통합 공간을 통합 브랜치로 돌린다. 변경이 있거나 돌리지 못하거나 묶음이 멈춰 있으면(work가 null) 그대로 두고 다음 start가
- * 다시 본다.
- */
+/** 후보에 분리돼 있는 통합 공간을 통합 브랜치로 돌린다. 변경이 있거나 돌리지 못하거나 묶음이 멈춰 있으면(work가 null) 그대로 둔다. */
+function leaveCandidate(ctx, work, candidateOid) {
+  try {
+    if (work && spacePlace(ctx, work) === candidateOid) moveSpace(work, work.space.branch);
+  } catch { /* 결과는 이미 기록했다 */ }
+}
+
+/** 시도를 닫고 기록한 뒤 통합 공간을 통합 브랜치로 돌린다. 돌리지 못했으면 다음 start가 다시 본다. */
 function closeAttempt(ctx, work, record, files) {
   setRecord(ctx, record);
   writeRecords(ctx, files);
   ctx.step('closed');
-  try {
-    if (work && spacePlace(ctx, work) === record.attempt.candidateOid) moveSpace(work, work.space.branch);
-  } catch { /* 결과는 이미 기록했다 */ }
+  leaveCandidate(ctx, work, record.attempt.candidateOid);
   return ctx.records.get(record.resultId);
 }
 
@@ -7972,7 +8008,7 @@ function startIntegration(ctx, request, output) {
       } catch (caught) {
         if (!(caught instanceof BatchHold)) throw caught;
         // 쓰지 않은 변경은 버린다. 다음 묶음은 디스크의 기록에서 다시 시작한다.
-        if (ctx.dirty.size) Object.assign(ctx, readIntegrations(ctx.control), { dirty: new Set() });
+        if (ctx.dirty.size || ctx.dirtyPromotions.size) readRecords(ctx);
         output.batches.push({ batchId, reasons: caught.reasons.map(cappedReason) });
       } finally {
         // 요청 전체를 멈춰도(root-scope 등) 이 묶음에서 심사한 결과를 알린다.
@@ -7987,7 +8023,7 @@ function startIntegration(ctx, request, output) {
 }
 
 /** finish다. 시도의 판정을 기록하고, 통과한 후보만 통합 브랜치에 반영한다. */
-function finishIntegration(ctx, request, verification, output) {
+function finishIntegration(ctx, request, output) {
   let record = [...ctx.records.values()].find(item => item.attempt?.id === request.attempt);
   const item = record && ctx.scope.items.find(other => other.batchId === record.batchId && sameTask(other.key, record.task));
   if (!item) throw blocked('attempt-unknown');
@@ -8001,7 +8037,7 @@ function finishIntegration(ctx, request, verification, output) {
     catch (caught) { holdBatch(caught); }
     // 묶음이 멈춰 있어도 실패와 판정 불가는 기록한다. 기록하지 않으면 앞서 기록한 통과를 다음 start가 반영한다.
     if (work || request.verdict !== 'passed' && notMoved(ctx, record)) {
-      try { record = applyVerdict(ctx, work, record, request, verification); }
+      try { record = applyVerdict(ctx, work, record, request); }
       catch (caught) { holdBatch(caught); }
     }
   }
@@ -8037,8 +8073,8 @@ function notMoved(ctx, { batchId, previousOid, attempt: { verdict, candidateOid 
 }
 
 /** 열린 시도에 이번 판정을 적용하고 그 기록을 돌려준다. work가 null이면 묶음이 멈춰 있는 것이고, 실패와 판정 불가만 온다. */
-function applyVerdict(ctx, work, record, request, verification) {
-  const { attempt } = record;
+function applyVerdict(ctx, work, record, request) {
+  const { attempt } = record, { verification } = request;
   const passed = request.verdict === 'passed';
   // 통과를 기록했어도 통합 브랜치를 옮기기 전이면 실패나 판정 불가로 바꾼다.
   if (attempt.verdict === 'passed' && (passed || work?.moved)) return settleAttempt(ctx, work, record);
@@ -8077,25 +8113,25 @@ function evidenceDigest(ctx, record, { path: file, sha256 }) {
   return before;
 }
 
+/** 통합·반영 실행 하나의 문맥이다. hooks는 테스트가 단계 경계를 관측하거나 중단하고, 자동 병합의 시간 제한을 줄이려고 넘기는 값이다. */
+const newRun = hooks => ({ step: (name, detail) => hooks.onStep?.(name, detail), phase: 'checking', own: null, targets: null, judges: [],
+  reasons: [], mergeLimit: hooks.mergeLimit ?? mergeLimit });
+
 /**
- * 수집한 결과의 커밋을 통합 공간에서 하나씩 통합한다(worktrees.md의 Integration). start는 검증할 후보를 두고, finish는 검증 판정을 반영한다.
- * @param {string[]} args ['integrate', 프로젝트 절대 경로, 요청 파일 절대 경로]
- * @param {{onStep?:(name:string, detail?:object)=>void, mergeLimit?:number}} [hooks] 테스트가 단계 경계를 관측하거나 중단하고, 자동 병합의 시간
- *   제한을 줄이려고 넘기는 값이다.
+ * 통합과 반영의 실행 틀이다. 요청을 읽고, 루트의 쓰기 잠금을 잡고, 중단된 기록 쓰기를 마친 뒤 act를 부른다. 둘은 operationId와 journal이 같아
+ * 동시에 돌지 않으며, 한쪽이 끊긴 기록 쓰기를 다른 쪽이 마친다. act는 output과 ctx.reasons를 채우고 status를 돌려준다. single은 요청 전체가
+ * 멈췄을 때 비우는 출력 키다.
  */
-export function integrate(args, hooks = {}) {
-  const ctx = { step: (name, detail) => hooks.onStep?.(name, detail), phase: 'checking', own: null, targets: null, dirty: new Set(),
-    mergeLimit: hooks.mergeLimit ?? mergeLimit, judges: [] };
-  const output = { candidate: null, results: [], batches: [] };
+function runIntegration(ctx, args, { name, read, act, output, single, passes, rootOnly = false }) {
   let operation = null;
   try {
-    if (analysisUsage(args, 'integrate')) throw broken('usage');
+    if (analysisUsage(args, name)) throw broken('usage');
     const project = projectPath(args[1]);
-    const request = readIntegrateRequest(args[2]);
-    const verification = request.action === 'finish' ? readVerification(request.evidence) : null;
-    const { rootId, rootMemory, rootControl } = collectScope(project, null);
+    const request = read(args[2]);
+    const { rootId, rootProject, rootMemory, rootControl } = collectScope(project, null);
+    if (rootOnly && rootProject !== project) throw blocked('not-root');
     operation = hashOf(['integrate', rootId]).slice(0, 32);
-    Object.assign(ctx, { memory: rootMemory, control: rootControl, rootWork: request.rootWork,
+    Object.assign(ctx, { memory: rootMemory, control: rootControl, rootWork: request.rootWork ?? [],
       request: { operationId: operation, workspaceId: rootId, generation: readRegistry(rootControl).value.generation } });
     ctx.own = acquire(ctx.memory, ctx.control, ctx.request, randomHex());
     ctx.step('locked', { takeover: ctx.own.takeover });
@@ -8105,22 +8141,629 @@ export function integrate(args, hooks = {}) {
     if (ctx.scope.rootId !== rootId) throw blocked('root-mismatch');
     ctx.registry = readRegistry(ctx.control);
     ctx.receipts = readReceipts(ctx.control);
-    Object.assign(ctx, readIntegrations(ctx.control));
-    const status = request.action === 'start' ? startIntegration(ctx, request, output) : finishIntegration(ctx, request, verification, output);
+    readRecords(ctx);
+    const status = act(ctx, request, output);
     ctx.step('done');
     release(ctx.own);
     ctx.phase = 'released';
-    return { exit: integrateExit.has(status) ? 0 : 1, result: { status, reasons: [], operation, ...output } };
+    return { exit: passes.has(status) ? 0 : 1, result: { status, reasons: ctx.reasons, operation, ...output } };
   } catch (caught) {
     // 수집과 함께 쓰는 판독은 Hold로 멈춘다. 정책상 보류(receipt-unreadable 등)가 아니면 다시 실행하면 되는 판독 오류(root-unreachable)다.
     let outcome = caught instanceof Hold ? (caught.status === 'blocked' ? blocked : broken)(caught.reasons[0]) : outcomeOf(caught);
     if (!abandon(ctx)) outcome = broken('write-failed');
     return { exit: outcome.status === 'error' ? 2 : 1, result: { status: outcome.status,
-      reasons: [cappedReason(outcome.extra.detail ?? reasonOf(outcome.reason ?? outcome.status))], operation: outcome.extra.operation ?? operation, ...output, candidate: null } };
+      reasons: [cappedReason(outcome.extra.detail ?? reasonOf(outcome.reason ?? outcome.status))], operation: outcome.extra.operation ?? operation, ...output, [single]: null } };
+  }
+}
+
+/**
+ * 수집한 결과의 커밋을 통합 공간에서 하나씩 통합한다(worktrees.md의 Integration). start는 검증할 후보를 두고, finish는 검증 판정을 반영한다.
+ * @param {string[]} args ['integrate', 프로젝트 절대 경로, 요청 파일 절대 경로]
+ * @param {{onStep?:(name:string, detail?:object)=>void, mergeLimit?:number}} [hooks] newRun의 값
+ */
+export function integrate(args, hooks = {}) {
+  const ctx = newRun(hooks);
+  const output = { candidate: null, results: [], batches: [] };
+  try {
+    return runIntegration(ctx, args, { name: 'integrate', read: readIntegrateRequest, output, single: 'candidate', passes: integrateExit,
+      act: (...rest) => (rest[1].action === 'start' ? startIntegration : finishIntegration)(...rest) });
   } finally {
     // 요청이 멈췄어도 알린다. 돌려주는 결과와 같은 배열이다.
     showTimeouts(ctx, output.results);
   }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 기준 브랜치 반영(worktrees.md의 Promotion). 루트에서만 쓴다. start는 통합 브랜치와 기준 브랜치를 합친 후보를 통합 공간에 두고, finish는 그 후보의
+// 전체 검증 결과를 기록하고, apply는 사용자가 그 후보와 결과를 승인했을 때만 기준 브랜치를 후보로 옮긴다. 원격에는 보내지 않는다.
+// 사용법: node worktrees.mjs promote <프로젝트 절대 경로> <요청 파일 절대 경로>
+// 출력: JSON 하나 {"status","reasons","operation","promotion","tasks"}. 기록 원문은 옮기지 않는다.
+//   exit 0: candidate·verified·ready·promoted·none, exit 1: held·undecided·busy·blocked·invalid, exit 2: error
+// 도우미는 사용자가 실제로 승인했는지 알 수 없고, 승인 기록의 지문과 시각이 지금 다시 만든 표와 맞는지만 본다.
+
+const promoteKeys = {
+  start: ['version', 'action', 'attempt', 'batchId', 'replaces'],
+  finish: ['version', 'action', 'attempt', 'checks', 'evidence'],
+  apply: ['version', 'action', 'attempt', 'approval', 'rootWork'],
+};
+const promotionKeys = ['version', 'attempt', 'batchId', 'baseRef', 'baseOid', 'integrationOid', 'candidateOid', 'results', 'state', 'reasons',
+  'checks', 'evidence', 'verifiedAt', 'approval', 'applied', 'startedAt', 'updatedAt'];
+// 끝나지 않은 시도의 상태다. 묶음마다 하나뿐이다. 끝난 시도는 applied(반영함)나 closed(반영하지 않고 닫음)다.
+const liveStates = ['open', 'verified', 'applying'];
+const checkResults = ['passed', 'failed', 'undecided', 'excluded'];
+const promotionName = /^([0-9a-f]{32})\.json$/;
+const promotionEvidence = attempt => `worktrees/promotions/evidence/${attempt}.md`;
+// 같은 요청을 다시 보내면 풀릴 수 있는 사유다.
+const retryReasons = new Set(['unreachable', 'session-active', 'git-error', 'internal']);
+const promoteExit = new Set(['candidate', 'verified', 'ready', 'promoted', 'none']);
+const headsRef = 'refs/heads/';
+
+const checkShape = value => plainObject(value) && exactKeys(value, ['task', 'criteria', 'result', 'reason']) &&
+  (value.task === null || isTaskKey(value.task)) && evidenceText(value.criteria) && checkResults.includes(value.result) &&
+  (value.result === 'passed' ? value.reason === null : evidenceText(value.reason));
+/** 검증 항목들이다. 같은 Task의 같은 기준은 한 번만 적는다. */
+const checksShape = value => Array.isArray(value) && value.length > 0 && value.every(checkShape) &&
+  new Set(value.map(({ task, criteria }) => JSON.stringify([task && taskKeyOf(task), criteria]))).size === value.length;
+
+/** 반영 요청 파일을 읽고 형식을 확인한다. finish면 검증 근거 글도 읽는다(verification). */
+function readPromoteRequest(file) {
+  const bytes = requestBytes(file);
+  const bad = () => invalid('request');
+  const request = Object.entries(promoteKeys).map(([action, keys]) => ({ action, value: parseStrict(bytes, keys) }))
+    .find(({ action, value }) => value?.action === action)?.value;
+  if (!request || !isId(request.attempt)) throw bad();
+  const { action, replaces, approval, checks } = request;
+  if (action === 'start') {
+    if (!isId(request.batchId) || !(replaces === null || isId(replaces) && replaces !== request.attempt)) throw bad();
+    return request;
+  }
+  if (action === 'apply') {
+    if (!(approval === null || approvalShape(approval))) throw bad();
+    checkRootWork(request.rootWork);
+    checkSecret(approval ? [approval.evidence] : []);
+    return request;
+  }
+  if (!checksShape(checks) || !evidenceFile(request.evidence)) throw bad();
+  checkSecret(checks.flatMap(({ criteria, reason }) => [criteria, reason ?? '']));
+  return { ...request, verification: readVerification(request.evidence) };
+}
+
+/** 기록에 남길 글에 비밀 형태 값이 있으면 받지 않는다. history 기록과 같은 검사다. */
+function checkSecret(texts) {
+  if (historySecret(texts)) throw stopRequest('invalid', reasonOf('evidence', { values: ['secret'] }));
+}
+
+const oidShape = value => typeof value === 'string' && oidText.test(value);
+const resultShape = value => plainObject(value) && exactKeys(value, ['key', 'resultId', 'commits']) && isTaskKey(value.key) && isDigest(value.resultId) &&
+  Array.isArray(value.commits) && value.commits.length > 0 && value.commits.every(oidShape);
+/** 반영 기록 하나의 형식이다. 상태마다 있어야 하는 값도 본다. */
+function promotionShape(value) {
+  const { attempt, baseRef, state, checks, evidence, verifiedAt, approval, applied } = value;
+  const target = isId(attempt) && isId(value.batchId) && typeof baseRef === 'string' && baseRef.startsWith(headsRef) &&
+    branchName(baseRef.slice(headsRef.length)) && [value.baseOid, value.integrationOid, value.candidateOid].every(oidShape) &&
+    Array.isArray(value.results) && value.results.length > 0 && value.results.every(resultShape);
+  const verification = evidence === null ? checks === null && verifiedAt === null
+    : plainObject(evidence) && exactKeys(evidence, ['path', 'sha256']) && evidence.path === promotionEvidence(attempt) && isDigest(evidence.sha256) &&
+      checksShape(checks) && stampText(verifiedAt);
+  const update = (approval === null || approvalShape(approval)) &&
+    (applied === null || plainObject(applied) && exactKeys(applied, ['oid', 'at']) && oidShape(applied.oid) && stampText(applied.at));
+  const needs = { open: [false, false, false], verified: [true, false, false], applying: [true, true, false], applied: [true, true, true] };
+  const has = [evidence, approval, applied].map(item => item !== null);
+  return target && verification && update && (state === 'closed' ? applied === null : needs[state]?.every((need, index) => need === has[index])) &&
+    Array.isArray(value.reasons) && value.reasons.every(reasonShape) && [value.startedAt, value.updatedAt].every(stampText);
+}
+
+/**
+ * 루트의 반영 기록들(시도 ID → 기록)과 각 파일의 지문이다. 읽을 수 없거나 형식이 다르거나, 기준 브랜치가 배정과 다르거나, 한 묶음에 끝나지 않은
+ * 시도가 둘이면 promotion-unreadable이다.
+ */
+function readPromotions(control, { batches }) {
+  const folder = path.join(control, 'promotions');
+  const bad = () => blocked('promotion-unreadable');
+  const promotions = new Map(), promotionDigests = new Map(), live = [];
+  for (const name of recordNames(folder, bad)) {
+    if (name === 'evidence') continue;
+    const match = promotionName.exec(name);
+    const bytes = match && readPlain(path.join(folder, name), recordLimit, bad);
+    const value = bytes && parseStrict(bytes, promotionKeys);
+    if (!value || !promotionShape(value) || value.attempt !== match[1]) throw bad();
+    if (batches.some(({ batchId, baseRef }) => batchId === value.batchId && baseRef !== value.baseRef)) throw bad();
+    if (liveStates.includes(value.state)) live.push(value.batchId);
+    promotions.set(value.attempt, value);
+    promotionDigests.set(value.attempt, digest(bytes));
+  }
+  if (new Set(live).size !== live.length) throw bad();
+  return { promotions, promotionDigests };
+}
+
+/** 이 묶음에서 끝나지 않은 반영 시도다. 없으면 null이다. */
+const livePromotion = (ctx, batchId) => [...ctx.promotions.values()].find(item => item.batchId === batchId && liveStates.includes(item.state)) ?? null;
+
+/** 다른 시도가 대신하거나 더 반영할 것이 없어 닫은 시도다. */
+const replaced = record => ({ ...record, state: 'closed', reasons: [reasonOf('replaced')] });
+/** 바꿀 반영 기록이다. 다음 writeRecords가 쓴다. */
+function setPromotion(ctx, record) {
+  ctx.promotions.set(record.attempt, { ...record, updatedAt: stampOf(new Date()) });
+  ctx.dirtyPromotions.add(record.attempt);
+}
+/** 반영 기록 하나를 바로 쓰고 쓴 기록을 돌려준다. */
+function savePromotion(ctx, record, files) {
+  setPromotion(ctx, record);
+  writeRecords(ctx, files);
+  return ctx.promotions.get(record.attempt);
+}
+
+/** 승인할 표의 지문이다. 사용자가 본 대상·포함한 결과·검증 결과나 함께 바뀔 작업 트리(basePath)가 하나라도 바뀌면 달라진다. */
+const promotionFingerprint = (rootId, { attempt, batchId, baseRef, baseOid, integrationOid, candidateOid, results, checks, evidence }, basePath) =>
+  hashOf({ version: 1, rootId, promotion: { attempt, batchId, baseRef, baseOid, integrationOid, candidateOid, results, checks, evidence }, basePath });
+
+/** 출력의 반영 시도다. path는 검증 중인 시도의 통합 공간, basePath는 apply가 확인한 기준 브랜치의 작업 트리다. fingerprint는 ready에서만 있다. */
+function showPromotion(ctx, record, basePath = null, fingerprint = null) {
+  const { version, reasons, startedAt, updatedAt, ...shown } = record;
+  const batch = ctx.registry.value.batches.find(({ batchId }) => batchId === record.batchId);
+  const space = record.state === 'open' ? batch?.spaces.find(({ role }) => role === 'integration') : null;
+  return { ...shown, path: space?.path ?? null, basePath, fingerprint, pushed: false };
+}
+
+/** tip에는 있고 known 가운데 어디에도 없는 커밋들이다. known에 --no-merges를 넣으면 병합 커밋은 뺀다. */
+const commitsBeyond = (env, tip, ...known) => remember(factsOf(env), `beyond ${tip} ${known.join(' ')}`, () => {
+  const result = git(env.project, ['rev-list', tip, '--not', ...known]);
+  if (result.status !== 0) throw fail('git-error');
+  return new Set(result.stdout.split('\n').filter(Boolean));
+});
+
+/** 이 묶음의 Task 키들이다. 공간 순, 공간 안 order 순이다. */
+const batchKeys = ({ spaces }) => spaces.filter(space => space.role !== 'integration').flatMap(orderedTasks).map(task => taskKeyOf(task.key));
+
+/** 그 Task의 결과로 받았거나 사용자가 확인한 커밋들이다. */
+function ownCommits(env, key) {
+  const receipts = receiptsOf(env, key);
+  return [...new Set(receipts.flatMap(({ resultId, commitOid }) =>
+    [...commitOid === null ? [] : [commitOid], ...env.records.get(resultId)?.confirmed?.commits ?? []]))].sort();
+}
+
+/** 새로 들어가는(env.tip에 있고 기준 브랜치에 없는) 커밋이 있는 Task마다 가장 늦은 결과와 그 커밋들이다. */
+function includedResults(env) {
+  const entered = commitsBeyond(env, env.tip, env.base);
+  return batchKeys(env.batch).map(key => ({ key, resultId: latestOf(env, key)?.resultId ?? null,
+    commits: ownCommits(env, key).filter(commit => entered.has(commit)) })).filter(({ commits }) => commits.length);
+}
+
+/** 가장 늦은 결과의 통합 상태다. 다시 심사해야 정해지는 것은 통합 기록의 상태이고, 기록도 없으면 queued다. */
+const integrationState = (env, { state, resultId }) => state ?? env.records.get(resultId)?.state ?? 'queued';
+/**
+ * 아직 통합되지 않은 Task를 기다리는 사유를 더한다. 커밋 없이 다시 완료한 결과를 지금 확인할 수 없어 통합할 커밋이 남았는지 모르면(queued인데 사유가
+ * 있다), 기다리는 것이 아니라 확인하지 못한 그 사유다.
+ */
+function waitHolds(env, key, reasons) {
+  const open = openResult(env, key), state = integrationState(env, open), unread = state === 'queued' && !open.committed ? open.reasons : [];
+  for (const reason of unread) reasons.add(reason.code, { ...reason, keys: [key] });
+  if (!unread.length) reasons.add(state === 'held' ? 'after-held' : 'after-pending', { keys: [key] });
+}
+
+/**
+ * 반영 심사다. 포함한 Task 하나가 지금도 반영할 수 있는지 본다: 출처와 실행 세션, 통합하지 않은 더 늦은 결과, 후보에 빠진 커밋, 루트의 지금 계약,
+ * 선행. 걸린 사유를 더한다.
+ */
+function includedHolds(env, { key }, reasons) {
+  const { space } = batchTask(env, key), latest = openResult(env, key), source = integrationSource(env, space);
+  if (source.code) return reasons.add(source.code, { keys: [key] });
+  if (sameTask(source.session, key)) return reasons.add('session-active', { keys: [key] });
+  if (!['integrated', 'not-required'].includes(latest.state)) return waitHolds(env, key, reasons);
+  // 받은 커밋 가운데 작업 브랜치에 남은 것은 후보나 기준 브랜치에 있어야 한다. 새 커밋으로 대체돼 브랜치에서 빠진 것은 보지 않는다.
+  const tip = commitOf(env.project, headsRef + space.branch);
+  const left = tip === null ? new Set() : commitsBeyond(env, tip, env.tip, env.base);
+  const missing = ownCommits(env, key).filter(commit => left.has(commit));
+  if (missing.length) return reasons.add('commit-missing', { keys: [key], values: missing });
+  const found = integrationReasons(), item = { key, target: env.tip, committed: true, waits: [] };
+  designHolds(env, item, found);
+  if (found.state() === 'ready') predecessorHolds(env, item, found);
+  item.waits.forEach(waited => waitHolds(env, waited, reasons));
+  for (const reason of found.list()) reasons.add(reason.code, reason);
+}
+
+/**
+ * 포함한 Task들을 target을 기준으로 심사해 걸린 사유를 그 Task의 키와 함께 더한다. 새로 들어가는 커밋(병합 제외)은 모두 그 Task들의 것이어야
+ * 한다. 통합할 때 기준 브랜치에 있어 심사하지 않은 커밋을 그 뒤 사용자가 뺐으면, 반영이 그 커밋을 되돌려 넣는다.
+ */
+function judgeIncluded(judge, results, target, reasons) {
+  for (const { key } of results) {
+    const found = integrationReasons();
+    checkResult(includedHolds, judge, { key, target }, found);
+    for (const reason of found.list()) reasons.add(reason.code, reason.keys.length ? reason : { ...reason, keys: [key] });
+  }
+  const own = new Set(results.flatMap(({ commits }) => commits));
+  const strays = [...commitsBeyond(judge, judge.tip, judge.base, '--no-merges')].filter(commit => !own.has(commit));
+  if (strays.length) reasons.add('unapproved-commit', { values: strays });
+}
+
+/** 루트의 지금 계약에서 그 Task의 Validation 표에 적힌 Criteria들이다. 검증 항목에 그대로 옮길 수 있게 숨은 문자는 공백으로 바꾼다. */
+function requiredCriteria(env, key) {
+  const { task } = locateTask(env.memory, key, env.cache);
+  const heading = task?.doc.headings.find(item => item.level === 2 && item.title === 'Validation');
+  const rows = [];
+  let at = -1;
+  for (const line of heading ? plainBody(task.doc, heading) : []) {
+    const cells = tableCells(line);
+    if (!cells) at = -1;
+    else if (at < 0) at = cells.indexOf('Criteria');
+    else if (cells[at] && !/^:?-{3,}:?$/.test(cells[at])) rows.push(shown(cells[at].replace(new RegExp(hiddenText, 'gu'), ' ').trim()));
+  }
+  return [...new Set(rows.filter(Boolean))];
+}
+
+/**
+ * 묶음의 모든 Task를 알린다. 이번에 새로 들어가면 included이고 확인해야 하는 Criteria가 있다. 통합한 커밋이 이미 기준 브랜치에 있으면 promoted다.
+ * 그 밖에는 통합의 상태(integrated는 통합했지만 이 후보에 없는 것)와 사유다.
+ */
+function promotionTasks(env, results) {
+  return batchKeys(env.batch).map(key => {
+    const { space } = batchTask(env, key), included = results.find(item => sameTask(item.key, key));
+    if (included) {
+      return { key, workspaceId: space.workspaceId, resultId: included.resultId, state: 'included', criteria: requiredCriteria(env, key), reasons: [] };
+    }
+    const latest = openResult(env, key), record = env.records.get(latest.resultId);
+    const reached = latest.state === 'integrated' && holdsCommit(env, record.targetOid, env.base);
+    return { key, workspaceId: space.workspaceId, resultId: latest.resultId, state: reached ? 'promoted' : integrationState(env, latest),
+      criteria: [], reasons: (latest.state === null ? record?.reasons ?? [] : latest.reasons).map(cappedReason) };
+  });
+}
+
+/** 검증 결과의 판정이다. 실패가 하나라도 있으면 failed, 정하지 못한 것이 있으면 undecided다. */
+const verdictOf = checks => ['failed', 'undecided'].find(result => checks.some(check => check.result === result)) ?? 'passed';
+
+/** 통과로 볼 수 없게 빠진 검증이다: 포함한 Task의 Criteria, 실제로 통과한 프로젝트 전체 항목(project). */
+function missingChecks(tasks, checks) {
+  const missing = tasks.filter(({ state }) => state === 'included').map(({ key, criteria }) => {
+    const own = checks.filter(({ task }) => task && sameTask(task, key)).map(check => check.criteria);
+    return reasonOf('check-missing', { keys: [key], values: criteria.filter(text => !own.includes(text)) });
+  }).filter(({ values }) => values.length);
+  if (!checks.some(({ task, result }) => task === null && result === 'passed')) missing.push(reasonOf('check-missing', { values: ['project'] }));
+  return missing;
+}
+
+/**
+ * 후보와 포함한 결과가 시도를 열 때 그대로인지 보고, 포함한 Task를 다시 심사한다(finish와 apply). 걸린 사유를 더한다. 심사 문맥의 위치는 후보로 바꾼다.
+ */
+function targetHolds(work, record, reasons) {
+  const { judge, env } = work, { baseOid, integrationOid, candidateOid } = record;
+  if (judge.base !== baseOid) reasons.add('base-moved', { values: [baseOid, judge.base] });
+  // 후보가 기준 커밋을 포함하지 않으면 옮길 때 기준 브랜치의 이력이 빠진다.
+  const holds = [[integrationOid, work.tip], [integrationOid, candidateOid], [baseOid, candidateOid]];
+  if (commitOf(env.project, candidateOid) !== candidateOid || !holds.every(([commit, at]) => containsCommit(env.project, commit, at))) {
+    reasons.add('candidate-changed', { values: [candidateOid] });
+    return;
+  }
+  Object.assign(judge, { tip: candidateOid, base: baseOid });
+  const results = includedResults(judge);
+  const changed = [...record.results, ...results].filter(({ key }) => {
+    const [before, now] = [record.results, results].map(list => list.find(item => sameTask(item.key, key)));
+    return JSON.stringify(before) !== JSON.stringify(now);
+  });
+  if (changed.length) reasons.add('result-changed', { keys: changed.map(({ key }) => key) });
+  judgeIncluded(judge, results, candidateOid, reasons);
+}
+
+/** 반영 시도의 상태를 출력에 두고 status를 돌려준다. */
+function reportPromotion(ctx, output, record, basePath) {
+  output.promotion = showPromotion(ctx, record, basePath);
+  const project = ctx.scope.rootProject;
+  ctx.reasons = record.state === 'closed' ? record.reasons : record.state !== 'applying' ? []
+    : [cappedReason(reasonOf('base-unconfirmed', { paths: baseLocks(project, record), values: [commitOf(project, record.baseRef) ?? 'none'] }))];
+  return { open: 'candidate', verified: 'verified', applying: 'undecided', applied: 'promoted', closed: 'held' }[record.state];
+}
+/** 시도를 그대로 두고 멈춘다. */
+function holdPromotion(ctx, reasons) {
+  ctx.reasons = reasons.map(cappedReason);
+  return 'held';
+}
+
+/**
+ * 갱신을 시작한 시도(applying)의 기준 브랜치를 실제로 확인해 기록을 정한다. 기준 브랜치가 후보와 포함한 커밋을 모두 가지면 applied다. 다만 이
+ * 시도가 옮긴 흔적이 reflog에 있으면 그 가운데 후보로 옮긴 것이 있어야 한다. 갱신하지 않은 것이 확실하면 verified로 돌린다: 방금 Git이
+ * 거부했거나(refused), 옛 위치 그대로이고 옮긴 흔적이 reflog에 없으며 옮기는 중인 Git도 없다. 그 밖에는 판정할 수 없어 그대로 둔다. 도우미만 강제로
+ * 끝나면 Git이 혼자 남아 뒤늦게 옮길 수 있다. 저장소에서 사라진 후보는 들어 있지 않은 것으로 본다.
+ */
+function settlePromotion(ctx, record, refused = false) {
+  if (record.state !== 'applying') return record;
+  const project = ctx.scope.rootProject, { baseRef, baseOid, candidateOid, results } = record;
+  const oid = commitOf(project, baseRef), moves = baseMoves(project, record);
+  if (oid !== null && commitOf(project, candidateOid) !== null && (!moves?.length || moves.includes(candidateOid)) &&
+      [candidateOid, ...results.flatMap(({ commits }) => commits)].every(commit => containsCommit(project, commit, oid))) {
+    return savePromotion(ctx, { ...record, state: 'applied', applied: { oid, at: stampOf(new Date()) } });
+  }
+  const untouched = refused || oid === baseOid && moves?.length === 0 && !baseLocks(project, record).length;
+  return untouched ? savePromotion(ctx, { ...record, state: 'verified', approval: null }) : record;
+}
+/** 기준 브랜치를 연 작업 트리들이다. 이름은 대소문자를 가리지 않고 찾는다. place는 폴더의 실제 경로이고, 폴더가 없으면 null이다. */
+const baseUsers = (project, baseRef) => worktreeEntries(project).filter(({ branch }) => branch !== null && samePath(headsRef + branch, baseRef))
+  .map(({ raw, branch }) => ({ raw, branch, place: realOrNull(raw) }));
+/**
+ * 기준 브랜치나 그것을 연 작업 트리의 index를 어떤 Git이 잡고 있으면 그 잠금 파일들이다. 끊긴 Git이 남긴 것일 수도 있다. 브랜치의 잠금은 참조를
+ * 파일로 두는 저장소에서만 보인다.
+ */
+function baseLocks(project, { baseRef }) {
+  const folders = baseUsers(project, baseRef).flatMap(({ place }) => (place && gitLocation(place)?.gitDir) ?? []);
+  return [path.join(gitLocation(project).commonDir, `${baseRef}.lock`), ...folders.map(folder => path.join(folder, 'index.lock'))].filter(presentOrUnknown);
+}
+/** 기준 브랜치를 옮길 때 reflog에 남기는 표시다. */
+const promoteMark = attempt => `promote: ${attempt}`;
+/** reflog에 남은, 이 시도가 기준 브랜치를 옮긴 커밋들이다. 읽지 못하면 null이다. 기록이 없어진 저장소에서는 옮겼어도 비어 있다. */
+function baseMoves(project, { baseRef, attempt }) {
+  const result = spawnGit(project, ['reflog', 'show', '--no-show-signature', '--no-color', '--no-decorate', '--no-notes', '--no-patch', '--format=%H %gs',
+    '--end-of-options', baseRef, '--'], undefined, gitTimeout);
+  if (result.error || result.status !== 0) return null;
+  const moved = new RegExp(`^(\\w+) ${promoteMark(attempt)}`);
+  return result.stdout.toString('latin1').split('\n').flatMap(line => line.match(moved)?.[1] ?? []);
+}
+
+/** start다. 묶음의 통합 위치를 기준 브랜치에 더할 후보를 정해 통합 공간에 둔다. */
+function startPromotion(ctx, request, output) {
+  const { attempt, batchId, replaces } = request;
+  if (!ctx.registry.value.batches.some(batch => batch.batchId === batchId)) throw blocked('batch-not-found');
+  const same = ctx.promotions.get(attempt);
+  if (same && (same.batchId !== batchId || same.state === 'closed')) throw blocked('attempt-used');
+  if (same?.state === 'applied') return reportPromotion(ctx, output, same);
+  let live = livePromotion(ctx, batchId);
+  if (live) live = settlePromotion(ctx, live);
+  if (live?.state === 'applying' && live.attempt !== replaces) return reportPromotion(ctx, output, live);
+  if (live?.state === 'applied') {
+    if (live.attempt === attempt) return reportPromotion(ctx, output, live);
+    live = null;
+  }
+  const work = openBatch(ctx, batchId, null, null);
+  const other = unfinishedAttempt(ctx, batchId, null) ?? unfinishedAttempt(ctx, batchId, 'passed');
+  if (other) throw stopBatch('attempt-active', { keys: [other.task], values: [other.attempt.id, other.attempt.startedAt] });
+  if (live?.state === 'open' && ![attempt, replaces].includes(live.attempt)) {
+    throw stopBatch('attempt-active', { values: [live.attempt, live.startedAt] });
+  }
+  const { judge } = work;
+  if (live?.state === 'open' && live.attempt === attempt) {
+    Object.assign(judge, { tip: live.candidateOid, base: live.baseOid });
+    output.tasks = promotionTasks(judge, live.results);
+    const status = reportPromotion(ctx, output, live);
+    returnToCandidate(ctx, work, live.candidateOid);
+    return status;
+  }
+  const results = includedResults(judge);
+  output.tasks = promotionTasks(judge, results);
+  if (!results.length) {
+    if (live) {
+      savePromotion(ctx, replaced(live));
+      leaveCandidate(ctx, work, live.candidateOid);
+    }
+    return 'none';
+  }
+  const reasons = integrationReasons();
+  judgeIncluded(judge, results, work.tip, reasons);
+  if (reasons.state() !== 'ready') throw new BatchHold(reasons.list());
+  const target = { baseRef: work.batch.baseRef, baseOid: judge.base, integrationOid: work.tip, results };
+  // 같은 대상을 이미 검증했으면 다시 검증하지 않는다. 후보가 저장소에서 사라졌으면 새로 만든다.
+  if (live?.state === 'verified' && live.attempt !== replaces && sameTarget(live, target) && evidenceIntact(ctx, live) &&
+      commitOf(ctx.scope.rootProject, live.candidateOid) !== null) {
+    return reportPromotion(ctx, output, live);
+  }
+  if (same) throw blocked('attempt-used');
+  openSpace(ctx, work);
+  ctx.step('space-ready');
+  const candidateOid = promotionCandidate(ctx, work);
+  if (live) setPromotion(ctx, replaced(live));
+  const record = savePromotion(ctx, { version: 1, attempt, batchId, ...target, candidateOid, state: 'open', reasons: [], checks: null, evidence: null,
+    verifiedAt: null, approval: null, applied: null, startedAt: stampOf(new Date()), updatedAt: '' });
+  ctx.step('recorded');
+  const status = reportPromotion(ctx, output, record);
+  if (!moveSpace(work, candidateOid)) throw stopSpace(work, 'candidate-failed');
+  return status;
+}
+const sameTarget = (a, b) => [a, b].map(({ baseRef, baseOid, integrationOid, results }) => JSON.stringify([baseRef, baseOid, integrationOid, results]))
+  .every((text, index, list) => text === list[0]);
+/** 보관한 검증 근거가 기록할 때 그대로인지다. */
+function evidenceIntact(ctx, { evidence }) {
+  const changed = () => blocked('evidence-changed');
+  try { return contentDigest(targetPath(ctx.memory, evidence.path, changed), changed) === evidence.sha256; }
+  catch (caught) {
+    if (caught instanceof Outcome && caught.reason === 'evidence-changed') return false;
+    throw caught;
+  }
+}
+
+/**
+ * 반영할 후보 커밋이다. 통합 위치가 기준 브랜치를 포함하면 통합 위치 그대로이고, 아니면 기준 브랜치와 통합 위치를 차례로 부모로 둔 자동 병합
+ * 커밋이다. 충돌은 해결하지 않는다.
+ */
+function promotionCandidate(ctx, { batch, env, space, tip, judge }) {
+  let oid = tip;
+  if (!containsCommit(env.project, judge.base, tip)) {
+    let merged;
+    try { merged = mergeTree(space.path, judge.base, tip, ctx.mergeLimit); }
+    catch (caught) {
+      if (!resultFailure(caught)) throw caught;
+      throw stopBatch(caught.reason, { paths: caught.paths, values: [judge.base, tip] });
+    }
+    if (!merged.clean) throw stopBatch('conflict', { paths: merged.conflicts, values: [judge.base, tip] });
+    const message = [`Merge verified integration into ${env.base}`, '', `Promoted-Batch: ${batch.batchId}`, `Promoted-Commit: ${tip}`, ''].join('\n');
+    const made = runGit(space.path, ['commit-tree', merged.tree, '-p', judge.base, '-p', tip, '-F', '-'], message, null);
+    oid = made.stdout.trimEnd();
+    if (made.status !== 0 || !oidText.test(oid)) throw stopBatch('candidate-failed', { paths: [space.path] });
+  }
+  if (tracksMemory(env.project, oid)) throw stopBatch('tracked-memory');
+  return oid;
+}
+
+/** finish다. 후보를 검증한 결과를 기록한다. 통과하지 못했거나 대상이 달라졌으면 시도를 닫는다. */
+function finishPromotion(ctx, request, output) {
+  const { checks, verification } = request, verdict = verdictOf(checks);
+  const record = settlePromotion(ctx, knownPromotion(ctx, request.attempt));
+  // 이미 끝났거나 통과를 기록한 시도는 기록을 돌려준다. 통과를 기록했어도 갱신하기 전이면 실패나 판정 불가로 바꾼다.
+  if (record.state !== 'open' && !(record.state === 'verified' && verdict !== 'passed')) return reportPromotion(ctx, output, record);
+  if (!verification.text.includes(record.candidateOid)) throw stopRequest('invalid', reasonOf('evidence', { values: ['candidate'] }));
+  const strange = checks.filter(({ task }) => task && !record.results.some(({ key }) => sameTask(key, task))).map(({ task }) => task);
+  if (strange.length) throw stopRequest('invalid', reasonOf('request', { keys: strange }));
+  let work = null, stopped = null;
+  try { work = openBatch(ctx, record.batchId, null, null); }
+  catch (caught) {
+    if (!(caught instanceof BatchHold)) throw caught;
+    stopped = caught;
+  }
+  const evidence = { path: promotionEvidence(record.attempt), sha256: digest(verification.bytes) };
+  const judged = { ...record, evidence, verifiedAt: stampOf(new Date()),
+    checks: checks.map(({ task, criteria, result, reason }) => ({ task: task && taskKeyOf(task), criteria, result, reason })) };
+  const files = () => [{ path: evidence.path, before: evidenceDigest(ctx, record, evidence), bytes: verification.bytes }];
+  const close = reasons => {
+    const closed = savePromotion(ctx, { ...judged, state: 'closed', reasons: reasons.map(cappedReason) }, files());
+    ctx.step('closed');
+    leaveCandidate(ctx, work, record.candidateOid);
+    return reportPromotion(ctx, output, closed);
+  };
+  if (verdict !== 'passed') {
+    const bad = checks.filter(({ result }) => result === verdict);
+    return close([reasonOf(`validation-${verdict}`, { keys: uniqueKeys(bad.flatMap(({ task }) => task ?? [])), values: bad.map(({ criteria }) => criteria) })]);
+  }
+  output.promotion = showPromotion(ctx, record);
+  if (!work) throw stopped;
+  const place = spacePlace(ctx, work), reasons = integrationReasons();
+  if (place !== record.candidateOid) reasons.add('candidate-changed', { paths: spaceChanges(work) });
+  targetHolds(work, record, reasons);
+  output.tasks = promotionTasks(work.judge, record.results);
+  // 읽지 못했거나 그 Task를 잠시 쥐고 있을 뿐이면 시도를 열어 둔다. 더 늦은 결과를 기다리는 사유는 이 후보로는 풀리지 않으므로 닫는다.
+  const found = reasons.list();
+  if (found.length) return found.every(({ code }) => retryReasons.has(code)) ? holdPromotion(ctx, found) : close(found);
+  const missing = missingChecks(output.tasks, checks);
+  if (missing.length) return holdPromotion(ctx, missing);
+  const verified = savePromotion(ctx, { ...judged, state: 'verified' }, files());
+  ctx.step('verdict-recorded');
+  leaveCandidate(ctx, work, record.candidateOid);
+  return reportPromotion(ctx, output, verified);
+}
+const uniqueKeys = keys => [...new Map(keys.map(key => [taskText(key), taskKeyOf(key)])).values()];
+function knownPromotion(ctx, attempt) {
+  const record = ctx.promotions.get(attempt);
+  if (!record || !ctx.scope.items.some(item => item.batchId === record.batchId)) throw blocked('attempt-unknown');
+  return record;
+}
+
+/** apply다. approval이 없으면 지금 반영할 수 있는지와 승인할 지문을 알리고, 있으면 그 지문이 지금과 같을 때만 기준 브랜치를 후보로 옮긴다. */
+function applyPromotion(ctx, request, output) {
+  const { approval } = request;
+  let record = settlePromotion(ctx, knownPromotion(ctx, request.attempt));
+  if (record.state !== 'verified') {
+    const status = reportPromotion(ctx, output, record);
+    return record.state === 'open' ? holdPromotion(ctx, [reasonOf('not-verified')]) : status;
+  }
+  output.promotion = showPromotion(ctx, record);
+  const work = openBatch(ctx, record.batchId, null, null), reasons = integrationReasons();
+  targetHolds(work, record, reasons);
+  output.tasks = promotionTasks(work.judge, record.results);
+  if (!evidenceIntact(ctx, record)) reasons.add('evidence-changed', { paths: [record.evidence.path] });
+  const basePath = basePlace(ctx, work, record, reasons), fingerprint = promotionFingerprint(ctx.scope.rootId, record, basePath);
+  output.promotion = showPromotion(ctx, record, basePath);
+  if (reasons.state() !== 'ready') return holdPromotion(ctx, reasons.list());
+  if (!approval) {
+    output.promotion = showPromotion(ctx, record, basePath, fingerprint);
+    return 'ready';
+  }
+  if (approval.fingerprint !== fingerprint) reasons.add('approval-mismatch');
+  // 검증을 마치기 전의 답은 이 결과를 보고 한 승인이 아니다.
+  if (Date.parse(approval.checkedAt) < Date.parse(record.verifiedAt)) reasons.add('approval-early', { values: [record.verifiedAt] });
+  if (reasons.state() !== 'ready') return holdPromotion(ctx, reasons.list());
+  record = savePromotion(ctx, { ...record, state: 'applying', approval: approvalOf(approval) });
+  ctx.step('applying');
+  const refused = !moveBase(work, record, basePath);
+  ctx.step('base-updated');
+  record = settlePromotion(ctx, record, refused);
+  const status = reportPromotion(ctx, output, record, basePath);
+  if (record.state !== 'verified') return status;
+  return holdPromotion(ctx, [reasonOf('update-failed', { paths: basePathsInWay(work, record, basePath) })]);
+}
+
+/**
+ * 기준 브랜치를 연 작업 트리의 실제 경로다. 없으면 null이다. 안전하게 옮길 수 없으면 사유를 더한다. 그 작업 트리에 커밋하지 않은 변경이나 끝나지
+ * 않은 Git 작업이 있으면 base-dirty다. 여러 곳에서 열었거나, 폴더가 없거나 다른 작업 트리의 것이거나, rebase·bisect가 잡고 있거나, 배정한 공간이면
+ * base-in-use다. 루트면 배정 밖 Task와의 겹침도 본다.
+ */
+function basePlace(ctx, work, record, reasons) {
+  const { env, judge } = work, { baseRef, baseOid, candidateOid, results } = record;
+  const symbolic = git(env.project, ['symbolic-ref', '--quiet', baseRef]);
+  if (symbolic.status !== 1) reasons.add('base-in-use', { values: symbolic.status === 0 ? [symbolic.stdout.trimEnd()] : [] });
+  const holders = branchHolders(env.commonDir, baseRef);
+  if (holders.length) reasons.add('base-in-use', { paths: holders });
+  const users = baseUsers(env.project, baseRef);
+  if (!users.length) return null;
+  const [{ place, branch }] = users;
+  const assigned = registeredSpaces(ctx.registry.value).filter(space => space.path !== env.project);
+  const usable = users.length === 1 && branch === env.base && place !== null && !assigned.some(space => samePath(space.path, place));
+  const location = usable ? gitLocation(place) : null;
+  if (!location || location.top !== place || location.commonDir !== env.commonDir || currentBranch(place) !== env.base) {
+    reasons.add('base-in-use', { paths: users.map(({ raw }) => raw) });
+    return place;
+  }
+  const marks = unfinishedMarks.map(name => path.join(location.gitDir, name)).filter(presentOrUnknown), files = uncommittedPaths(place);
+  if (marks.length || !files || files.length) reasons.add('base-dirty', { paths: [place, ...marks, ...(files ?? []).map(name => path.join(place, name))] });
+  // 후보를 확인하지 못했으면(candidate-changed) 그 변경을 읽지 못할 수 있어 겹침은 보지 않는다. targetHolds가 확인한 후보만 심사 문맥의 위치가 된다.
+  if (place === env.project && judge.tip === candidateOid) {
+    const issue = rootScopeIssue(judge);
+    if (issue) reasons.add(issue.code, issue);
+    const [first, ...along] = results.map(({ key }) => key);
+    rootHolds(judge, { key: first, along, target: candidateOid, changes: [{ key: null, paths: () => changedOnce(judge, baseOid, candidateOid) }] }, reasons);
+  }
+  return place;
+}
+
+/**
+ * 브랜치를 잡고 있는 rebase·bisect가 있는 작업 트리들이다. 그동안 HEAD가 분리돼 있어 Git 작업 목록에는 브랜치가 나오지 않는다. 다른 브랜치의
+ * rebase가 함께 옮길 브랜치(update-refs)도 본다.
+ */
+function branchHolders(commonDir, ref) {
+  const lines = file => (readPlain(file, recordLimit, () => fail('git-error'))?.toString('utf8') ?? '').split('\n').map(line => line.trimEnd());
+  const linked = path.join(commonDir, 'worktrees');
+  let names;
+  try { names = lstat(linked) ? fs.readdirSync(linked) : []; }
+  catch { throw fail('git-error'); }
+  return [commonDir, ...names.map(name => path.join(linked, name))].filter(folder =>
+    ['rebase-merge/head-name', 'rebase-apply/head-name', 'rebase-merge/update-refs'].some(name => lines(path.join(folder, name)).includes(ref)) ||
+    lines(path.join(folder, 'BISECT_START'))[0] === ref.slice(headsRef.length));
+}
+
+/**
+ * 기준 브랜치를 후보로 옮긴다. 연 작업 트리가 있으면 거기서 빨리 감기 병합을 해 파일도 함께 옮긴다. 옮기는 순간의 값이 옛 위치가 아니거나 사용자
+ * 파일(무시되는 파일 포함)을 덮어야 하면 Git이 거부한다. Git이 스스로 실패로 끝났을 때만 false다. 그때는 브랜치를 옮기지 않은 것이다. 옮겼는지는
+ * settlePromotion이 실제 브랜치로 정한다.
+ * 병합 전략은 -s로 정하고(pull.twohead를 쓰지 않는다) 브랜치의 mergeOptions 설정은 덮는다. 둘 가운데 하나에라도 ours·subtree 전략이 있으면
+ * --ff-only여도 Git이 후보와 다른 병합 커밋을 만든다. 병합 뒤의 자동 정리(gc)도 띄우지 않는다. 루트의 쓰기 잠금을 쥔 채 오래 걸리거나 Git이 뒤에 남을
+ * 수 있다.
+ */
+function moveBase({ env }, { attempt, baseRef, baseOid, candidateOid }, place) {
+  const mark = promoteMark(attempt);
+  const args = place === null ? ['update-ref', '--no-deref', '-m', mark, baseRef, candidateOid, baseOid]
+    : ['-c', 'maintenance.auto=false', 'merge', '--ff-only', '-s', 'ort', '--no-squash', '--no-autostash', '--no-overwrite-ignore', '--no-stat', '--quiet',
+      candidateOid];
+  const result = spawnGit(place ?? env.project, args, undefined, null, mark, undefined, [`branch.${env.base}.mergeOptions`, '--ff-only']);
+  return Boolean(result.error) || result.signal !== null || result.status === 0;
+}
+/** 옮기지 못했을 때 살펴볼 경로다: 남은 잠금 파일, 옮기다 남은 변경, 후보가 새로 만드는 경로에 이미 있는 것(무시되는 파일). */
+function basePathsInWay({ env }, record, place) {
+  const locks = baseLocks(env.project, record);
+  if (place === null) return locks;
+  const added = changedPaths(env.project, record.baseOid, record.candidateOid, '--diff-filter=A').filter(file => presentOrUnknown(path.join(place, file)));
+  return [...locks, ...[...new Set([...added, ...uncommittedPaths(place) ?? []])].map(file => path.join(place, file))];
+}
+
+/**
+ * 통합 브랜치에 모은 결과를 사용자의 승인을 받아 기준 브랜치에 반영한다(worktrees.md의 Promotion).
+ * @param {string[]} args ['promote', 프로젝트 절대 경로, 요청 파일 절대 경로]
+ * @param {{onStep?:(name:string, detail?:object)=>void, mergeLimit?:number}} [hooks] newRun의 값
+ */
+export function promote(args, hooks = {}) {
+  const output = { promotion: null, tasks: [] };
+  const acts = { start: startPromotion, finish: finishPromotion, apply: applyPromotion };
+  return runIntegration(newRun(hooks), args, { name: 'promote', read: readPromoteRequest, output, single: 'promotion', passes: promoteExit, rootOnly: true,
+    act: (ctx, request) => {
+      try { return acts[request.action](ctx, request, output); }
+      catch (caught) {
+        if (!(caught instanceof BatchHold)) throw caught;
+        return holdPromotion(ctx, caught.reasons);
+      }
+    } });
 }
 
 // 가져오기만 하면 실행하지 않는다. 링크·junction으로 설치된 경로에서 직접 실행해도 실제 경로로 대조한다.
@@ -8135,7 +8778,7 @@ const invoked = (() => {
 })();
 if (invoked) {
   const args = process.argv.slice(2);
-  const commands = { write, status, propose, impact, assign, provision, readiness, result, 'result-status': resultStatus, collect, integrate };
+  const commands = { write, status, propose, impact, assign, provision, readiness, result, 'result-status': resultStatus, collect, integrate, promote };
   const { exit, result: output } = (Object.hasOwn(commands, args[0]) ? commands[args[0]] : inspect)(args);
   process.stdout.write(JSON.stringify(output) + '\n');
   process.exitCode = exit;

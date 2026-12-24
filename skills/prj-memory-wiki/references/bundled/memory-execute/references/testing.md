@@ -28,6 +28,8 @@ test가 적용되거나 요청됐을 때만 읽는다. [공통 규약](conventio
 
 버그 수정 Task는 [Bug Investigation](conventions.md#bug-investigation)의 실패 테스트 우선을 따른다. 수정 전 실패 결과가 있으면 같은 테스트가 수정 후 통과하는지와 주변 회귀를 확인하고, 전후 결과를 함께 기록한다. 수정 전 실패를 남기지 못했으면 기록된 사유와 대체 근거로 AC를 판단한다.
 
+이 단계의 통과는 이 Task의 변경에 대한 근거다. 병렬 작업에서 여러 Task를 합친 후보는 이 단계가 아니라 [통합 검증](worktrees.md#통합-검증)과, 기준 브랜치에 반영하기 전의 [전체 검증](worktrees.md#전체-검증)에서 다시 확인한다. 개별 Task의 통과를 합친 후보의 통과로 적지 않는다.
+
 테스트·lint 규칙·validator·CI 게이트 같은 검사를 추가하거나 바꾸면 일부러 만든 위반 입력에서 그 검사가 실패하고 정상 대조군에서 통과하는지 각각 실행해 기록한다([Evidence and Completion](conventions.md#evidence-and-completion)). 위반 입력은 임시 fixture로 만들고 원본을 실패 상태로 남기지 않는다.
 
 ## Levels

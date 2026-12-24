@@ -10,7 +10,7 @@
 2. commit-check **이전**의 적용 단계만 평가한다. 필수 단계는 passed와 현재 유효한 증거, 필요 시는 조건 평가 후 passed 또는 이유 있는 skipped, 해당 없음은 이유 있는 skipped여야 한다. 아직 수행 전인 commit과 running 상태의 이 점검 자체는 선행 완료 조건이 아니다.
    - 적용된 review가 passed여도 [passed 전 자체 점검](review.md#selection-and-authority)을 다시 적용한다. [차수 기록](review.md#review-round-history)에 따라 최초 판정·요청의 대상·형식, 최초 차수의 실제 시각 순서와 미확인·늦은 기록 처리, 필요한 리뷰어와 실제 구성, 현재 Revision·snapshot을 검토한 차수의 근거을 확인한다. 점검에 실패하면 blocked로 판정하고 review 단계에서 보완한다.
    - [리뷰 snapshot 대조](#리뷰-snapshot-대조)의 생성물·승인 예외로 넘긴 경로는 그 예외 근거가 이 확인을 대신한다.
-   - 제어 폴더가 있는 공간에서도 ready·done은 그 공간의 후보와 근거로만 판정한다. 통합 후보의 검증과 통합 보류는 이 판정의 조건이나 근거가 아니며, 완료 뒤 [통합](worktrees.md#integration)이 따로 다룬다.
+   - 제어 폴더가 있는 공간에서도 ready·done은 그 공간의 후보와 근거로만 판정한다. 통합 후보의 검증과 통합 보류는 이 판정의 조건이나 근거가 아니며, 완료 뒤 [통합](worktrees.md#integration)이 따로 다룬다. 반대로 ready·done과 `auto` 커밋 정책은 Task 커밋까지의 근거이고 기준 브랜치를 옮기는 승인이 아니다. 기준 브랜치는 [반영](worktrees.md#promotion)의 전체 검증과 별도 승인으로만 옮긴다.
 3. [증거·환경](conventions.md#evidence-and-completion)의 현재 Revision/snapshot·변경 영향을 대조한다. 파일 존재만으로 유효하다고 보지 않고 실패·stale를 생략으로 덮지 않는다.
    - [경량 보고](templates.md#경량-보고)에서 설명을 링크로 대신했다면 표준으로 전환한 뒤에도 연결한 절을 직접 열어 대상·범위·기대 결과가 현재 판정과 맞는지 대조한다. 기록 검사는 보고 안의 링크까지 확인하지 않는다. 필수 근거를 확인할 수 없거나 완료 조건을 막는 실패·차단이 남았다면 ready로 두지 않는다.
    - Completion Check에 [Validation Map](templates.md#validation-map)을 기록한 뒤, ready를 쓰기 직전에 [Validation 대조 명령](#validation-대조)을 실행한다. 판정에 사용한 대상과 exit를 남긴다. map을 수정했다면 같은 Task에 다시 실행한다.
@@ -263,7 +263,7 @@ Task를 완료 처리할 때 확인된 소유 작업 항목과 이 Task의 OS �
   - 응답할 사용자가 없는 실행에서도 같은 정리를 한다.
   - 어떤 항목도 정리하기 전에 `work/commit-intent.json`과 이동 전 기록이 가리키는 정확한 의도 항목을 확인한다. 의도가 남아 있으면 하나만 확인되어야 하며, 같은 Task·committed 상태·실제 커밋 SHA와 성공 보고가 일치해야 한다. 남은 의도가 prepared·failed, 읽을 수 없음, 다른 Task·SHA, 두 경로 동시 존재 또는 대조 불가이면 미해결로 남긴다. [Recovery](resume.md#recovery)를 먼저 적용하고 정리·done·집계·current 전환을 보류한다.
 - 제어 폴더가 있는 공간에서는 Task 폴더 항목 삭제를 [쓰기 관문](worktrees.md#writes)의 `task`로 한다. 관문이 지문을 대조해 지우므로 이름을 옮기는 단계는 없다. 빈 `work/`는 같은 요청의 folders로 지운다.
-  - 정리는 [결과 기록](worktrees.md#result)보다 먼저 하므로 `work/`는 결과에 들어가지 않는다. 결과 기록(`.memory/worktrees/outbox/`)과 루트의 [통합 기록](worktrees.md#통합-기록)·검증 근거(`.memory/worktrees/integrations/`)는 정리 대상이 아니다. 기록 md와 인용 증거는 원래처럼 남긴다.
+  - 정리는 [결과 기록](worktrees.md#result)보다 먼저 하므로 `work/`는 결과에 들어가지 않는다. 결과 기록(`.memory/worktrees/outbox/`)과 루트의 [통합 기록](worktrees.md#통합-기록)·검증 근거(`.memory/worktrees/integrations/`), [반영 기록](worktrees.md#반영-기록)·검증 근거(`.memory/worktrees/promotions/`)는 정리 대상이 아니다. 기록 md와 인용 증거는 원래처럼 남긴다.
 - Task 내부 `work/` 등 완료 정리의 대상도 [추적 메모리 보호](conventions.md#tracked-memory-guard)를 따른다. 실행 시작에 확인한 보호 경로나 그 파일을 담은 폴더는 보존한다. 대상·범위가 바뀌었거나 기존 점검이 최신이 아니면 이동·삭제 전에 다시 대조한다.
 ### Task 폴더의 소유 확인
 
