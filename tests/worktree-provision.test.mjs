@@ -736,10 +736,10 @@ test('a checkout that takes longer than the read time limit still prepares the s
   const hook = path.join(project, '.git', 'hooks', 'post-checkout');
   put(hook, '#!/bin/sh\nsleep 31\n');
   fs.chmodSync(hook, 0o755);
-  const started = Date.now();
+  const started = performance.now();
   const out = runProvision(project, batch.request);
   expectPrepared(out);
-  assert.ok(Date.now() - started >= 30000, 'the hook should have run during the checkout');
+  assert.ok(performance.now() - started >= 30000, 'the hook should have run during the checkout');
   for (const space of batchOf(project, batch.batchId).spaces.slice(0, 2)) assert.equal(modeOf(space.path).mode, 'worker');
 });
 
@@ -1504,9 +1504,9 @@ test('provision follow-up: a status read of an interrupted worktree that outlast
   const old = new Date('2001-01-01T00:00:00Z');
   fs.utimesSync(path.join(first.path, 'README.md'), old, old);
   const registry = registryBytes(project);
-  const started = Date.now();
+  const started = performance.now();
   const out = runProvision(project, batch.request);
-  assert.ok(Date.now() - started >= 30000, 'the filter should have run during the status read');
+  assert.ok(performance.now() - started >= 30000, 'the filter should have run during the status read');
   assert.deepEqual([out.exit, out.result.status, out.result.reason], [2, 'error', 'git-error'], JSON.stringify(out.result));
   assert.deepEqual(registryBytes(project), registry);
   const { baseOid } = batchOf(project, batch.batchId);

@@ -671,7 +671,7 @@ function controlFolder(workspace) {
 function controlFile(control) {
   let entries;
   try { entries = fs.readdirSync(control); }
-  catch { throw fail('unreadable-control'); }
+  catch (caught) { throw becauseOf(caught, fail('unreadable-control')); }
   const found = [];
   for (const name of ['registry.json', 'identity.json']) {
     const stat = lstat(path.join(control, name));
@@ -763,7 +763,7 @@ function confirmGit(pinned, reason) {
 /**
  * 판별을 끝내기 전에 공간 폴더·`.memory`·제어 폴더와 신원 파일이 고정한 그대로이고 다른 신원 파일이 생기지 않았는지, 정책 검사 때 고정한
  * `.memory/project.md`의 있음/없음과 지문이 그대로인지, 신원 파일·project.md의 내용 지문이 읽은 때와 같은지 다시 본다.
- * 달라졌으면 판독 오류다. Git 조회를 모두 마친 뒤 Git을 실행하지 않고 부른다.
+ * 달라졌으면 판독 오류이고, 다른 사유나 오류를 바꾼 것이면 cause에 남긴다. Git 조회를 모두 마친 뒤 Git을 실행하지 않고 부른다.
  */
 function confirmControl(pin) {
   let control, name;
@@ -772,7 +772,7 @@ function confirmControl(pin) {
     control = controlFolder(pin.workspace);
     name = control && controlFile(control);
   } catch (error) {
-    if (error instanceof Stop) throw fail('unreadable-control');
+    if (error instanceof Stop) throw becauseOf(error, fail('unreadable-control'));
     throw error;
   }
   const folder = control && lstat(control, { bigint: true });
@@ -785,7 +785,7 @@ function confirmControl(pin) {
     if (digest(readBounded(path.join(control, name), pin)) !== pin.digest) throw fail('unreadable-control');
     if (pin.policy.stat && digest(readBounded(pin.policy.file)) !== pin.policy.digest) throw fail('unreadable-control');
   } catch (error) {
-    if (error instanceof Stop) throw fail('unreadable-control');
+    if (error instanceof Stop) throw becauseOf(error, fail('unreadable-control'));
     throw error;
   }
 }
@@ -833,10 +833,8 @@ function rootRegistry(rootPath, location, listed) {
  * 입력 프로젝트의 공간 역할을 판별한다. worktrees.md의 ‘Git 조회 전제’와 분할 인덱스의 수정 시각 예외를 적용한다.
  * @param {string[]} args ['inspect', 프로젝트 절대 경로]
  * @returns {{exit:0|1|2,result:{mode:string,rootId:string|null,workspaceId:string|null,reason:string|null},
- *   detail?:{rootPath:string,batchId:string|null}|{unreadable:boolean}}}
- *   detail은 도우미 안에서만 쓰며 출력에는 옮기지 않는다. 확인한 루트 경로와 batchId이고, 막혔으면 unreadable이다.
- *   unreadable은 reason이 internal일 때만 뜻이 있다. 그 예상하지 못한 오류가 파일 시스템 오류(권한 부족 등)였는지다.
- *   git-error·unreadable-control처럼 안에서 이미 사유로 바꾼 오류면, 원래 파일 시스템 오류였어도 false다.
+ *   detail?:{rootPath:string,batchId:string|null}|{error:Error}}}
+ *   detail은 도우미 안에서만 쓰며 출력에는 옮기지 않는다. 확인한 루트 경로와 batchId이고, 막혔으면 막은 오류(error)다.
  */
 export function inspect(args) {
   return inspectSpace(args, false);
@@ -931,8 +929,7 @@ function inspectSpace(args, preparing) {
       detail: { rootPath: identity.rootPath, batchId: identity.batchId } };
   } catch (error) {
     const stop = error instanceof Stop ? error : fail('internal');
-    return { exit: stop.exit, result: { mode: 'blocked', rootId: null, workspaceId: null, reason: stop.reason },
-      detail: { unreadable: systemError(error) } };
+    return { exit: stop.exit, result: { mode: 'blocked', rootId: null, workspaceId: null, reason: stop.reason }, detail: { error } };
   }
 }
 
@@ -966,7 +963,7 @@ const contentLimit = 32 * 1024 * 1024;
 const maxEntries = 256;
 
 class Outcome extends Error {
-  /** @param {string} status @param {string|null} reason @param {object} extra operation·generation·files, internal이 파일 시스템 오류에서 나왔는지(unreadable) */
+  /** @param {string} status @param {string|null} reason @param {object} extra operation·generation·files 등 결과에 더할 값 */
   constructor(status, reason, extra = {}) {
     super(reason ?? status);
     this.status = status;
@@ -2305,22 +2302,27 @@ function readAssignments(control, rootId) {
 
 /**
  * 코드 펜스·줄 맨 앞의 HTML 주석 밖에 있는 제목만 고른다(Task 기록 검사와 같은 제목·펜스 규칙).
- * plain은 펜스·주석 밖의 줄 번호, tails는 줄 안에서 닫힌 주석 뒤의 글이다. 펜스나 주석이 닫히지 않은 채 끝나면 뒤 절을 가릴 수 있으므로 null이다.
+ * plain은 펜스·주석 밖의 줄 번호, opens는 펜스나 주석이 열리는 줄 번호, tails는 줄 안에서 닫힌 주석 뒤의 글이다.
+ * 펜스나 주석이 닫히지 않은 채 끝나면 뒤 절을 가릴 수 있으므로 null이다.
  */
 function markdownDoc(text) {
   const lines = text.split('\n');
   const headings = [];
   const plain = new Set();
+  const opens = new Set();
   const tails = new Map();
   let fence = null;
   let comment = false;
   lines.forEach((raw, index) => {
-    const marker = raw.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    // 정규식의 `.`은 줄 구분자(U+2028·U+2029)를 잇지 못해 그런 줄은 펜스도 제목도 아니다. 긴 줄에서 되풀이해 대조하지 않도록 먼저 가른다.
+    const whole = !/[\r\p{Zl}\p{Zp}]/u.test(raw);
+    const marker = whole ? raw.match(/^ {0,3}(`{3,}|~{3,})(.*)$/) : null;
     if (fence) {
       if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && /^[ \t]*$/.test(marker[2])) fence = null;
       return;
     }
     if (comment || /^ {0,3}<!--/.test(raw)) {
+      if (!comment) opens.add(index);
       const close = raw.indexOf('-->', comment ? 0 : raw.indexOf('<!--') + 2);
       comment = close < 0;
       // 주석이 이 줄에서 닫히면 그 뒤 글은 선언으로 읽는다(선언을 놓치지 않게). 제목으로는 보지 않는다.
@@ -2329,13 +2331,14 @@ function markdownDoc(text) {
     }
     if (marker && !(marker[1][0] === '`' && marker[2].includes('`'))) {
       fence = marker[1];
+      opens.add(index);
       return;
     }
     plain.add(index);
-    const match = raw.match(/^ {0,3}(#{1,6})(?:[ \t]+|$)(.*)$/);
+    const match = whole ? raw.match(/^ {0,3}(#{1,6})(?:[ \t]+|$)(.*)$/) : null;
     if (match) headings.push({ index, level: match[1].length, title: match[2].replace(/[ \t]#+[ \t]*$/, '').trim() });
   });
-  return fence || comment ? null : { lines, headings, plain, tails };
+  return fence || comment ? null : { lines, headings, plain, opens, tails };
 }
 
 /** 절의 본문 줄 가운데 펜스·주석 밖의 것이다. 줄 안에서 닫힌 주석 뒤의 글도 넣는다. 펜스 안의 줄은 읽지 않는다. */
@@ -3106,8 +3109,7 @@ function analyze(project, parsed, assigned, request, base) {
 
 const analysisUsage = (args, name) => args.length !== 3 || args[0] !== name || typeof args[1] !== 'string' || args[1].includes('\0') ||
   !path.isAbsolute(args[1]);
-const outcomeOf = caught => caught instanceof Outcome ? caught : caught instanceof Stop ? fromStop(caught)
-  : broken('internal', { unreadable: systemError(caught) });
+const outcomeOf = caught => caught instanceof Outcome ? caught : caught instanceof Stop ? fromStop(caught) : broken('internal');
 /** 예상하지 못한 오류인지다. 도우미가 정한 사유나 운영체제 호출 실패가 아닌 것이다. 다른 오류를 사유로 바꾼 것이면 원래 오류(cause)를 본다. */
 function unexpected(error) {
   while (error?.cause !== undefined) error = error.cause;
@@ -5394,12 +5396,14 @@ const recordChecker = path.join(path.dirname(fileURLToPath(import.meta.url)), 'c
 const resultExit = status => ['recorded', 'exists', 'listed'].includes(status) ? 0 : status === 'error' ? 2 : 1;
 const newCache = () => ({ phases: new Map(), tasks: new Map(), docs: new Map() });
 
-/** 판정 순서 1·2의 공간이다. 배정 키는 보지 않는다. */
+/** 판정 순서 1·2의 공간이다. 배정 키는 보지 않는다. 판별의 판독 오류면 원래 오류가 cause에 있다. */
 function resultSpace(project) {
   const control = controlFolder(project);
   if (!control) throw blocked('not-managed');
   const identity = inspect(['inspect', project]);
-  if (identity.exit !== 0) throw identity.exit === 1 ? blocked(identity.result.reason) : broken(identity.result.reason, identity.detail);
+  if (identity.exit !== 0) {
+    throw identity.exit === 1 ? blocked(identity.result.reason) : becauseOf(identity.detail.error, broken(identity.result.reason));
+  }
   const { mode, rootId, workspaceId } = identity.result;
   if (mode === 'single') throw blocked('not-managed');
   if (mode === 'integration') throw blocked('integration-space');
@@ -6182,10 +6186,9 @@ function sourceSpace(scope, item, space) {
   try {
     env = resultSpace(projectPath(space.path));
   } catch (caught) {
-    const outcome = outcomeOf(caught);
-    if (outcome.status !== 'error') throw holdOn('blocked', 'source-mismatch');
-    // 권한 부족 같은 파일 시스템 오류도 internal로 모인다. 그것은 판독 오류로 두고, 그 밖의 internal만 그대로 드러낸다.
-    throw holdOn('retry', outcome.reason === 'internal' && !outcome.extra.unreadable ? 'internal' : 'unreachable');
+    if (outcomeOf(caught).status !== 'error') throw holdOn('blocked', 'source-mismatch');
+    // 읽을 수 없거나 형식이 틀린 신원 기록, 권한 부족 같은 파일 시스템 오류는 판독 오류다. 예상하지 못한 오류만 그대로 드러낸다.
+    throw holdOn('retry', unexpected(caught) ? 'internal' : 'unreachable');
   }
   if (env.root || env.rootId !== scope.rootId || env.batchId !== item.batchId || env.workspaceId !== item.workspaceId) {
     throw holdOn('blocked', 'source-mismatch');
@@ -6301,7 +6304,23 @@ function readSeed(control, item) {
 }
 
 /**
- * 출처 task.md에 루트 Change Log에만 있는 항목(앞뒤 공백을 뺀 줄로 비교)을 출처 Change Log 끝에 덧붙인 내용이다.
+ * Change Log 절의 항목들이다(항목마다 줄 배열). 펜스 하나와 주석 하나는 여는 줄부터 닫는 줄까지, 나머지는 한 줄이 한 항목이다. 빈 줄은 항목이
+ * 아니다. 펜스·주석은 절 안에서 열리고 닫힌다(절의 끝인 제목은 그 밖에만 있다).
+ */
+function logItems(doc, { heading, lines }) {
+  const items = [];
+  lines.slice(1).forEach((line, offset) => {
+    const index = heading.index + 1 + offset;
+    if (doc.plain.has(index) || doc.opens.has(index)) items.push([line]);
+    else items.at(-1).push(line);
+  });
+  return items.filter(itemText);
+}
+/** 항목을 비교할 글이다. 한 줄이면 앞뒤 공백을, 여러 줄이면 줄마다 끝 공백만 뺀다(펜스 안의 들여쓰기는 뜻이 있다). */
+const itemText = item => item.length === 1 ? item[0].trim() : item.map(line => line.trimEnd()).join('\n');
+
+/**
+ * 출처 task.md에 루트 Change Log에만 있는 항목(logItems)을 출처 Change Log 끝에 루트의 순서대로 통째로 덧붙인 내용이다.
  * 덧붙일 항목이 없으면 출처 바이트 그대로다. 병합할 수 없으면 null이다: 어느 쪽에 같은 이름의 실행 상태 `##` 절이 둘 이상이거나
  * (어느 절을 옮기거나 남길지 정할 수 없다), UTF-8로 읽을 수 없거나, 출처 구조를 읽을 수 없거나, 출처에 Change Log 절이 없는데
  * 덧붙일 항목이 있거나, 합친 내용을 읽을 수 없거나 절이 출처와 달라진다(sameSections).
@@ -6322,8 +6341,8 @@ function mergeChangeLog(source, root) {
   if (rootDoc && repeatsRunSection(rootDoc)) return null;
   const rootLog = rootDoc ? logOf(rootDoc) : null;
   const log = logOf(doc);
-  const have = new Set((log ? log.lines.slice(1) : []).map(line => line.trim()).filter(Boolean));
-  const missing = (rootLog ? rootLog.lines.slice(1) : []).filter(line => line.trim() && !have.has(line.trim()));
+  const have = new Set((log ? logItems(doc, log) : []).map(itemText));
+  const missing = (rootLog ? logItems(rootDoc, rootLog) : []).filter(item => !have.has(itemText(item))).flat();
   if (!missing.length) return source;
   if (!log) return null;
   const lines = text.split('\n');
@@ -6335,8 +6354,8 @@ function mergeChangeLog(source, root) {
 }
 
 /**
- * 합친 task.md를 루트가 읽는 방법(parseTask)으로 다시 읽어, 덧붙인 줄이 모두 Change Log 절 안에 남는지 본다. 항목을 줄로 비교하므로 루트에만 있는
- * 코드 펜스나 여러 줄 주석의 여는 줄이나 닫는 줄만 빠질 수 있다. 그러면 뒤가 읽히지 않거나 가려지고, 펜스 안의 제목은 절이 된다.
+ * 합친 task.md를 루트가 읽는 방법(parseTask)으로 다시 읽어, 덧붙인 줄이 모두 Change Log 절 안에 남는지 본다. 펜스와 주석을 통째로 덧붙이므로
+ * 드물게만 걸린다(예: 출처가 U+FEFF 셋이나 넷과 제목으로 시작). 여닫는 줄이 빠져 뒤가 가려지거나 절의 제목이 달라지면 루트를 잘못 읽게 되므로 확인한다.
  * doc은 출처의 구조, at은 덧붙인 자리, count는 덧붙인 줄 수다. 덧붙인 줄의 뒤는 빈 줄을 빼면 다음 절의 제목이거나 파일의 끝이다. 그래서 절의
  * 제목(`#`·`##`)이 출처의 것 그대로면 절 밖의 펜스와 주석도 그대로다.
  */
