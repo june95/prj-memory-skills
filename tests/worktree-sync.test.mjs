@@ -204,13 +204,15 @@ function newProject() {
   return dir;
 }
 
-/** 제안 → 승인한 배정 → 준비까지 한다. root면 첫 공간을 루트가 맡는다. prepare는 제안 전에 루트 기록을 더 만든다. */
-function setup({ root = false, tasks = ['A', 'B', 'C'], prepare } = {}) {
+/**
+ * 제안 → 승인한 배정 → 준비까지 한다. root면 첫 공간을 루트가 맡는다. prepare는 제안 전에 루트 기록을 더 만든다. placement를 주면 명시 분리 요청이다.
+ */
+function setup({ root = false, tasks = ['A', 'B', 'C'], prepare, placement } = {}) {
   const project = newProject();
   prepare?.(project);
   const batchId = id();
   const rootId = id();
-  const proposal = { batchId, base: 'main', generated: [], tasks: tasks.map(declare) };
+  const proposal = { batchId, base: 'main', generated: [], tasks: tasks.map(declare), ...placement && { placement } };
   const out = propose(['propose', project, requestFile({ version: 1, ...proposal })]);
   assert.equal(out.result.status, 'proposed', JSON.stringify(out.result));
   const spaces = out.result.streams.filter(stream => stream.state === 'candidate').map(stream => ({
@@ -525,6 +527,33 @@ test('workers and the root collect at the same time: each result lands once and 
   assert.equal(fx.git(project, 'diff', '--cached', '--name-only'), index);
   assert.deepEqual(pendingFiles(project), []);
   assert.equal(fs.existsSync(path.join(memory, 'worktrees', 'writer.lock')), false);
+});
+
+test('the result of one separated task is received once while a busy root keeps its task, index, files and current', () => {
+  const { project, pathOf } = setup({ tasks: ['A'], placement: 'separate' });
+  assert.deepEqual(registryOf(project).batches[0].spaces.map(space => space.role), ['worker', 'integration']);
+  // 루트는 배정 밖 Task D를 진행 중이고 staged·unstaged·새 파일이 있다.
+  const memory = path.join(project, '.memory');
+  put(path.join(taskDir(project, 'D'), 'task.md'), taskDoc('D', { status: 'in_progress' }));
+  put(path.join(memory, 'current.md'), `# Current Context\n\n## Active Task\n\n- [D](./${folderOf('D')}/task.md)\n`);
+  put(path.join(project, 'README.md'), 'staged by the user\n');
+  fx.git(project, 'add', 'README.md');
+  put(path.join(project, 'README.md'), 'edited again\n');
+  put(path.join(project, 'todo.txt'), 'new file\n');
+  const root = () => ['current.md', `${folderOf('D')}/task.md`, 'history/2026-01-01.md'].map(file => fs.readFileSync(path.join(memory, file), 'utf8'))
+    .concat(['rev-parse HEAD', 'ls-files -s', 'for-each-ref refs/heads/main', 'status --porcelain=v1 --untracked-files=all'].map(line => fx.git(project, ...line.split(' '))));
+  const before = root();
+  const space = pathOf('A');
+  assert.deepEqual(collectAll(project).result.results.map(item => item.status), ['pending']);
+  const { oid } = complete(space, 'A');
+  const first = collectAll(project);
+  assert.deepEqual([first.exit, first.result.results.map(item => [item.status, item.reasons])], [0, [['collected', []]]], JSON.stringify(first.result));
+  assertCollected(project, 'A', space);
+  assert(fs.readFileSync(path.join(taskDir(project, 'A'), 'task.md'), 'utf8').includes(`- Commit Hash: ${oid}`));
+  const settled = snapshot(project, { control: true });
+  assert.deepEqual([collectAll(project), collectOne(space, 'A')].map(out => out.result.results?.[0].status ?? out.result.status), ['duplicate', 'duplicate']);
+  assert.deepEqual(snapshot(project, { control: true }), settled);
+  assert.deepEqual(root(), before);
 });
 
 test('an interrupted collection is finished once by the root run or the same request, wherever it stopped', () => {

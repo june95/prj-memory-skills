@@ -84,7 +84,8 @@ review 적용·생략과 보안 전담 리뷰 추가는 [Review Applicability](r
 4. 여러 Task에 무거운 실행 환경을 공유할 필요가 있으면 계획 단계에서 대상 Phase·사용 목적·사용할 Task 범위를 정하고 사용자 승인을 받는다. [Phase](references/bundled/memory-execute/references/templates.md#phase)의 `Shared Environments`에 승인 출처를 기록한다. 아직 만들지 않은 환경의 경로·지문은 실제 생성 때 채운다. 실행 중 새 공유가 필요하면 [Working Files](references/bundled/memory-execute/references/conventions.md#working-files)를 따른다.
 5. 계획을 마치기 전에 [병렬 배정 제안](references/bundled/memory-execute/references/worktrees.md#proposal)을 한 번 분석한다. 이 Plan의 `pending` Task가 둘 이상일 때만 한다.
    - 각 Task의 Implementation·Constraints·Validation에 선언된 쓰기 파일·읽기 전용 참조·공유 계약·통합 필요 여부를 [제안 요청](references/bundled/memory-execute/references/worktrees.md#제안-요청)의 규칙대로 옮긴다. 선언에 없는 값은 추측하지 않는다. 정할 수 없는 writes·contracts만 null로 둔다.
-   - 결과는 Plan의 [Parallel Proposal](references/bundled/memory-execute/references/templates.md#parallel-proposal)에 적고 응답에 요약한다. 후보가 없어도 이유를 적는다. `pending` Task가 하나뿐이면 분석하지 않고 그 이유만 적는다.
+   - 사용자가 이번 범위를 별도 워크트리에서 진행하겠다고 명시했으면 자동 분석 대신 [명시 분리 요청](references/bundled/memory-execute/references/worktrees.md#명시-분리-요청)으로 고른 Task를 제안한다. 이때는 `pending` Task가 하나여도 한다.
+   - 결과는 Plan의 [Parallel Proposal](references/bundled/memory-execute/references/templates.md#parallel-proposal)에 적고 응답에 요약한다. 후보가 없어도 이유를 적는다. 명시 분리 요청 없이 `pending` Task가 하나뿐이면 분석하지 않고 그 이유만 적는다.
    - 제안은 승인이나 배정이 아니다. 배정·current·브랜치·워크트리를 만들거나 바꾸지 않는다.
    - 작업·통합 공간에서는 계획을 쓰지 않고 멈춘다. 계획과 공통 설계 변경은 루트에서 확정하도록 안내한다. 기존 Plan은 이번에 계획하는 범위만 분석하고, 다른 Plan의 후보표를 고쳐 쓰지 않는다.
    - 루트에서 기존 Task의 Blueprint Revision을 올렸으면 바뀐 Task의 선언값과 프로젝트의 생성 규칙으로 [영향 확인](references/bundled/memory-execute/references/worktrees.md#영향-확인)을 하고, 다시 확인할 배정 Task와 이유를 보고한다.

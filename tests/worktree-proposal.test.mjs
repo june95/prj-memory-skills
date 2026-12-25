@@ -1024,6 +1024,162 @@ test('malformed assignment declarations stop root analysis', () => {
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
+// 명시 분리 요청: 사용자가 고른 Task만, 묶음이 하나여도 제안한다. 키가 없는 자동 요청은 그대로다
+
+const separate = { placement: 'separate' };
+/** 문서에 적은 제안 지문의 대상이다. 명시 분리 요청이면 batchId 다음에 placement가 더 든다. */
+const proposalHashOf = (result, fields = {}) => hash(JSON.stringify({ version: 1, base: result.base, batchId: result.batchId, ...fields,
+  spaces: result.streams.filter(stream => stream.space).map(stream => ({ ...stream.space, tasks: stream.tasks })) }));
+
+/** 공통 선행 둘, 그 뒤의 작업 넷, 마지막 하나로 이어진 일곱 Task다. 한 묶음으로 계산된다. */
+function seedChain(project) {
+  const keys = [1, 2, 3, 4, 5, 6, 7].map(n => key(`P01-T0${n}`));
+  const after = n => n < 2 ? [] : n < 6 ? keys.slice(0, 2) : keys.slice(2, 6);
+  seed(project, keys.map((k, n) => ({ folder: folderOf(k, 'chain'), key: k, after: after(n).map(other => sibling(`T${other.taskId.slice(-2)}-chain`)) })));
+  return keys;
+}
+
+test('an explicit separate request proposes one space for a single task or a connected chain of seven and writes nothing', () => {
+  const keys = seedChain(fx.plain);
+  const before = state(fx.plain);
+  const chain = keys.map(k => candidate(k, { writes: [`src/${k.taskId}.js`] }));
+  for (const tasks of [chain, chain.slice(0, 1)]) {
+    // 자동 요청은 묶음이 하나면 제안하지 않는다.
+    const automatic = runPropose(fx.plain, tasks);
+    assert.deepEqual([automatic.exit, automatic.result.status, automatic.result.reason, automatic.result.proposalHash], [0, 'none', 'single-stream', null]);
+    assert.deepEqual(automatic.result.streams.map(stream => [stream.state, stream.space]), [['candidate', null]]);
+
+    const out = runPropose(fx.plain, tasks, separate);
+    assert.deepEqual([out.exit, out.result.status, out.result.reason], [0, 'proposed', null], JSON.stringify(out.result));
+    // 분석은 자동 요청과 같고 예정 공간 하나와 제안 지문만 더해진다.
+    const workspaceId = hash(['ab'.repeat(16), planX, phaseId, 'P01-T01'].join('\0')).slice(0, 32);
+    assert.deepEqual(out.result, { ...automatic.result, status: 'proposed', reason: null, proposalHash: proposalHashOf(out.result, separate),
+      streams: [{ ...automatic.result.streams[0], space: { workspaceId, role: 'worker', path: path.join(fx.base, 'plain.worktrees', 'ab'.repeat(16), workspaceId),
+        branch: `prj/task/${'ab'.repeat(16)}/${workspaceId}`, disposable: false, autoRemove: false } }] });
+    assert.deepEqual(out.result.streams[0].tasks.map(task => [task.order, task.key]), tasks.map((item, n) => [n + 1, item.key]));
+    // 실행 파일로 불러도 같은 한 줄이고, 같은 요청은 같은 결과다.
+    const file = requestFile({ version: 1, batchId: 'ab'.repeat(16), base: 'main', generated: [], tasks, ...separate });
+    const cli = spawnSync(process.execPath, [helperSource, 'propose', fx.plain, file], { env: fx.env, encoding: 'utf8', windowsHide: true });
+    assert.deepEqual([cli.status, cli.stdout], [0, JSON.stringify(out.result) + '\n'], cli.stderr);
+    // 명시 분리 뒤에도 자동 요청의 결과는 그대로다.
+    assert.deepEqual(runPropose(fx.plain, tasks), automatic);
+  }
+  assert.deepEqual(state(fx.plain), before);
+  assert.equal(fs.existsSync(path.join(fx.base, 'plain.worktrees')), false);
+});
+
+test('independent streams keep one space each under an explicit request, with a hash of their own, and the automatic hash is unchanged', () => {
+  seedBasic(fx.plain);
+  // 겹쳐서 기다리는 D는 뺀다.
+  const tasks = basicTasks().filter(item => item.key !== D);
+  const automatic = runPropose(fx.plain, tasks, { generated: basicGenerated });
+  const out = runPropose(fx.plain, tasks, { generated: basicGenerated, ...separate });
+  assert.equal(automatic.result.status, 'proposed');
+  assert.deepEqual(out.result.streams.map(idsOf), [[`${planX}/P01-T01`, `${planX}/P01-T03`], [`${planX}/P01-T02`], [`${planY}/P01-T01`]]);
+  // 요청 방식은 제안 지문만 바꾼다. 묶음을 합치거나 공간을 바꾸지 않는다.
+  assert.deepEqual(out.result, { ...automatic.result, proposalHash: out.result.proposalHash });
+  assert.equal(automatic.result.proposalHash, proposalHashOf(automatic.result));
+  assert.equal(out.result.proposalHash, proposalHashOf(out.result, separate));
+  assert.notEqual(out.result.proposalHash, automatic.result.proposalHash);
+});
+
+test('an explicit request is not narrowed: anything held or waiting leaves no space and keeps its reason', () => {
+  const E = key('P01-T05'), F = key('P01-T06');
+  seed(fx.plain, [
+    { folder: folders.A, key: A }, { folder: folders.B, key: B }, { folder: folders.C, key: C, after: [sibling('T04-delta')] },
+    { folder: folders.D, key: D }, { folder: folders.Y, key: Y },
+    { folder: folderOf(E, 'done'), key: E, status: 'done' }, { folder: folderOf(F, 'busy'), key: F, status: 'in_progress' },
+  ]);
+  const before = state(fx.plain);
+  const a = candidate(A, { writes: ['src/a.js'] }), b = candidate(B, { writes: ['src/b.js'] }), y = candidate(Y, { writes: ['other/y.js'] });
+  const c = candidate(C, { writes: ['src/c.js'] }), d = candidate(D, { writes: ['src/a.js'] });
+  /** 자동 요청은 독립 묶음 둘을 제안한다. 명시 분리 요청은 같은 근거를 주고 아무 공간도 만들지 않는다. */
+  const refused = extra => {
+    const automatic = runPropose(fx.plain, [a, b, ...extra]);
+    assert.equal(automatic.result.status, 'proposed', JSON.stringify(automatic.result));
+    const out = runPropose(fx.plain, [a, b, ...extra], separate);
+    assert.deepEqual(out, { exit: 0, result: { ...automatic.result, status: 'none', reason: 'incomplete-selection', proposalHash: null,
+      streams: automatic.result.streams.map(stream => ({ ...stream, space: null })) } });
+    return out.result;
+  };
+  const heldAs = (reason, extra) => {
+    const { held, streams } = refused(extra);
+    assert.deepEqual([held.map(item => item.reasons), streams.map(stream => stream.state)], [extra.map(() => [reason]), ['candidate', 'candidate']]);
+  };
+  heldAs('after-pending', [c]);
+  heldAs('not-pending', [candidate(E)]);
+  heldAs('not-pending', [candidate(F)]);
+  heldAs('task-not-found', [candidate(key('P01-T99'))]);
+  heldAs('writes-unknown', [{ ...y, writes: null }]);
+  heldAs('contracts-unknown', [{ ...y, contracts: null }]);
+  heldAs('integration-unknown', [{ ...y, integrationRequired: null }]);
+  heldAs('invalid-path', [{ ...y, writes: ['../outside'] }]);
+  heldAs('duplicate', [y, y]);
+  const waiting = refused([d]);
+  assert.deepEqual(waiting.streams.map(stream => stream.state), ['candidate', 'candidate', 'waiting']);
+  assert.deepEqual(waiting.streams[2].conflicts, [{ code: 'writes', with: 0, paths: ['src/a.js'], contracts: [] }]);
+  // 묶음이 하나여도 같다. 남는 후보가 없으면 자동 요청과 같은 사유다.
+  const partial = runPropose(fx.plain, [a, c], separate);
+  assert.deepEqual([partial.result.status, partial.result.reason, partial.result.streams[0].space], ['none', 'incomplete-selection', null]);
+  assert.deepEqual(evidenceOf(partial), { [`${planX}/P01-T03`]: { 'after-pending': ev({ keys: ['P01-T04'] }) } });
+  const alone = runPropose(fx.plain, [c], separate);
+  assert.deepEqual([alone.exit, alone.result.status, alone.result.reason, alone.result.proposalHash], [0, 'none', 'no-candidates', null]);
+  // 사용자가 선행을 범위에 넣어 다시 요청하면 한 묶음으로 제안한다.
+  const widened = runPropose(fx.plain, [c, d], { ...separate, batchId: 'cd'.repeat(16) });
+  assert.deepEqual([widened.result.status, widened.result.streams.map(idsOf)], ['proposed', [[`${planX}/P01-T04`, `${planX}/P01-T03`]]]);
+  assert.deepEqual(state(fx.plain), before);
+});
+
+test('an explicit request at the root reports where an assigned task already is, waits on assigned scopes and is refused in a worker', () => {
+  const R1 = key('P01-T01'), R2 = key('P01-T02');
+  seed(fx.root, [{ folder: folderOf(R1, 'r1'), key: R1 }, { folder: folderOf(R2, 'r2'), key: R2 },
+    { folder: folderOf(fx.assignedKey, 'assigned'), key: fx.assignedKey }]);
+  seedBasic(fx.worker);
+  const before = [state(fx.root), state(fx.worker)];
+  const assigned = candidate(fx.assignedKey, { writes: ['other/'] }), free = candidate(R2, { writes: ['web/a.js'] });
+  const run = tasks => runPropose(fx.root, tasks, separate);
+  const taken = run([assigned]);
+  assert.deepEqual([taken.exit, taken.result.status, taken.result.reason, taken.result.proposalHash], [0, 'none', 'no-candidates', null]);
+  assert.deepEqual(evidenceOf(taken), { [`${planX}/P01-T09`]: { 'already-assigned': ev({ values: [fx.workerId] }) } });
+  assert.deepEqual([run([assigned, free]).result.status, run([assigned, free]).result.reason], ['none', 'incomplete-selection']);
+  const overlapping = run([candidate(R1, { writes: ['src/shared/util.js'] })]);
+  assert.deepEqual([overlapping.result.status, overlapping.result.reason], ['none', 'no-candidates']);
+  assert.deepEqual(overlapping.result.streams[0].conflicts,
+    [{ code: 'assigned', with: fx.assignedKey, paths: ['src/shared/', 'src/shared/util.js'], contracts: [] }]);
+  const alone = run([free]);
+  assert.equal(alone.result.status, 'proposed', JSON.stringify(alone.result));
+  assert.equal(alone.result.streams[0].space.path, path.join(fx.base, 'repo.worktrees', 'ab'.repeat(16), alone.result.streams[0].space.workspaceId));
+  const inWorker = runPropose(fx.worker, [candidate(A)], separate);
+  assert.deepEqual([inWorker.exit, inWorker.result.status, inWorker.result.reason], [1, 'blocked', 'not-root']);
+  assert.deepEqual([state(fx.root), state(fx.worker)], before);
+});
+
+test('placement is one optional value of a proposal request; any other value, place or duplicate is an invalid request', () => {
+  seedBasic(fx.plain);
+  const good = { version: 1, batchId: 'ab'.repeat(16), base: 'main', generated: [], tasks: [candidate(A)] };
+  assert.equal(runPropose(fx.plain, [candidate(A)], separate).result.status, 'proposed');
+  const { generated, ...lacking } = good;
+  const text = JSON.stringify({ ...good, ...separate });
+  const invalidRequests = [
+    ...[null, '', 'auto', 'Separate', 'separate ', true, 1, [], ['separate'], {}].map(placement => ({ ...good, placement })),
+    text.replace('"placement":"separate"', '"placement":"separate","placement":"separate"'),
+    { ...good, Placement: 'separate' },
+    { ...good, ...separate, extra: true },
+    // 선택 키가 빠진 필수 키를 대신하지 않는다.
+    { ...lacking, ...separate },
+    { ...good, tasks: [{ ...candidate(A), ...separate }] },
+    { ...good, generated: [{ inputs: ['refs/'], outputs: ['skills/'], ...separate }] },
+  ];
+  for (const value of invalidRequests) {
+    const out = propose(['propose', fx.plain, requestFile(value)]);
+    assert.deepEqual([out.exit, out.result.status, out.result.reason, out.result.streams], [1, 'invalid', 'request', []], JSON.stringify(value));
+  }
+  // 영향 확인에는 이 선택이 없다.
+  const checked = impact(['impact', fx.plain, requestFile({ version: 1, generated: [], tasks: [{ key: A, writes: [], reads: [], contracts: [] }], ...separate })]);
+  assert.deepEqual([checked.exit, checked.result.status, checked.result.reason], [1, 'invalid', 'request']);
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
 // AC3: 새 요청의 영향은 관련된 배정 Task만 알리고 아무것도 바꾸지 않는다
 
 test('impact lists only related assigned tasks with reasons and writes nothing', () => {

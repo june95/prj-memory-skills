@@ -155,12 +155,15 @@ function newProject() {
   return { dir, init };
 }
 
-/** 제안 → 승인한 배정 → 준비까지 한다. root면 A·B·C 묶음을 루트가 맡는다. provisionNow가 false면 예약까지만 한다. */
-function setup({ root = false, provisionNow = true } = {}) {
+/**
+ * 제안 → 승인한 배정 → 준비까지 한다. root면 A·B·C 묶음을 루트가 맡는다. provisionNow가 false면 예약까지만 한다.
+ * placement를 주면 명시 분리 요청이다.
+ */
+function setup({ root = false, provisionNow = true, tasks = ['A', 'B', 'C', 'Y'], placement } = {}) {
   const { dir: project, init } = newProject();
   const batchId = id();
   const rootId = id();
-  const proposal = { batchId, base: 'main', generated: [], tasks: ['A', 'B', 'C', 'Y'].map(declare) };
+  const proposal = { batchId, base: 'main', generated: [], tasks: tasks.map(declare), ...placement && { placement } };
   const out = propose(['propose', project, requestFile({ version: 1, ...proposal })]);
   assert.equal(out.result.status, 'proposed', JSON.stringify(out.result));
   const spaces = out.result.streams.filter(stream => stream.state === 'candidate').map(stream => ({
@@ -257,6 +260,30 @@ test('without a control folder or with bad arguments the judgement holds and wri
     assert.deepEqual(out.result, { status: 'blocked', reasons: ['usage'], affectedKeys: [] });
   }
   assert.equal(fs.existsSync(path.join(dir, '.memory', 'worktrees')), false);
+});
+
+// 명시 분리 요청으로 만든 작업 공간 하나도 같은 판정으로 자기 Task를 차례로 이어 간다.
+test('one separated stream runs its tasks in order in one space while the root goes on with an unassigned task', () => {
+  const { project, abc } = setup({ tasks: ['A', 'B', 'C'], placement: 'separate' });
+  assert.deepEqual(registryOf(project).batches[0].spaces.map(space => [space.role, space.state]), [['worker', 'prepared'], ['integration', 'reserved']]);
+  const root = () => {
+    for (const point of ['start', 'stage']) expectResult(judge(project, 'D', point), 'ready', []);
+    expectResult(judge(project, 'A'), 'blocked', ['not-assigned'], ['A']);
+  };
+  root();
+  expectResult(judge(abc, 'A'), 'ready', []);
+  expectResult(judge(abc, 'D'), 'blocked', ['not-assigned'], ['D']);
+  for (const [name, next] of [['A', 'B'], ['B', 'C']]) {
+    expectResult(judge(abc, next), 'waiting', ['order', 'after-pending'], name === 'A' ? ['A'] : ['B']);
+    finishLocal(abc, name);
+    expectResult(judge(abc, name), 'blocked', ['task-done'], [name]);
+    expectResult(judge(abc, next), 'ready', []);
+    root();
+  }
+  // 루트의 계약이 바뀌면 이 공간의 그 Task만 멈춘다.
+  writeTask(project, 'C', { goal: '다른 결과를 만든다.' });
+  assert.equal(judge(abc, 'C').result.status, 'stale');
+  root();
 });
 
 // AC1: 같은 공간의 후속 Task는 루트의 수집을 기다리지 않고, 승인한 순서와 실제 포함으로만 시작한다.

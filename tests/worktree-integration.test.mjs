@@ -243,10 +243,10 @@ async function newProject() {
 
 const registryOf = project => JSON.parse(read(path.join(project, '.memory', 'worktrees', 'registry.json')));
 
-/** 묶음 하나를 제안 → 승인한 배정 → 준비까지 한다. root면 첫 공간을 루트가 맡는다. */
-async function reserve({ project, rootId, root = false, tasks }) {
+/** 묶음 하나를 제안 → 승인한 배정 → 준비까지 한다. root면 첫 공간을 루트가 맡는다. placement를 주면 명시 분리 요청이다. */
+async function reserve({ project, rootId, root = false, tasks, placement }) {
   const batchId = id();
-  const proposal = { batchId, base: 'main', generated: [], tasks: tasks.map(declare) };
+  const proposal = { batchId, base: 'main', generated: [], tasks: tasks.map(declare), ...placement && { placement } };
   const out = await cli(['propose', project, requestFile({ version: 1, ...proposal })]);
   assert.equal(out.result.status, 'proposed', show(out));
   const spaces = out.result.streams.filter(stream => stream.state === 'candidate').map(stream => ({
@@ -272,10 +272,10 @@ async function reserve({ project, rootId, root = false, tasks }) {
     integration: stored.spaces.find(space => space.role === 'integration'), done: new Map(), revisions: new Map() };
 }
 
-async function setup({ root, tasks, prepare }) {
+async function setup({ root, tasks, prepare, placement }) {
   const project = await newProject();
   await prepare?.(project);
-  return reserve({ project, rootId: id(), root, tasks });
+  return reserve({ project, rootId: id(), root, tasks, placement });
 }
 
 const trailersOf = name => `Plan: ${planX}\nPhase: ${phaseId}\nTask: ${T[name].key.taskId}`;
@@ -752,6 +752,41 @@ describe('integrate', { concurrency }, () => {
     assert.deepEqual(strip(registryOf(project)), strip(registry));
     const listed = (await git(project, 'worktree', 'list', '--porcelain')).split('\n').filter(line => line === `branch refs/heads/${ctx.integration.branch}`);
     assert.equal(listed.length, 1);
+    assertSettled(ctx);
+  });
+
+  test('one separated stream reaches its own integration branch in order, and overlapping root work holds only the later task', async () => {
+    const ctx = await setup({ tasks: ['B', 'C'], placement: 'separate' });
+    const { project } = ctx;
+    assert.deepEqual([ctx.pathOf('B'), registryOf(project).batches[0].spaces.length], [ctx.pathOf('C'), 2]);
+    // 루트는 자기 브랜치에서 다른 파일을 고치고 있다. src/c.js는 C의 결과와 겹친다.
+    await git(project, 'checkout', '-q', '-b', 'work/root');
+    put(path.join(project, 'notes.txt'), 'staged by the user\n');
+    await git(project, 'add', 'notes.txt');
+    put(path.join(project, 'README.md'), 'changed by the user\n');
+    put(path.join(project, 'src', 'c.js'), 'not committed\n');
+    const root = async () => { const { memory, ...rest } = await rootState(project); return rest; };
+    const before = await root();
+    const b = await complete(ctx, 'B');
+    const c = await complete(ctx, 'C');
+    const first = candidateOf(await start(ctx), 'B');
+    assert.deepEqual([first.previousOid, first.targetOid, first.path, first.branch], [ctx.baseOid, b, ctx.integration.path, ctx.integration.branch]);
+    await accept(ctx, first);
+    const held = await start(ctx);
+    waiting(held);
+    assert.deepEqual([stateOf(held, 'B'), stateOf(held, 'C')], [['integrated'], ['queued', 'root-overlap']], show(held));
+    assert.deepEqual(reasonOf(held, 'C').paths, ['src/c.js']);
+    assert.deepEqual([await tipOf(ctx), await root()], [b, before]);
+    // 사용자가 겹친 변경을 치우면 이어서 통합한다. 기준 브랜치에는 아무것도 반영하지 않는다.
+    fs.rmSync(path.join(project, 'src', 'c.js'));
+    const cleared = await root();
+    const second = candidateOf(await start(ctx), 'C');
+    assert.deepEqual([second.previousOid, second.targetOid], [b, c]);
+    await accept(ctx, second);
+    const again = await start(ctx);
+    assert.deepEqual([again.exit, again.result.status, stateOf(again, 'B'), stateOf(again, 'C')], [0, 'none', ['integrated'], ['integrated']], show(again));
+    assert.deepEqual([await tipOf(ctx), await root()], [c, cleared]);
+    assert.equal(cleared.main, ctx.baseOid);
     assertSettled(ctx);
   });
 

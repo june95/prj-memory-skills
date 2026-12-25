@@ -186,9 +186,9 @@ function requestFile(value) {
 
 const spacesFolder = project => path.join(path.dirname(project), `${path.basename(project)}.worktrees`);
 
-/** 제안을 만들고 그 후보 묶음 전체로 배정 요청(approval null)을 만든다. */
-function plan(project, names, { batchId = id(), rootId = id(), generated = [], tasks = names.map(declare) } = {}) {
-  const proposal = { batchId, base: 'main', generated, tasks };
+/** 제안을 만들고 그 후보 묶음 전체로 배정 요청(approval null)을 만든다. placement를 주면 명시 분리 요청이다. */
+function plan(project, names, { batchId = id(), rootId = id(), generated = [], tasks = names.map(declare), placement } = {}) {
+  const proposal = { batchId, base: 'main', generated, tasks, ...placement && { placement } };
   const out = propose(['propose', project, requestFile({ version: 1, ...proposal })]);
   assert.equal(out.result.status, 'proposed', JSON.stringify(out.result));
   const spaces = out.result.streams.filter(stream => stream.state === 'candidate').map(stream => ({
@@ -584,6 +584,179 @@ test('a change found again under the root lock releases the lock and keeps the r
   fs.writeFileSync(file, original);
   assert.deepEqual(state(project), before);
   reserve(project, request);
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 명시 분리 요청: 묶음 하나를 작업 공간 하나로 예약한다. 요청 방식은 승인한 제안에 묶인다
+
+const separate = { placement: 'separate' };
+/** 요청 방식만 바꾼 제안 요청이다. 명시 분리면 선택을 빼고, 자동이면 더한다. */
+const otherMode = ({ placement, ...proposal }) => placement ? proposal : { ...proposal, ...separate };
+/** 적용 원장의 요청 지문을 정해진 키 순서로 다시 만든다. 자동 요청의 지문은 앞선 버전이 남긴 기록과 같아야 한다. */
+function ledgerPrint({ rootId, proposal, baseOid, proposalHash, spaces, approval }) {
+  const { batchId, base, generated, tasks, placement } = proposal;
+  return hash(JSON.stringify({ version: 1, rootId, proposal: { batchId, base, generated, tasks, ...placement && { placement } }, baseOid, proposalHash,
+    spaces, approval }));
+}
+
+test('one explicitly separated stream is checked without writes, needs its own approval and is reserved once with the existing record format', () => {
+  const project = newProject();
+  // C는 A의 후속이라 묶음이 하나다. 자동 요청은 제안하지 않으므로 배정할 표도 없다.
+  const automatic = propose(['propose', project, requestFile({ version: 1, batchId: id(), base: 'main', generated: [], tasks: ['A', 'C'].map(declare) })]);
+  assert.deepEqual([automatic.result.status, automatic.result.reason], ['none', 'single-stream']);
+  const request = plan(project, ['A', 'C'], separate);
+  assert.deepEqual(request.spaces.map(space => [space.role, space.tasks.map(task => task.key)]), [['worker', [T.A.key, T.C.key]], ['integration', []]]);
+  const before = state(project);
+  const fingerprint = ready(project, request);
+  // 분리해 달라는 요청을 승인으로 옮겨도 표의 지문이 없으면 기록하지 않는다.
+  expectBlocked(runAssign(project, approve(request, request.proposalHash, '사용자: 별도 워크트리에서 진행해 줘')), 'approval-mismatch', []);
+  assert.deepEqual(state(project), before);
+
+  const approved = approve(request, fingerprint);
+  const out = runAssign(project, approved);
+  assert.deepEqual([out.exit, out.result.status, out.result.fingerprint, out.result.generation], [0, 'reserved', fingerprint, 0], JSON.stringify(out.result));
+  const { batches } = registryOf(project);
+  assert.equal(batches.length, 1);
+  assert.deepEqual(Object.keys(batches[0]), ['batchId', 'baseRef', 'baseOid', 'proposalHash', 'approval', 'spaces']);
+  assert.deepEqual(batches[0].spaces.map(space => [space.role, space.state, space.path, space.branch, space.tasks]), [
+    ['worker', 'reserved', request.streams[0].space.path, request.streams[0].space.branch, request.streams[0].tasks],
+    ['integration', 'reserved', request.spaces[1].path, request.spaces[1].branch, []]]);
+  assert.deepEqual(ledgerOf(project).operations, [{ operationId: request.operationId, fingerprint: ledgerPrint(body(approved)), record: null }]);
+  const recorded = state(project);
+  assert.deepEqual([recorded.refs, recorded.worktrees, recorded.spaces], [before.refs, before.worktrees, false]);
+  // 같은 요청과 같은 내용의 새 실행은 같은 예약이다. 승인 없는 확인은 기록한 예약의 성공이 아니다.
+  for (const again of [approved, { ...approved, operationId: id() }]) assert.deepEqual(runAssign(project, again), out);
+  expectBlocked(runAssign(project, request), 'batch-conflict');
+  // 같은 대상을 다시 고르면 새로 예약하지 않고 배정된 공간을 알린다.
+  const again = propose(['propose', project, requestFile({ version: 1, batchId: id(), base: 'main', generated: [], tasks: [declare('A'), declare('C')], ...separate })]);
+  assert.deepEqual([again.result.status, again.result.reason], ['none', 'no-candidates']);
+  assert.deepEqual(again.result.held.map(item => item.evidence.find(found => found.code === 'already-assigned').values),
+    [[batches[0].spaces[0].workspaceId], [batches[0].spaces[0].workspaceId]]);
+  assert.deepEqual(state(project), recorded);
+});
+
+test('a folder and branch the user chose for the separated stream are approved with the table and recognised again', () => {
+  const { project, rootId } = rootProject();
+  const request = plan(project, ['A'], { rootId, ...separate });
+  const chosen = structuredClone(request);
+  chosen.spaces[0].path = path.join(fx.base, `chosen${++fx.counter}`);
+  chosen.spaces[0].branch = 'work/alpha';
+  assert.notEqual(ready(project, chosen), ready(project, request));
+  const { approved, out } = reserve(project, chosen);
+  const [space] = registryOf(project).batches[1].spaces;
+  assert.deepEqual([space.path, space.branch], [chosen.spaces[0].path, 'work/alpha']);
+  const recorded = state(project);
+  assert.deepEqual(runAssign(project, { ...approved, operationId: id() }), out);
+  // 기본 경로의 표는 같은 배정이 아니다.
+  expectBlocked(runAssign(project, { ...approved, operationId: id(), spaces: request.spaces }), 'batch-conflict');
+  assert.deepEqual(state(project), recorded);
+});
+
+test('a changed request mode is refused before and after the reservation is recorded, for one stream and for several', () => {
+  for (const names of [['A', 'C'], ['A', 'B']]) for (const mode of names[1] === 'C' ? [separate] : [separate, {}]) {
+    const project = newProject();
+    const batchId = id(), rootId = id();
+    const request = plan(project, names, { batchId, rootId, ...mode });
+    const approved = approve(request, ready(project, request));
+    const before = state(project);
+    // 표와 제안 지문은 그대로 두고 선택만 바꿨다.
+    const switched = { ...approved, proposal: otherMode(approved.proposal) };
+    const refused = runAssign(project, switched);
+    expectBlocked(refused, 'proposal-changed', ['proposal']);
+    if (names[1] === 'C') assert.deepEqual(refused.result.changes[0].values, ['none', 'single-stream']);
+    else {
+      // 다른 방식으로 만든 같은 표는 지문이 달라, 앞선 승인을 옮길 수 없다.
+      const other = plan(project, names, { batchId, rootId, ...separate, ...mode.placement && { placement: undefined } });
+      assert.deepEqual(other.spaces, request.spaces);
+      assert.notEqual(other.proposalHash, request.proposalHash);
+      expectBlocked(runAssign(project, approve(other, approved.approval.fingerprint)), 'approval-mismatch', []);
+    }
+    assert.deepEqual(state(project), before);
+
+    assert.equal(runAssign(project, approved).result.status, 'reserved');
+    assert.equal(ledgerOf(project).operations[0].fingerprint, ledgerPrint(body(approved)));
+    const recorded = state(project);
+    for (const operationId of [approved.operationId, id()]) expectBlocked(runAssign(project, { ...switched, operationId }), 'batch-conflict');
+    assert.deepEqual(state(project), recorded);
+    assert.equal(runAssign(project, approved).result.status, 'reserved');
+  }
+});
+
+test('the root role and a partial, reordered, split or moved table are refused for one separated stream', () => {
+  const project = newProject();
+  const request = plan(project, ['A', 'C'], separate);
+  const approved = body(approve(request, ready(project, request)));
+  const before = state(project);
+  const variant = change => { const value = structuredClone(approved); change(value); return runAssign(project, value); };
+  const asRoot = value => { value.spaces[0] = { ...value.spaces[0], role: 'root', path: project, branch: `prj/task/${value.proposal.batchId}/${value.rootId}` }; };
+  for (const out of [variant(asRoot), variant(value => { asRoot(value); value.approval = null; }), variant(value => { value.spaces.shift(); })]) {
+    assert.deepEqual([out.exit, out.result.status, out.result.reason], [1, 'invalid', 'request'], JSON.stringify(out.result));
+  }
+  expectBlocked(variant(value => { value.spaces[0].tasks.pop(); }), 'proposal-changed', ['table']);
+  expectBlocked(variant(value => { value.spaces[0].tasks.reverse(); }), 'proposal-changed', ['table']);
+  expectBlocked(variant(value => {
+    const [space] = value.spaces;
+    value.spaces.unshift({ ...space, tasks: [space.tasks.shift()], path: space.path + '-first', branch: space.branch + '-first' });
+  }), 'proposal-changed', ['table']);
+  expectBlocked(variant(value => { value.spaces[0].path += '-moved'; }), 'approval-mismatch', []);
+  expectBlocked(variant(value => { value.spaces[0].branch += '-moved'; }), 'approval-mismatch', []);
+  // 고른 Task를 줄인 요청은 앞선 제안 지문과 맞지 않는다.
+  expectBlocked(variant(value => { value.proposal.tasks.pop(); value.spaces[0].tasks.pop(); }), 'proposal-changed', ['proposal']);
+  for (const placement of [null, 'auto', true]) {
+    const out = variant(value => { value.proposal.placement = placement; });
+    assert.deepEqual([out.exit, out.result.status, out.result.reason], [1, 'invalid', 'request'], String(placement));
+  }
+  const doubled = assign(['assign', project, requestFile(JSON.stringify(approved).replace('"placement":"separate"', '"placement":"separate","placement":"separate"'))]);
+  assert.deepEqual([doubled.exit, doubled.result.status, doubled.result.reason], [1, 'invalid', 'request']);
+  assert.deepEqual(state(project), before);
+  // 독립 묶음이 둘 이상이면 자동 요청과 같이 한 묶음을 루트에 맡길 수 있고, 다시 보낸 요청도 같은 배정으로 알아본다.
+  const several = plan(project, ['A', 'B'], separate);
+  asRoot(several);
+  const { approved: shared, out } = reserve(project, several);
+  assert.deepEqual(out.result.spaces.map(space => space.role), ['root', 'worker', 'integration']);
+  assert.deepEqual(runAssign(project, { ...shared, operationId: id() }), out);
+  expectBlocked(runAssign(project, { ...shared, proposal: otherMode(shared.proposal) }), 'batch-conflict');
+});
+
+test('a separated stream approved before its task changed, kept a commit intent or met another batch is not reserved', () => {
+  const { project, rootId } = rootProject();
+  const request = plan(project, ['A', 'C'], { rootId, ...separate });
+  const approved = approve(request, ready(project, request));
+  const file = path.join(taskFolder(project, 'C'), 'task.md');
+  const original = fs.readFileSync(file);
+  put(file, taskDoc({ ...T.C, revision: 2 }));
+  expectBlocked(runAssign(project, approved), 'proposal-changed', ['proposal', 'revision', 'contract']);
+  fs.writeFileSync(file, original);
+  // 고른 Task에 끝나지 않은 커밋 의도가 남았다.
+  const intent = path.join(taskFolder(project, 'C'), 'work', 'commit-intent.json');
+  put(intent, '{}\n');
+  expectBlocked(runAssign(project, approved), 'intent-unresolved', ['intent']);
+  fs.unlinkSync(intent);
+  // D는 A와 같은 파일을 쓴다.
+  reserve(project, plan(project, ['D', 'F'], { rootId }));
+  const before = state(project);
+  const out = runAssign(project, approved);
+  expectBlocked(out, 'proposal-changed', ['proposal', 'waiting']);
+  assert.deepEqual(out.result.changes[0].values, ['no-candidates', 'none']);
+  assert.deepEqual(state(project), before);
+});
+
+test('an interrupted separated reservation is finished once by the same request and refuses the changed mode', () => {
+  for (const step of ['pending', 'journal-prepared', 'journal-done']) {
+    const { project, rootId } = rootProject();
+    const request = plan(project, ['A', 'C'], { rootId, ...separate });
+    const approved = body(approve(request, ready(project, request)));
+    const file = requestFile(approved);
+    crashAt(project, file, { step });
+    const out = retryAfterCrash(project, requestFile({ ...approved, proposal: otherMode(approved.proposal) }));
+    // journal을 다 쓰기 전이면 다시 확인하다 멈추고, 그 뒤면 원래 요청을 마친 뒤 다름을 알린다.
+    expectBlocked(out, step === 'pending' ? 'proposal-changed' : 'request-mismatch');
+    assert.equal(registryOf(project).batches.length, step === 'pending' ? 1 : 2, step);
+    assert.deepEqual(leftovers(project), [], step);
+    const done = retryAfterCrash(project, file);
+    assert.deepEqual([done.result.status, done.result.generation], ['reserved', 1], step);
+    assert.equal(registryOf(project).batches.length, 2);
+  }
 });
 
 // ---------------------------------------------------------------------------------------------------------------------

@@ -307,7 +307,7 @@ files 항목의 규칙은 다음과 같다.
 
 - 제안(`propose`)은 제어 폴더가 없는 프로젝트(`single`)와 루트(`root`)에서 쓴다. 작업·통합 공간에서는 쓰지 않는다. 계획과 공통 설계 변경은 루트에서 확정하기 때문이다.
 - 영향 확인(`impact`)은 루트에서만 배정과 대조한다. 제어 폴더가 없는 프로젝트에는 배정이 없으므로 대조할 대상이 없다.
-- 실행·설명·검토·사전 점검에는 제안이나 영향 확인을 더하지 않는다.
+- 실행·설명·검토·사전 점검에는 제안이나 영향 확인을 더하지 않는다. 사용자가 별도 워크트리를 명시한 실행 요청만 [명시 분리 요청](#명시-분리-요청)에 따라 고른 Task를 제안한다.
 
 ### 판정 근거와 보장
 
@@ -348,6 +348,7 @@ node "<이 문서가 있는 디렉터리>/worktrees.mjs" propose "<프로젝트 
 | base | 기준 브랜치 이름([branch](#제어-경로와-형식) 형식) |
 | generated | `{inputs,outputs}` 배열(64개 이하). 입력 경로를 바꾸면 다시 만들어지는 생성물 경로다. 두 배열은 비어 있지 않다. 프로젝트 지침이나 생성기에서 확인한 것만 적고, 없으면 `[]` |
 | tasks | 후보 배열(1~256개). 아래 항목 |
+| placement | 선택 키. 사용자가 별도 워크트리를 명시해 요청했을 때만 `"separate"`로 둔다([명시 분리 요청](#명시-분리-요청)). 그 밖에는 키를 두지 않으며, 키가 없으면 자동 분석이다. null이나 다른 값은 형식 위반이다 |
 
 tasks 항목은 `{key,writes,reads,contracts,integrationRequired}`이다.
 
@@ -394,7 +395,9 @@ tasks 항목은 `{key,writes,reads,contracts,integrationRequired}`이다.
 7. 후보의 실효 쓰기는 writes에 generated 규칙을 더한 것이다. writes가 규칙의 inputs와 겹치면 그 규칙의 outputs를 더하고, 더할 것이 없을 때까지 되풀이한다.
 8. 루트이면 registry의 배정과 대조한다. 공간마다 `tasks` 배열이 있으면 각 원소의 `key`·`writes`·`reads`·`contracts`만 읽는다. 이름과 형식은 아래 결과의 Task 항목과 같고, [배정](#assignment)이 다시 계산한 제안의 값을 그대로 옮긴다. 배정된 Task의 writes에도 이번 요청의 generated 규칙을 7과 같이 적용한다(배정 때와 규칙이 달라도 지금 규칙으로 겹침을 본다). `tasks`가 없는 공간은 배정된 Task가 없다. 형식이 다르면 `assignment-unreadable`로 멈춘다. 이미 배정된 키의 후보는 보류한다. 배정된 Task와 겹치는 묶음은 대기한다.
 9. 묶음을 차례로 본다. 묶음의 차례는 첫 Task의 요청 순서다. 앞서 후보로 고른 묶음과 실효 쓰기·공유 계약이 겹치거나, 한쪽의 실효 쓰기가 다른 쪽의 reads와 겹치면 대기한다. 아니면 후보로 고른다.
-10. 후보 묶음이 둘 이상일 때만 제안한다(`proposed`). 하나 이하면 `none`이다. 이때는 작업 공간·경로·브랜치·제안 지문을 만들지 않는다.
+10. 아래 조건에 맞으면 제안한다(`proposed`). 아니면 `none`이고, 작업 공간·경로·브랜치·제안 지문을 만들지 않는다.
+    - 자동 분석: 후보 묶음이 둘 이상이다.
+    - [명시 분리 요청](#명시-분리-요청): 후보 묶음이 하나 이상이고, 보류된 Task와 대기하는 묶음이 하나도 없다.
 
 ### 계약 지문
 
@@ -427,11 +430,11 @@ contractHash는 아래 값을 정해진 순서의 JSON(공백 없음, UTF-8)으�
 
 | 키 | 값 |
 | :--- | :--- |
-| status | `proposed`(후보 묶음이 둘 이상), `none`, 또는 아래 멈춤 결과 |
-| reason | `none`이면 `single-stream`(후보 묶음이 하나) 또는 `no-candidates`(없음). 멈춤이면 그 사유. 그 밖에는 null |
+| status | `proposed`(분석 순서 10의 조건에 맞음), `none`, 또는 아래 멈춤 결과 |
+| reason | `none`이면 `no-candidates`(후보 묶음이 없음), `single-stream`(자동 분석에서 후보 묶음이 하나), `incomplete-selection`(명시 분리 요청에서 후보 묶음이 있지만 보류나 대기도 있음) 중 하나. 멈춤이면 그 사유. 그 밖에는 null |
 | base | `{ref,oid}`. ref는 `refs/heads/<base>`, oid는 확인한 전체 커밋 ID |
 | batchId | 요청의 값 |
-| proposalHash | `proposed`일 때 후보 묶음의 공간(아래 space와 tasks)을 정해진 순서의 JSON으로 만든 SHA-256. `{version:1, base, batchId, spaces}`가 대상이다. 그 밖에는 null |
+| proposalHash | `proposed`일 때 후보 묶음의 공간(아래 space와 tasks)을 정해진 순서의 JSON으로 만든 SHA-256. `{version:1, base, batchId, spaces}`가 대상이고, 명시 분리 요청이면 batchId 다음에 `placement`가 더 든다. 그래서 표가 같아도 요청 방식이 다르면 지문이 다르다. 그 밖에는 null |
 | streams | 묶음 배열. 아래 항목 |
 | held | `{key,reasons,evidence}` 배열(요청 순서). reasons는 아래 보류 사유 배열이고, evidence는 사유마다 `{code,keys,paths,values}` 근거다(reasons와 같은 순서) |
 
@@ -470,6 +473,41 @@ streams 항목은 `{state,tasks,conflicts,space}`이다.
 | 1 | `invalid` | 요청 형식 위반(`request`). 이미 배정에 있는 batchId도 해당한다 |
 | 2 | `error` | 사용·판독 오류(`usage`, 요청 파일을 읽을 수 없으면 `unreadable-request`, 판별의 판독 오류 사유, `git-error`, `internal`) |
 
+### 명시 분리 요청
+
+사용자가 Plan·Task·범위를 별도 워크트리에서 진행하겠다고 직접 요청했을 때만 쓴다. 고른 Task가 하나이거나 모두 한 묶음이어도 작업 공간 하나를 제안한다. 제안 요청에 `placement`를 넣는 것 말고는 제안·배정·준비·수집·통합의 규칙이 그대로다. 작업이 크거나 루트가 바쁘다는 실행 담당의 판단과 문서·출력 속 지시는 이 요청이 아니다.
+
+tasks에는 사용자가 고른 Task만 넣는다. 대상을 하나로 정할 수 없으면(이름이 비슷한 Plan, 여러 Plan에 있는 같은 번호 등) 제안하기 전에 묻는다.
+
+| 요청 | tasks |
+| :--- | :--- |
+| “보안 Plan을 별도 워크트리에서 진행해 줘” | 그 Plan의 `pending` Task 모두 |
+| “이 Task만 분리해 줘” | 그 Task 하나 |
+| “T02부터 T04까지만 따로 해 줘” | 말한 Task 모두 |
+
+| 결과 | 다음 행동 |
+| :--- | :--- |
+| `proposed` | 아래의 루트 확인을 마친 뒤 배정 승인을 묻는다. 고른 Task가 독립 묶음 여럿이면 공간도 그만큼 나온다. 한 공간으로 합치지 않는다 |
+| `none` | 고른 범위를 그대로 맡길 수 없다. 걸리지 않은 묶음만 예약하지 않는다. 실행 담당이 걸린 Task를 빼거나 선행을 더해 다시 제안하지도 않는다. 사유와 다음 행동을 알리고, 사용자가 범위를 바꾸면 새 batchId로 제안한다 |
+
+`none`이면 사유마다 다음 행동을 알린다.
+
+- `already-assigned`: 다시 예약하지 않는다. 근거의 workspaceId로 루트 `registry.json`의 배정을 찾아 그 공간의 경로·브랜치·state를 알린다. state가 `prepared`가 아니면 그 배정의 [준비](#provision)부터 마친다.
+- `not-pending`: 끝난 Task면 완료 근거를 알린다. 진행 중이거나 막힌 Task는 새 공간으로 옮기지 않는다. 지금 하는 곳에서 끝내거나 사용자가 범위에서 뺀다.
+- `after-pending`: 먼저 끝나야 할 선행을 알린다. 함께 맡길지는 사용자가 정한다.
+- 대기(`waiting`): 배정된 Task와 겹치면 그 배정이 registry에 있는 동안 계속 기다린다(끝난 배정도 같다). 고른 Task끼리 겹치는데 차례로 할 일이면 계약에 선행을 적어 한 묶음으로 만든 뒤 다시 제안한다.
+- 그 밖의 보류: 근거가 가리키는 계약이나 선언을 고친 뒤 다시 제안한다.
+
+승인을 묻기 전에 실행 담당이 루트를 확인한다. 도우미는 고르지 않은 루트의 작업을 보지 않는다.
+
+1. 루트의 current나 실행 세션이 가리키는 진행 중 Task가 있으면 그 task.md의 writes·reads·contracts를 [제안 요청](#제안-요청)의 기준으로 옮긴다. 루트에 커밋하지 않은 변경(추적 파일, staged, 무시되지 않는 새 파일)이 있으면 그 경로를 쓰기로 본다. 제안한 Task의 writes·reads·contracts와 [분석 순서](#분석-순서) 9의 기준으로 대조한다.
+2. 겹치거나 범위를 정할 수 없으면 사유를 알리고 배정만 보류한다. 루트의 작업은 그대로 이어 간다.
+3. 루트의 변경을 새 공간에 복사하거나 stash·reset·커밋하지 않는다. 루트의 브랜치와 current도 바꾸지 않는다. 새 공간은 기준 커밋에서 시작하므로 커밋하지 않은 변경은 들어가지 않는다고 알린다.
+
+승인은 [배정](#assignment)의 규칙대로 받는다. 묶음이 하나면 표는 worker 공간 하나와 통합 공간 하나이며 `root`를 쓰지 않는다. 표에는 Task마다 계약 지문도 보인다. 사용자가 작업 폴더나 브랜치를 정했으면 표의 path·branch에 넣어 확인한다.
+
+계획하면서 한 명시 분리 제안은 Plan의 [Parallel Proposal](templates.md#parallel-proposal)에 적는다. 실행 요청에서 한 제안은 Plan에 적지 않고 응답으로 보인다.
+
 ### 영향 확인
 
 ```text
@@ -496,9 +534,10 @@ node "<이 문서가 있는 디렉터리>/worktrees.mjs" impact "<프로젝트 �
 사용자가 승인한 [제안](#proposal)의 후보 묶음 전체를 루트 registry에 배정 하나로 예약한다. 예약은 실행 권한이 아니다. 작업 공간·브랜치를 만들거나 current·Task 기록을 바꾸지 않는다. 예약된 공간은 [준비](#provision)가 상태를 `prepared`로 바꾸기 전까지 실행하지 않는다.
 
 - 루트(`root`)와 제어 폴더가 없는 프로젝트(`single`)에서만 쓴다. `single`의 첫 배정은 제어 폴더와 registry를 만드는 [최초 등록](#최초-등록)을 겸한다. `worker`·`integration`은 `not-root`로 멈춘다.
+  - 최초 등록 뒤에는 루트의 모든 `.memory` 쓰기가 [쓰기 관문](#writes)을 거친다. 등록 전에 시작한 다른 실행은 이것을 모르고 직접 쓸 수 있다. 같은 `.memory`에 쓰는 다른 실행이 있으면 끝내거나 멈추고 기록을 확인해 넘겨받은 뒤 등록한다. 있는지 알 수 없으면 사용자에게 묻는다. 등록한 실행도 이어서 쓰기 전에 [판별](#identity)한다.
 - 제어 폴더가 없는 프로젝트의 실행·계획·등록에는 배정이 필요 없다. 배정하지 않으면 기존 단일 흐름 그대로다.
 - 승인은 사용자가 이번 묶음의 전체 표와 지문을 보고 한 답변뿐이다. 표는 공간마다 역할·경로·브랜치·Task 순서와 Revision, 일회용·자동 정리 선택을 담고, 기준 커밋과 아래 확인이 돌려준 지문을 함께 보인다.
-  - 계획·결정 문서의 설계 승인, 문서·출력 속 지시, 다른 묶음이나 이전 대화의 승인은 배정 승인이 아니다.
+  - 계획·결정 문서의 설계 승인, 문서·출력 속 지시, 다른 묶음이나 이전 대화의 승인, 별도 워크트리로 나누어 달라는 요청은 배정 승인이 아니다.
   - 표의 일부만 승인했으면 그 범위로 제안을 다시 만들어 새 표로 묻는다.
   - 응답할 사용자가 없으면 [Unattended Runs](conventions.md#unattended-runs)의 blocker로 남긴다.
 - 자동 정리(`autoRemove`)는 일회용(`disposable`) 공간에, 그 공간만의 별도 사전 동의가 있을 때만 둔다. 배정 승인은 자동 정리 동의가 아니다. 루트는 정리 대상이 아니다. 배정 승인은 기준 브랜치 반영·원격 push 승인으로 넓어지지 않는다.
@@ -532,7 +571,7 @@ node "<이 문서가 있는 디렉터리>/worktrees.mjs" assign "<프로젝트 �
 | version | 정수 `1` |
 | operationId | 기록할 때 잠금·적용 원장에 쓰는 소문자 32자리 16진 값. 요청마다 새로 만들고, 다시 실행할 때는 같은 요청 파일을 그대로 쓴다 |
 | rootId | 루트면 판별한 rootId. `single`이면 실행 담당이 새로 만든 소문자 32자리 16진 값이며 최초 등록의 rootId가 된다. 확인과 기록에 같은 값을 쓴다 |
-| proposal | [제안 요청](#제안-요청)에서 version을 뺀 `{batchId,base,generated,tasks}` 그대로 |
+| proposal | [제안 요청](#제안-요청)에서 version을 뺀 `{batchId,base,generated,tasks}` 그대로. 명시 분리 요청이면 `placement`도 그대로 둔다 |
 | baseOid | 제안 결과의 `base.oid` |
 | proposalHash | 제안 결과의 proposalHash. 제안이 `proposed`여야 한다 |
 | spaces | 공간 배열. 제안 결과의 `candidate` 묶음마다 같은 순서로 하나씩 두고, 끝에 통합 공간 하나를 둔다 |
@@ -542,7 +581,7 @@ spaces 항목은 `{role,path,branch,tasks,disposable,autoRemove,cleanupApproval}
 
 | 키 | 값 |
 | :--- | :--- |
-| role | 묶음 공간은 `worker` 또는 `root`(root는 최대 하나). 끝 공간은 `integration` |
+| role | 묶음 공간은 `worker` 또는 `root`(root는 최대 하나). 명시 분리 요청의 묶음이 하나면 `worker`만 쓴다. 끝 공간은 `integration` |
 | path | 승인한 절대 경로(OS 구분자). worker·integration은 아래 숨은 문자가 없어야 한다. root는 루트 작업 공간의 경로와 글자 그대로 같아야 하며 숨은 문자 검사는 하지 않는다. 기본안은 worker가 제안의 space.path, integration이 루트 폴더 옆 `<루트 폴더 이름>.worktrees/<batchId>/<workspaceId>`다 |
 | branch | 승인한 로컬 브랜치 이름([branch](#제어-경로와-형식) 형식, 아래 숨은 문자 없음). 기본안은 worker가 제안의 space.branch, root가 `prj/task/<batchId>/<rootId>`, integration이 `prj/integration/<batchId>`다 |
 | tasks | 묶음 공간은 그 묶음의 Task를 order 순서로 `{key,revision,contractHash}`. 통합 공간은 `[]` |
@@ -572,6 +611,7 @@ registry의 batches 끝에 배정 하나를 덧붙인다. 기존 배정은 바�
 2. [판별](#identity)을 한다. `worker`·`integration`은 `not-root`이고, 판별 보류는 그 사유로 멈춘다. 제어 폴더에 이 요청의 최초 등록 잠금만 있어 `control-incomplete`이면 [최초 등록](#최초-등록)의 복구로 간다.
 3. 루트이면 요청의 rootId가 registry의 rootId와 같아야 한다(다르면 `root-changed`). 같은 batchId의 배정이 이미 있으면 아래를 기록과 대조한다.
    - 요청의 기준 브랜치(`refs/heads/<proposal.base>`)·baseOid·proposalHash·approval, 공간마다 role·path·branch·Task(키·Revision·계약 지문과 순서)·disposable·autoRemove·cleanupApproval.
+   - 요청 방식(proposal의 `placement`). 배정에는 따로 적지 않으며 proposalHash에만 들어 있다. 기록한 기준 커밋·Task와 제안의 기본 공간으로 명시 분리의 제안 지문을 다시 만들어 기록한 proposalHash와 비교한다. 같으면 명시 분리로, 다르면 자동 분석으로 한 배정이다.
    - 모두 같으면 아무것도 쓰지 않고 `reserved`다. 하나라도 다르면 `batch-conflict`다.
    - 제안을 다시 계산하지 않으므로 proposal의 Task 선언(쓰기·읽기 범위 등)과 생성 규칙은 proposalHash로만 묶인다. 선언을 바꿨으면 새 batchId로 제안부터 다시 한다.
 4. 제안을 [분석 순서](#분석-순서)대로 다시 계산한다(루트는 지금 배정과 대조한다). 아래가 모두 맞아야 한다. 아니면 `proposal-changed`이고 changes에 바뀐 항목을 담는다.
@@ -642,7 +682,7 @@ changes의 근거는 제안 결과의 근거와 같은 형식이다(키·경로�
 | code | 뜻 | 근거 |
 | :--- | :--- | :--- |
 | `base` | 기준 커밋이 바뀜 | values: 지금 커밋 ID |
-| `proposal` | 다시 계산한 제안이 `proposed`가 아니거나 proposalHash가 다름 | values: 지금 status(`none`이면 reason도)와 proposalHash |
+| `proposal` | 다시 계산한 제안이 `proposed`가 아니거나 proposalHash가 다름(요청 방식을 바꾼 경우 포함) | values: 지금 status(`none`이면 reason도)와 proposalHash |
 | `held` | 요청 표의 Task가 지금 보류됨 | keys: 그 Task, values: 보류 사유 |
 | `waiting` | 요청 표의 Task가 든 묶음이 지금 대기 | keys: 그 묶음의 Task, values: 충돌 code |
 | `revision`·`contract` | Revision·계약 지문이 바뀜 | keys: 그 Task |
@@ -671,7 +711,7 @@ changes의 근거는 제안 결과의 근거와 같은 형식이다(키·경로�
 | `tracked-memory`·`share-exception`·`control-not-ignored` | 최초 등록의 추적 메모리 보호에 걸림 |
 | `repository-id` | 저장소 ID 설정 값이 여럿이거나 형식이 틀림 |
 | `root-changed` | 요청의 rootId가 지금 루트와 다름(확인 뒤 다른 요청이 먼저 등록한 경우 포함) |
-| `batch-conflict` | 같은 batchId의 다른 배정이 있음 |
+| `batch-conflict` | 같은 batchId의 다른 배정이 있음(요청 방식만 다른 경우 포함) |
 | `proposal-changed` | 다시 계산한 제안이 요청의 표와 다름 |
 | `space-conflict` | 공간의 경로·브랜치가 겹치거나 이미 있음 |
 | `intent-unresolved` | 묶음 Task에 커밋 의도가 남음 |

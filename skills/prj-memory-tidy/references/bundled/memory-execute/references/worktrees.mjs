@@ -85,7 +85,9 @@ const isCanonical = absolute => realOrNull(absolute) === absolute;
 const isId = value => typeof value === 'string' && hex32.test(value);
 const nativeAbsolute = value => typeof value === 'string' && !value.includes('\0') && path.isAbsolute(value) && path.resolve(value) === value;
 const plainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-const exactKeys = (value, keys) => Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+/** 정한 키가 모두 있고 다른 키가 없는지 본다. optional은 없어도 되는 키다. */
+const exactKeys = (value, keys, optional = []) => keys.every(key => Object.hasOwn(value, key)) &&
+  Object.keys(value).length === keys.length + optional.filter(key => Object.hasOwn(value, key)).length;
 /** `git check-ref-format --branch`의 로컬 브랜치 규칙(그리고 `refs/` 접두 금지)을 따른다. */
 const branchName = value => typeof value === 'string' && /^[^\0-\x20\x7f~^:?*[\\]+$/.test(value) &&
   !value.startsWith('refs/') && !value.startsWith('-') && !value.startsWith('/') && !value.endsWith('/') && !value.endsWith('.') &&
@@ -1014,9 +1016,9 @@ const insidePath = (a, b) => lowerPath(a).startsWith(lowerPath(b) + '/') || a.to
 
 /**
  * 엄격한 JSON 기록이다. BOM 없는 UTF-8, 객체, 정의된 키만, 중복 키 없음, version 정수 1. 아니면 null이다.
- * numbers 배열을 넘기면 모든 숫자 값의 원문을 더한다(scanJson).
+ * numbers 배열을 넘기면 모든 숫자 값의 원문을 더한다(scanJson). optional은 없어도 되는 키다.
  */
-function parseStrict(bytes, keys, numbers) {
+function parseStrict(bytes, keys, numbers, optional) {
   if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return null;
   let text, value, sources;
   try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
@@ -1025,7 +1027,7 @@ function parseStrict(bytes, keys, numbers) {
   catch { return null; }
   try { sources = scanJson(text, numbers); }
   catch { return null; }
-  if (!plainObject(value) || !exactKeys(value, keys)) return null;
+  if (!plainObject(value) || !exactKeys(value, keys, optional)) return null;
   numberSources.set(value, sources);
   if (value.version !== 1 || !integerText(value, 'version')) return null;
   return value;
@@ -2081,6 +2083,8 @@ export function status(args) {
 // 판정 근거는 Task 계약과 요청이 선언한 값뿐이다. 선언 밖의 실제 쓰기·숨은 공유·의도적 조작·제안 뒤의 변경은 보장 밖이다.
 
 const proposeKeys = ['version', 'batchId', 'base', 'generated', 'tasks'];
+// 사용자가 별도 워크트리를 명시했을 때만 두는 키다(명시 분리 요청). 값은 'separate' 하나이고, 키가 없으면 자동 분석이다.
+const proposeOptional = ['placement'];
 const proposeTaskKeys = ['key', 'writes', 'reads', 'contracts', 'integrationRequired'];
 const generatedKeys = ['inputs', 'outputs'];
 const impactKeys = ['version', 'generated', 'tasks'];
@@ -2164,13 +2168,13 @@ function heldItem(entry) {
   return { key: taskKeyOf(entry.key), reasons, evidence };
 }
 
-function readAnalysisRequest(file, keys) {
+function readAnalysisRequest(file, keys, optional) {
   if (typeof file !== 'string' || file.includes('\0') || !path.isAbsolute(file)) throw broken('usage');
   let bytes;
   try { bytes = readPlain(file, recordLimit, () => broken('unreadable-request')); }
   catch { throw broken('unreadable-request'); }
   if (!bytes) throw broken('unreadable-request');
-  const request = parseStrict(bytes, keys);
+  const request = parseStrict(bytes, keys, undefined, optional);
   if (!request) throw invalid('request');
   return request;
 }
@@ -2206,8 +2210,9 @@ const effectiveCounter = () => {
 
 /** 제안 요청의 형식을 확인한다. 구조가 틀리면 요청 전체가 invalid이고, Task의 경로·이름 형식만 틀리면 그 Task를 보류한다. */
 function checkProposeRequest(request) {
-  const { batchId, base, generated, tasks } = request;
-  if (!isId(batchId) || !branchName(base) || !Array.isArray(tasks) || tasks.length < 1 || tasks.length > maxEntries) throw invalid('request');
+  const { batchId, base, generated, tasks, placement } = request;
+  if (!isId(batchId) || !branchName(base) || !Array.isArray(tasks) || tasks.length < 1 || tasks.length > maxEntries ||
+      placement !== undefined && placement !== 'separate') throw invalid('request');
   const rules = checkGenerated(generated);
   let total = 0;
   const counted = effectiveCounter();
@@ -2968,6 +2973,17 @@ function cyclesOf(nodes, edges) {
   return cyclic;
 }
 
+/** 제안의 기본 작업 공간이다. 폴더는 루트 옆 `<루트 폴더 이름>.worktrees` 아래이고, ID는 batchId와 묶음의 첫 Task로 정한다. */
+function proposedSpace(project, batchId, first) {
+  const workspaceId = digest(Buffer.from([batchId, first.planId, first.phaseId, first.taskId].join('\0'), 'utf8')).slice(0, 32);
+  return { workspaceId, role: 'worker', path: path.join(path.dirname(project), `${path.basename(project)}.worktrees`, batchId, workspaceId),
+    branch: `prj/task/${batchId}/${workspaceId}`, disposable: false, autoRemove: false };
+}
+
+/** 제안 지문이다. spaces는 후보 묶음마다 제안의 공간과 Task 항목이다. 명시 분리 요청이면 placement가 더 들고, 자동 분석의 대상은 그대로다. */
+const proposalHashOf = (base, batchId, placement, spaces) =>
+  hashOf({ version: 1, base, batchId, ...placement === undefined ? {} : { placement }, spaces });
+
 /** 제안 분석이다. 아무것도 쓰지 않는다. */
 function analyze(project, parsed, assigned, request, base) {
   const memory = path.join(project, '.memory');
@@ -3071,8 +3087,11 @@ function analyze(project, parsed, assigned, request, base) {
     if (!conflicts.length) chosen.push(position);
   }
 
-  const proposed = chosen.length >= 2;
-  const parent = path.dirname(project);
+  // 자동 분석은 후보 묶음이 둘 이상일 때 제안한다. 명시 분리 요청은 하나여도 제안하지만, 고른 Task가 하나라도 보류되거나 기다리면 제안하지 않는다.
+  const separate = request.placement !== undefined;
+  const proposed = separate
+    ? chosen.length > 0 && chosen.length === streams.length && entries.every(entry => !entry.holds.size)
+    : chosen.length >= 2;
   const output = streams.map(stream => {
     const tasks = stream.tasks.map((item, order) => ({
       key: taskKeyOf(item.entry.key),
@@ -3086,22 +3105,16 @@ function analyze(project, parsed, assigned, request, base) {
       contracts: sortedTexts(item.entry.contracts),
       integrationRequired: item.entry.integrationRequired,
     }));
-    let space = null;
-    if (proposed && stream.state === 'candidate') {
-      const first = tasks[0].key;
-      const workspaceId = digest(Buffer.from([request.batchId, first.planId, first.phaseId, first.taskId].join('\0'), 'utf8')).slice(0, 32);
-      space = { workspaceId, role: 'worker', path: path.join(parent, `${path.basename(project)}.worktrees`, request.batchId, workspaceId),
-        branch: `prj/task/${request.batchId}/${workspaceId}`, disposable: false, autoRemove: false };
-    }
+    const space = proposed && stream.state === 'candidate' ? proposedSpace(project, request.batchId, tasks[0].key) : null;
     return { state: stream.state, tasks, conflicts: stream.conflicts, space };
   });
   const spaces = output.filter(stream => stream.space).map(stream => ({ ...stream.space, tasks: stream.tasks }));
   return {
     status: proposed ? 'proposed' : 'none',
-    reason: proposed ? null : chosen.length ? 'single-stream' : 'no-candidates',
+    reason: proposed ? null : !chosen.length ? 'no-candidates' : separate ? 'incomplete-selection' : 'single-stream',
     base,
     batchId: request.batchId,
-    proposalHash: proposed ? hashOf({ version: 1, base, batchId: request.batchId, spaces }) : null,
+    proposalHash: proposed ? proposalHashOf(base, request.batchId, request.placement, spaces) : null,
     streams: output,
     held: entries.filter(entry => entry.holds.size).map(heldItem),
   };
@@ -3117,7 +3130,7 @@ function unexpected(error) {
 }
 
 /**
- * 계획 때 병렬로 시작할 수 있는 Task 묶음을 제안한다. 제안은 배정이나 승인이 아니다.
+ * 계획 때 병렬로 시작할 수 있는 Task 묶음이나, 사용자가 별도 워크트리로 나누어 달라고 고른 Task를 제안한다. 제안은 배정이나 승인이 아니다.
  * @param {string[]} args ['propose', 프로젝트 절대 경로, 요청 파일 절대 경로]
  */
 export function propose(args) {
@@ -3125,7 +3138,7 @@ export function propose(args) {
   try {
     if (analysisUsage(args, 'propose')) throw broken('usage');
     const project = projectPath(args[1]);
-    const request = readAnalysisRequest(args[2], proposeKeys);
+    const request = readAnalysisRequest(args[2], proposeKeys, proposeOptional);
     const parsed = checkProposeRequest(request);
     const space = analysisSpace(project);
     if (space.mode !== 'single' && space.mode !== 'root') throw blocked('not-root');
@@ -3251,7 +3264,7 @@ function readAssignRequest(file) {
 function checkAssignRequest(request, project) {
   const bad = () => invalid('request');
   const { proposal, spaces, approval } = request;
-  if (!isId(request.operationId) || !isId(request.rootId) || !plainObject(proposal) || !exactKeys(proposal, assignProposalKeys) ||
+  if (!isId(request.operationId) || !isId(request.rootId) || !plainObject(proposal) || !exactKeys(proposal, assignProposalKeys, proposeOptional) ||
       typeof request.baseOid !== 'string' || !oidText.test(request.baseOid) || !isDigest(request.proposalHash)) throw bad();
   checkProposeRequest(proposal);
   if (!(approval === null || approvalShape(approval))) throw bad();
@@ -3270,8 +3283,9 @@ function checkAssignRequest(request, project) {
       if (!plainObject(task) || !exactKeys(task, assignTaskKeys) || !isTaskKey(task.key) || !Number.isSafeInteger(task.revision) ||
           task.revision < 1 || !isDigest(task.contractHash)) throw bad();
     }
-    // root는 루트 작업 공간 그대로이고 정리 대상이 아니다.
-    if (role === 'root' && (++roots > 1 || space.path !== project || disposable || autoRemove)) throw bad();
+    // root는 루트 작업 공간 그대로이고 정리 대상이 아니다. 명시 분리 요청의 묶음이 하나면 루트에 맡기지 않는다.
+    if (role === 'root' && (++roots > 1 || space.path !== project || disposable || autoRemove ||
+        proposal.placement !== undefined && spaces.length === 2)) throw bad();
     // 자동 정리는 일회용 공간에, 그 공간만의 별도 사전 동의가 있을 때만 둔다. 배정 승인의 근거를 정리 동의로 다시 쓰지 않는다.
     if (autoRemove && !disposable) throw bad();
     const consent = plainObject(cleanupApproval) && exactKeys(cleanupApproval, cleanupKeys) && evidenceText(cleanupApproval.evidence) &&
@@ -3291,6 +3305,7 @@ function requestFingerprint(request) {
       generated: proposal.generated.map(rule => ({ inputs: rule.inputs, outputs: rule.outputs })),
       tasks: proposal.tasks.map(item => ({ key: taskKeyOf(item.key), writes: item.writes, reads: item.reads, contracts: item.contracts,
         integrationRequired: item.integrationRequired })),
+      ...proposal.placement === undefined ? {} : { placement: proposal.placement },
     },
     baseOid: request.baseOid,
     proposalHash: request.proposalHash,
@@ -3513,10 +3528,19 @@ function guardMemory(project) {
 }
 
 /**
- * 기록한 배정이 요청과 같은지 본다(배정 처리 순서 3). 기준 브랜치·커밋, proposalHash, 승인, 공간, Task의 키·Revision·계약 지문과 순서를
- * 대조한다. 요청 proposal의 선언(쓰기·읽기 범위 등)은 제안을 다시 계산하지 않으므로 proposalHash로만 묶인다.
+ * 기록한 배정이 명시 분리 요청의 제안인지 본다. registry에는 요청 방식을 적지 않는다. 기록한 기준 커밋·Task와 제안의 기본 공간으로
+ * 명시 분리의 제안 지문을 다시 만들어 기록한 proposalHash와 비교한다. 승인 때 경로나 브랜치를 바꿨어도 제안의 공간은 기본값이다.
  */
-function sameBatch(batch, request) {
+function proposedSeparately(project, batch) {
+  const spaces = batch.spaces.slice(0, -1).map(({ tasks }) => ({ ...proposedSpace(project, batch.batchId, tasks[0].key), tasks }));
+  return batch.proposalHash === proposalHashOf({ ref: batch.baseRef, oid: batch.baseOid }, batch.batchId, 'separate', spaces);
+}
+
+/**
+ * 기록한 배정이 요청과 같은지 본다(배정 처리 순서 3). 기준 브랜치·커밋, proposalHash, 승인, 공간, Task의 키·Revision·계약 지문과 순서,
+ * 요청 방식을 대조한다. 요청 proposal의 선언(쓰기·읽기 범위 등)은 제안을 다시 계산하지 않으므로 proposalHash로만 묶인다.
+ */
+function sameBatch(project, batch, request) {
   const sameApproval = (a, b) => JSON.stringify(a === null ? null : plainObject(a) ? [Object.keys(a).length, approvalOf(a)] : a) ===
     JSON.stringify(b === null ? null : [Object.keys(b).length, approvalOf(b)]);
   const sameCleanup = (a, b) => JSON.stringify(a === null ? null : plainObject(a) ? [Object.keys(a).length, cleanupOf(a)] : a) ===
@@ -3524,7 +3548,7 @@ function sameBatch(batch, request) {
   if (!plainObject(batch) || batch.baseRef !== `refs/heads/${request.proposal.base}` || batch.baseOid !== request.baseOid ||
       batch.proposalHash !== request.proposalHash ||
       !sameApproval(batch.approval, request.approval) || !Array.isArray(batch.spaces) || batch.spaces.length !== request.spaces.length) return false;
-  return request.spaces.every((space, index) => {
+  const sameSpaces = request.spaces.every((space, index) => {
     const stored = batch.spaces[index];
     return plainObject(stored) && ['role', 'path', 'branch', 'disposable', 'autoRemove'].every(name => stored[name] === space[name]) &&
       Object.hasOwn(stored, 'cleanupApproval') && sameCleanup(stored.cleanupApproval, space.cleanupApproval) &&
@@ -3535,6 +3559,7 @@ function sameBatch(batch, request) {
           item.order === position + 1;
       });
   });
+  return sameSpaces && proposedSeparately(project, batch) === (request.proposal.placement !== undefined);
 }
 
 /** 결과에 보이는 공간이다. Task는 키만 둔다. */
@@ -3560,7 +3585,7 @@ function checkAssignment(ctx) {
     registered = registeredSpaces(value);
     const existing = value.batches.find(batch => batch.batchId === proposal.batchId);
     if (existing) {
-      if (!sameBatch(existing, request)) throw blocked('batch-conflict');
+      if (!sameBatch(project, existing, request)) throw blocked('batch-conflict');
       return { result: reservedResult(existing, value.generation) };
     }
     ({ assigned } = readAssignments(ctx.control, request.rootId));
@@ -3646,7 +3671,8 @@ function reservedAfter(ctx, applied, expected, reason) {
   const registry = readRegistry(ctx.control).value;
   const found = Array.isArray(registry.batches)
     ? registry.batches.filter(batch => plainObject(batch) && batch.batchId === ctx.request.proposal.batchId) : [];
-  const same = found.length === 1 && (expected ? JSON.stringify(found[0]) === JSON.stringify(expected) : sameBatch(found[0], ctx.request));
+  const same = found.length === 1 &&
+    (expected ? JSON.stringify(found[0]) === JSON.stringify(expected) : sameBatch(ctx.project, found[0], ctx.request));
   if (!same) throw blocked(reason);
   return reservedResult(found[0], applied.generation ?? registry.generation);
 }

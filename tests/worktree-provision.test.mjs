@@ -165,10 +165,12 @@ function requestFile(value) {
 
 const spacesFolder = project => path.join(path.dirname(project), `${path.basename(project)}.worktrees`);
 
-/** 제안을 만들고 그 후보 묶음 전체로 배정 요청(approval null)을 만든다. root가 있으면 첫 공간을 루트에 맡긴다. */
-function plan(project, names, { root = false, rootId = id() } = {}) {
+/**
+ * 제안을 만들고 그 후보 묶음 전체로 배정 요청(approval null)을 만든다. root가 있으면 첫 공간을 루트에 맡긴다. placement를 주면 명시 분리 요청이다.
+ */
+function plan(project, names, { root = false, rootId = id(), tasks = names.map(declare), placement } = {}) {
   const batchId = id();
-  const proposal = { batchId, base: 'main', generated: [], tasks: names.map(declare) };
+  const proposal = { batchId, base: 'main', generated: [], tasks, ...placement && { placement } };
   const out = propose(['propose', project, requestFile({ version: 1, ...proposal })]);
   assert.equal(out.result.status, 'proposed', JSON.stringify(out.result));
   const spaces = out.result.streams.filter(stream => stream.state === 'candidate').map(stream => ({
@@ -184,7 +186,7 @@ function plan(project, names, { root = false, rootId = id() } = {}) {
 
 const runAssign = (project, request) => assign(['assign', project, requestFile(request)]);
 
-/** 확인한 지문으로 승인해 예약한다. 승인 지문을 돌려준다. */
+/** 확인한 지문으로 승인해 예약한다. 승인 지문과 승인한 요청을 돌려준다. */
 function reserve(project, request) {
   const checked = runAssign(project, request);
   assert.equal(checked.result.status, 'ready', JSON.stringify(checked.result));
@@ -192,7 +194,7 @@ function reserve(project, request) {
     checkedAt: '2026-12-18T09:00:00+09:00' } };
   const out = runAssign(project, approved);
   assert.equal(out.result.status, 'reserved', JSON.stringify(out.result));
-  return { batchId: request.proposal.batchId, fingerprint: checked.result.fingerprint, rootId: request.rootId };
+  return { batchId: request.proposal.batchId, fingerprint: checked.result.fingerprint, rootId: request.rootId, approved };
 }
 
 /** 묶음을 예약하고 준비 요청 파일을 만든다. */
@@ -391,6 +393,89 @@ test('running the same request again returns the prepared spaces without writing
   expectPrepared(runProvision(project, other));
   assert.deepEqual(fs.readFileSync(path.join(project, '.memory', 'worktrees', 'registry.json')), registry);
   assert.deepEqual(leftovers(project), []);
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 명시 분리 요청: 루트가 다른 작업을 하는 동안 승인한 작업 공간 하나만 준비한다
+
+const planS = '2026-01-03-chain';
+/** 공통 선행 둘, 그 뒤의 작업 넷, 마지막 하나로 이어진 일곱 Task를 루트의 기록에 더하고 그 키를 순서대로 돌려준다. */
+function seedChain(project) {
+  const keys = [1, 2, 3, 4, 5, 6, 7].map(n => key(`P01-T0${n}`, planS));
+  const after = n => n < 2 ? [] : n < 6 ? keys.slice(0, 2) : keys.slice(2, 6);
+  const memory = path.join(project, '.memory');
+  put(path.join(memory, 'plans', `${planS}.md`), `# Plan\n\n- Plan ID: ${planS}\n`);
+  put(path.join(memory, 'phases', planS, phaseId, 'phase.md'), '# Phase: P01 core\n');
+  for (const [n, k] of keys.entries()) {
+    put(path.join(memory, ...folderOf(k, 'chain').split('/'), 'task.md'),
+      taskDoc({ key: k, after: after(n).map(other => `../T${other.taskId.slice(-2)}-chain/task.md`) }));
+  }
+  return keys;
+}
+
+test('one separated stream is prepared while a busy root keeps its branch, HEAD, index, files, records and current', () => {
+  const project = newProject();
+  const keys = seedChain(project);
+  // 루트는 자기 브랜치에서 배정 밖 Task(Y)를 진행 중이고, 새 커밋과 staged·unstaged·새 파일이 있다.
+  fx.git(project, 'checkout', '-q', '-b', 'work/root');
+  put(path.join(project, 'root-only.txt'), 'committed at the root\n');
+  fx.git(project, 'add', 'root-only.txt');
+  fx.git(project, 'commit', '-q', '-m', 'root work');
+  put(path.join(project, 'README.md'), 'staged by the user\n');
+  fx.git(project, 'add', 'README.md');
+  put(path.join(project, 'README.md'), 'edited again\n');
+  put(path.join(project, 'notes.txt'), 'new file\n');
+  put(path.join(taskFolder(project, 'Y'), 'task.md'), taskDoc({ ...T.Y, status: 'in_progress' }));
+  put(path.join(project, '.memory', 'current.md'), `# Current Context\n\n## Active Task\n\n[Y](./${folderOf(T.Y.key, T.Y.slug)}/task.md)\n`);
+  const base = fx.git(project, 'rev-parse', 'main').trim();
+  const before = rootState(project), head = headOf(project);
+  const kept = () => {
+    assert.deepEqual(rootState(project), before);
+    assert.deepEqual([headOf(project), branchOf(project), fx.git(project, 'rev-parse', 'main').trim()], [head, 'work/root', base]);
+    assert.equal(fs.readFileSync(path.join(project, 'README.md'), 'utf8'), 'edited again\n');
+    assert.deepEqual(modeOf(project).mode, 'root');
+  };
+
+  const tasks = keys.map(k => ({ key: k, writes: [`chain/${k.taskId}.js`], reads: [], contracts: [], integrationRequired: true }));
+  const batch = reserved(project, [], { tasks, placement: 'separate' });
+  kept();
+  assert.equal(fs.existsSync(spacesFolder(project)), false);
+  const out = runProvision(project, batch.request);
+  expectPrepared(out);
+  kept();
+  const [space, integration] = batchOf(project, batch.batchId).spaces;
+  assert.deepEqual(out.result.spaces.map(item => [item.role, item.state, item.reason]), [['worker', 'prepared', null], ['integration', 'reserved', null]]);
+  assert.deepEqual([out.result.spaces[0].task, space.tasks.map(task => task.key)], [keys[0], keys]);
+  // 새 공간은 기준 커밋에서 시작한다. 루트의 커밋·미커밋 변경과 배정 밖 기록은 들어가지 않는다.
+  assert.deepEqual([headOf(space.path), branchOf(space.path)], [base, space.branch]);
+  assert.equal(fs.readFileSync(path.join(space.path, 'README.md'), 'utf8'), 'fixture\n');
+  assert.deepEqual(fs.readdirSync(space.path).sort(), ['.git', '.gitignore', '.memory', 'README.md']);
+  assert.equal(fx.git(space.path, 'status', '--porcelain=v1'), '');
+  assert.deepEqual(seededFiles(space.path), ['current.md', `phases/${planS}/${phaseId}/phase.md`, ...keys.map(k => `${folderOf(k, 'chain')}/task.md`),
+    `plans/${planS}.md`, 'worktrees/identity.json', 'worktrees/seed.json'].sort());
+  // 새 공간의 current는 자기 첫 Task를 가리킨다.
+  const current = fs.readFileSync(path.join(space.path, '.memory', 'current.md'), 'utf8');
+  assert(current.includes(`## Active Task\n\n[P01-T01](./${folderOf(keys[0], 'chain')}/task.md)\n`), current);
+  assert.equal(fs.existsSync(integration.path), false);
+  assert.equal(fx.git(project, 'branch', '--list', integration.branch), '');
+
+  // 같은 준비나 같은 배정을 다시 요청하거나 같은 대상을 다시 골라도 이미 준비한 공간을 알릴 뿐 쓰지 않는다.
+  const registry = fs.readFileSync(path.join(project, '.memory', 'worktrees', 'registry.json'));
+  const again = runProvision(project, batch.request);
+  expectPrepared(again);
+  assert.deepEqual(again.result.spaces, out.result.spaces);
+  const same = runAssign(project, { ...batch.approved, operationId: id() });
+  assert.deepEqual([same.result.status, same.result.spaces.map(item => [item.workspaceId, item.path])],
+    ['reserved', [space, integration].map(item => [item.workspaceId, item.path])]);
+  const { placement, ...automatic } = batch.approved.proposal;
+  expectBlocked(runAssign(project, { ...batch.approved, proposal: automatic }), 'batch-conflict');
+  const repeat = propose(['propose', project, requestFile({ version: 1, batchId: id(), base: 'main', generated: [], tasks, placement: 'separate' })]);
+  assert.deepEqual([repeat.result.status, repeat.result.reason], ['none', 'no-candidates']);
+  const [workspaceId] = repeat.result.held[0].evidence.find(item => item.code === 'already-assigned').values;
+  const found = registryOf(project).batches.flatMap(item => item.spaces).find(item => item.workspaceId === workspaceId);
+  assert.deepEqual([found.path, found.branch, found.state], [space.path, space.branch, 'prepared']);
+  assert.deepEqual(fs.readFileSync(path.join(project, '.memory', 'worktrees', 'registry.json')), registry);
+  kept();
 });
 
 // ---------------------------------------------------------------------------------------------------------------------

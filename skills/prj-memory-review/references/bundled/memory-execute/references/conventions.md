@@ -226,7 +226,7 @@ Revision은 계약의 버전이다. 단순 문구 정리, stage 상태·보고 �
 - Plan에만 적힌 실행 규칙은 해당하는 Task를 등록·계획할 때 실행 조건과 범위를 `Must`·`Must Not`·`Ask First` 중 맞는 항목으로 옮긴다. 원래 Plan 위치를 Task Source나 Constraints에서 링크한다. 상세 실행 계약은 Task에 두고, 재개할 때 Plan을 추가 필독으로 만들지 않는다.
 - 계획·등록 시 명령은 `--help`, 테스트 목록, dry-run처럼 저장소·index·설정을 변경하지 않는 것으로 확인한 형태가 있을 때만 실행해 문법과 필요한 옵션을 대조한다. 읽기 전용 형태를 확인할 수 없으면 실행하지 않은 사실과 사유를 Task Validation에 기록한다. 새 커밋 제목 첫 줄은 72자 이하인지 확인한다.
 - 분석·테스트 실행의 사전 Goal/AC는 조사·분류인지 원인 확정/검사 통과인지 구분한다. [조사 Task 양식](templates.md#investigation-task)을 적용할 수 있다. Type만으로 완료나 커밋 생략을 정하지 않는다. 계획/등록에서는 제품·테스트 코드·공유 정본·staging·commit을 변경하지 않는다.
-- 계획을 마치기 전에 그 Plan의 `pending` Task가 둘 이상이면 [병렬 배정 제안](worktrees.md#proposal)을 한 번 분석해 Plan의 [Parallel Proposal](templates.md#parallel-proposal)과 응답에 남긴다. 루트의 등록과 Revision은 배정된 Task와 [영향 확인](worktrees.md#영향-확인)만 한다. 제안과 영향 확인은 승인이나 배정이 아니며 아무것도 쓰지 않는다. 실행·설명·검토·사전 점검에는 더하지 않는다. 기존 Plan은 다시 계획하는 범위에서만 분석하고 일괄 변환하지 않는다.
+- 계획을 마치기 전에 그 Plan의 `pending` Task가 둘 이상이면 [병렬 배정 제안](worktrees.md#proposal)을 한 번 분석해 Plan의 [Parallel Proposal](templates.md#parallel-proposal)과 응답에 남긴다. 루트의 등록과 Revision은 배정된 Task와 [영향 확인](worktrees.md#영향-확인)만 한다. 제안과 영향 확인은 승인이나 배정이 아니며 아무것도 쓰지 않는다. 실행·설명·검토·사전 점검에는 더하지 않는다. 사용자가 Plan·Task·범위를 별도 워크트리에서 진행하겠다고 명시하면 계획이나 실행 요청에서 [명시 분리 요청](worktrees.md#명시-분리-요청)으로 고른 Task만 제안한다. Task가 하나여도 되며, 이 요청도 배정 승인은 아니다. 기존 Plan은 다시 계획하는 범위에서만 분석하고 일괄 변환하지 않는다.
 - 등록만으로 기존 활성 위치를 바꾸지 않는다. 활성 없음이면 첫 실행 가능한 Task를 연결하고, 우선 처리 전환은 [Switch](resume.md#switch)의 기존 위치/의도 보존 절차를 따른다. 실제 시작 전 새 Task는 pending이다.
 
 ### Planning Boundaries
