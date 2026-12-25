@@ -6,8 +6,10 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { buildSkills, checkPublishedSkills } from '../scripts/build-skills.mjs';
+import { buildSkills, checkPublishedSkills, SkillPublishError } from '../scripts/build-skills.mjs';
 import { checkSkillFrontmatter, checkLinks, readFences, rewriteMarkdownLinks } from '../scripts/validate-skills.mjs';
+import { collectLocal } from '../.agents/skills/skill-audit/references/audit-core.mjs';
+import { RULESET } from '../.agents/skills/skill-audit/references/audit-rules.mjs';
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const moduleFile = path.join(repository, 'scripts/build-skills.mjs');
@@ -2821,4 +2823,392 @@ test('import is quiet and invalid CLI options exit before touching actual output
     assert.equal(result.status, 1);
     assert.match(result.stderr, /사용법/);
   }
+});
+
+// 공개 폴더 교체 검사. 모든 쓰기는 OS temp의 소유 fixture에서만 하고, 검토·위험 후보는 실행되지 않는 문장만 쓴다.
+const REVIEW_LINE = '설치 직후 `node scripts/check.mjs`를 실행하세요.';
+const auditReferences = '.agents/skills/skill-audit/references';
+const publishedAt = root => path.join(root, 'skills');
+const compactSkill = (root, name, body = '') =>
+  write(sourceAt(root, name + '/SKILL.md'), '---\nname: ' + name + '\ndescription: ' + name + ' fixture\n---\n\n# ' + name + '\n' + body);
+const reviewSource = (root, name = 'grill-me', lines = 1) =>
+  fs.appendFileSync(sourceAt(root, name + '/SKILL.md'), '\n' + (REVIEW_LINE + '\n\n').repeat(lines));
+// 승인 ID 계약: [1, 규칙 버전, 후보 지문, 경로, 파일 SHA-256, 규칙 ID, 줄]의 UTF-8 SHA-256.
+const approvalFor = (error, row, rulesVersion = error.rulesVersion, candidate = error.digest) =>
+  hash(JSON.stringify([1, rulesVersion, candidate, row.path, row.sha256, row.ruleId, row.line]));
+// staging·backup 폴더만 센다. fixture 표식 파일도 같은 접두어를 쓴다.
+const leftovers = (root, readdir = fs.readdirSync) => readdir(root, { withFileTypes: true })
+  .filter(entry => entry.isDirectory() && entry.name.startsWith('.grill-us-skills-')).map(entry => entry.name);
+
+/** 거절한 교체는 어떤 것도 옮기지 않아야 한다. 옮겼다가 되돌린 경우는 snapshot만으로 구별되지 않는다. */
+function refused(action, category, Type = SkillPublishError) {
+  const rename = fs.renameSync, moves = [];
+  fs.renameSync = (...args) => { moves.push(args); return rename(...args); };
+  let error;
+  try { assert.throws(action, caught => { error = caught; return caught instanceof Type; }); }
+  finally { fs.renameSync = rename; }
+  assert.equal(error.category, category, error.message);
+  assert.deepEqual(moves, [], 'a refused publication moves nothing');
+  return error;
+}
+
+/** 도구 사본을 실행하고 rename 호출 수를 함께 돌려준다. preload는 시험 실패 주입이다. */
+function runTool(root, module, args, preloads = []) {
+  const log = path.join(root, 'renames.log'), spy = path.join(root, 'rename-spy.mjs');
+  write(spy, "import fs from 'node:fs';\nconst rename = fs.renameSync;\n" +
+    "fs.renameSync = (...args) => { fs.appendFileSync(process.env.RENAME_LOG, args[0] + '\\n'); return rename(...args); };\n");
+  fs.rmSync(log, { force: true });
+  const result = spawnSync(process.execPath, [...[spy, ...preloads].flatMap(file => ['--import', pathToFileURL(file).href]), module, ...args],
+    { encoding: 'utf8', env: { ...process.env, RENAME_LOG: log } });
+  return { ...result, moves: fs.existsSync(log) ? read(log).split('\n').length - 1 : 0 };
+}
+
+/** 14개 이름만 갖춘 작은 원본. 판정 조합을 빠르게 확인하며 현재 전체 원본은 첫 시험과 결정성 시험이 검사한다. */
+function compactFixture(t) {
+  const root = fixture(t);
+  for (const name of names) compactSkill(root, name);
+  changeMetadata(root, value => { value.sourceFiles = names.map(name => name + '/SKILL.md'); });
+  write(path.join(root, 'canary.txt'), 'unowned');
+  return root;
+}
+
+/** 문서에서 링크한 도우미는 원시 bytes 그대로 배포되므로 읽을 수 없는 후보를 만들 때 쓴다. */
+function withChecker(root, bytes) {
+  const checker = 'memory-execute/references/check-validation-map.mjs';
+  fs.writeFileSync(sourceAt(root, checker), bytes);
+  fs.appendFileSync(sourceAt(root, 'memory-execute/SKILL.md'), '\n[도우미](references/check-validation-map.mjs)\n');
+  changeMetadata(root, value => value.sourceFiles.push(checker));
+}
+
+/** 빌드 도구와 검사기를 fixture 저장소로 복사한다. 실제 저장소의 --publish는 실행하지 않는다. */
+function copyTool(root, replacements = []) {
+  for (const file of ['scripts/build-skills.mjs', 'scripts/validate-skills.mjs', auditReferences + '/audit-core.mjs', auditReferences + '/audit-rules.mjs']) {
+    let text = read(path.join(repository, file));
+    if (file.endsWith('audit-rules.mjs')) for (const [from, to] of replacements) {
+      assert.equal(text.split(from).length, 2, 'indicator must appear once: ' + from);
+      text = text.replace(from, to);
+    }
+    write(path.join(root, file), text);
+  }
+  return path.join(root, 'scripts/build-skills.mjs');
+}
+
+test('a review candidate does not replace the published folder without approval', t => {
+  const root = fixture(t), output = buildSkills({ repoRoot: root, outDir: publishedAt(root) }).outputRoot;
+  const stable = snapshot(output);
+  reviewSource(root);
+  const error = refused(() => buildSkills({ repoRoot: root, outDir: output }), 'approval');
+  assert.deepEqual(snapshot(output), stable);
+  assert.deepEqual(leftovers(root), []);
+  assert.equal(error.rulesVersion, RULESET.version);
+  assert(!error.message.includes('scripts/check.mjs'), 'raw content is not reported');
+
+  // 기본 dist 생성은 검사하지 않는다. 같은 바이트이므로 지적 파일·지문·승인 ID를 계약대로 대조한다.
+  // grill-me 본문은 다른 스킬의 references에도 실리며 사본마다 별도 승인이 필요하다.
+  const dist = buildSkills({ repoRoot: root }).outputRoot;
+  const carrying = Object.keys(snapshot(dist)).filter(file => !file.endsWith('/') && read(path.join(dist, file)).includes(REVIEW_LINE)).sort();
+  assert(carrying.length > 1 && carrying.includes('prj-grill-me/SKILL.md'), carrying.join());
+  assert.deepEqual(error.findings.map(row => row.path), carrying, error.message);
+  assert.equal(error.digest, collectLocal(fs.realpathSync.native(dist)).digest);
+  for (const row of error.findings) {
+    assert.deepEqual([row.ruleId, row.level], ['REVIEW-INSTALL', 'review']);
+    assert.equal(row.sha256, hash(fs.readFileSync(path.join(dist, row.path))));
+    assert.equal(row.approvalId, approvalFor(error, row));
+    for (const part of [row.approvalId, row.sha256, row.path, row.reason]) assert(error.message.includes(part), part);
+  }
+
+  buildSkills({ repoRoot: root, outDir: output, auditApprovals: error.findings.map(row => row.approvalId) });
+  assert.equal(checkPublishedSkills({ repoRoot: root }).outputRoot, output);
+  assert(read(path.join(output, 'prj-grill-me/SKILL.md')).includes(REVIEW_LINE));
+  assert.deepEqual(leftovers(root), []);
+});
+
+test('review approvals must match every finding of the current candidate exactly', t => {
+  const root = compactFixture(t), output = publishedAt(root);
+  reviewSource(root, 'grill-me', 2);
+  reviewSource(root, 'memory-intake');
+  const first = refused(() => buildSkills({ repoRoot: root, outDir: output }), 'approval');
+  assert(!fs.existsSync(output), 'a refused first publication creates nothing');
+  assert.deepEqual(first.findings.map(row => [row.ruleId, row.path]), [['REVIEW-INSTALL', 'prj-grill-me/SKILL.md'],
+    ['REVIEW-INSTALL', 'prj-grill-me/SKILL.md'], ['REVIEW-INSTALL', 'prj-memory-intake/SKILL.md']], first.message);
+  const ids = first.findings.map(row => row.approvalId);
+  assert.deepEqual(ids, first.findings.map(row => approvalFor(first, row)));
+  assert.equal(new Set(ids).size, 3);
+  for (const auditApprovals of [
+    ids.slice(0, 2), // 한 파일의 두 지적 중 하나만
+    [...ids, 'f'.repeat(64)], // 추가 값
+    first.findings.map(row => approvalFor(first, row, '2026-01-01.1')), // 다른 규칙 버전
+    first.findings.map(row => approvalFor(first, row, first.rulesVersion, 'a'.repeat(64))), // 다른 후보
+    first.findings.map(row => approvalFor(first, { ...row, path: 'prj-tester/SKILL.md' })), // 다른 파일
+  ]) {
+    refused(() => buildSkills({ repoRoot: root, outDir: output, auditApprovals }), 'approval');
+    assert(!fs.existsSync(output));
+  }
+  for (const auditApprovals of [[...ids, ids[0]], [ids[0].toUpperCase()], [''], ['*'], ['all'], ids[0], [null], null]) {
+    assert.match(refused(() => buildSkills({ repoRoot: root, outDir: output, auditApprovals }), 'approval').message, /승인 값/);
+  }
+  assert.deepEqual(leftovers(root), []);
+
+  buildSkills({ repoRoot: root, outDir: output, auditApprovals: [...ids].reverse() });
+  const stable = snapshot(output);
+  // 검토 문장이 다른 파일로 옮겨가면 앞 승인은 쓸 수 없다.
+  compactSkill(root, 'grill-me');
+  reviewSource(root, 'memory-plan', 2);
+  refused(() => buildSkills({ repoRoot: root, outDir: output, auditApprovals: ids }), 'approval');
+  assert.deepEqual(snapshot(output), stable);
+  // 검토 지적이 없어지면 남은 승인 값은 거절하고 승인 없이 교체한다.
+  compactSkill(root, 'memory-intake');
+  compactSkill(root, 'memory-plan');
+  assert.match(refused(() => buildSkills({ repoRoot: root, outDir: output, auditApprovals: ids }), 'approval').message, /승인할 검토 지적이 없는데/);
+  assert.deepEqual(snapshot(output), stable);
+  buildSkills({ repoRoot: root, outDir: output });
+  assert.equal(checkPublishedSkills({ repoRoot: root }).outputRoot, output);
+  // 비공개 dist 출력에는 승인 값을 받지 않는다.
+  assert.match(refused(() => buildSkills({ repoRoot: root, auditApprovals: ids }), 'approval').message, /공개 skills/);
+  assert(!fs.existsSync(outputAt(root)));
+  assert.equal(read(path.join(root, 'canary.txt')), 'unowned');
+});
+
+test('every spelling that reaches the published folder is audited and look-alike paths are refused', t => {
+  const root = compactFixture(t), output = publishedAt(root);
+  buildSkills({ repoRoot: root, outDir: output });
+  const stable = snapshot(output);
+  reviewSource(root);
+  for (const outDir of [root + '/skills/', path.join(root, 'dist') + '/../skills', root.replaceAll('\\', '/') + '//skills']) {
+    refused(() => buildSkills({ repoRoot: root, outDir }), 'approval');
+  }
+  for (const outDir of [path.join(root, 'SKILLS'), path.join(root, 'Skills'), output + '.', output + ' ']) {
+    assert.throws(() => buildSkills({ repoRoot: root, outDir }), /출력/);
+  }
+  assert.deepEqual(snapshot(output), stable);
+  assert.deepEqual(leftovers(root), []);
+  buildSkills({ repoRoot: root });
+});
+
+test('danger and incomplete candidates are refused with or without approvals', async t => {
+  // 위험: 검사기의 공개 지표 하나를 fixture 파일 지문으로 바꾼 도구 사본을 쓴다. 실제 표본은 쓰지 않는다.
+  const root = compactFixture(t), output = publishedAt(root);
+  const marked = () => compactSkill(root, 'tester', '\n표식 문장.\n');
+  marked();
+  const flagged = hash(fs.readFileSync(path.join(buildSkills({ repoRoot: root }).outputRoot, 'prj-tester/SKILL.md')));
+  compactSkill(root, 'tester');
+  const module = copyTool(root, [[RULESET.indicators.find(item => item.id === 'file:helper-surge').value, flagged]]);
+  const tool = await import(pathToFileURL(module).href);
+  tool.buildSkills({ outDir: output });
+  const stable = snapshot(output);
+  marked();
+  const danger = refused(() => tool.buildSkills({ outDir: output }), 'danger', tool.SkillPublishError);
+  assert.deepEqual(danger.findings.map(row => [row.ruleId, row.level, row.path, row.approvalId]), [['IOC-FILE', 'danger', 'prj-tester/SKILL.md', null]], danger.message);
+  refused(() => tool.buildSkills({ outDir: output, auditApprovals: [approvalFor(danger, danger.findings[0])] }), 'danger', tool.SkillPublishError);
+  reviewSource(root);
+  const mixed = refused(() => tool.buildSkills({ outDir: output }), 'danger', tool.SkillPublishError);
+  assert.deepEqual(mixed.findings.map(row => [row.level, row.approvalId]), [['review', null], ['danger', null]], mixed.message);
+  const cli = runTool(root, module, ['--publish']);
+  assert.equal(cli.status, 1, cli.stderr);
+  assert.match(cli.stderr, /위험 지적/);
+  assert.equal(cli.moves, 0);
+  assert.deepEqual(snapshot(output), stable);
+  assert.deepEqual(leftovers(root), []);
+
+  // 미완료: 디코딩 불가, 열지 않는 압축 형식, 판정 상한 초과.
+  for (const [code, bytes] of [['undecodable', Buffer.from([0x2f, 0x2f, 0xff, 0x0a])], ['opaque', Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x0a])],
+    ['limit', Buffer.alloc(2 * 1024 * 1024 + 1, 0x20)]]) {
+    const other = compactFixture(t), target = publishedAt(other);
+    buildSkills({ repoRoot: other, outDir: target });
+    const before = snapshot(target);
+    withChecker(other, bytes);
+    const error = refused(() => buildSkills({ repoRoot: other, outDir: target }), 'incomplete');
+    assert(error.gaps.some(gap => gap.code === code && gap.path === 'prj-memory-execute/references/check-validation-map.mjs'), error.message);
+    assert.equal(error.digest, null);
+    refused(() => buildSkills({ repoRoot: other, outDir: target, auditApprovals: ['b'.repeat(64)] }), 'incomplete');
+    assert.deepEqual(snapshot(target), before);
+    assert.deepEqual(leftovers(other), []);
+  }
+
+  // 미완료: 읽기 권한 거절과 검사 예외. 검사기의 읽기(숫자 플래그)만 실패시킨다.
+  compactSkill(root, 'tester');
+  compactSkill(root, 'grill-me', '\nUpdated.\n');
+  const open = fs.openSync;
+  for (const [fault, pattern] of [[() => Object.assign(new Error('simulated denial'), { errno: -4092, code: 'EACCES' }), /누락 denied/],
+    [() => new Error('simulated audit defect'), /검사를 끝내지 못함/]]) {
+    let error;
+    fs.openSync = (file, flags, ...rest) => {
+      if (typeof flags === 'number' && String(file).includes('.grill-us-skills-') && String(file).endsWith('SKILL.md')) throw fault();
+      return open(file, flags, ...rest);
+    };
+    try { error = refused(() => buildSkills({ repoRoot: root, outDir: output }), 'incomplete'); }
+    finally { fs.openSync = open; }
+    assert.match(error.message, pattern);
+    assert.deepEqual(snapshot(output), stable);
+    assert.deepEqual(leftovers(root), []);
+  }
+});
+
+test('a candidate changed around the audit is refused and the published folder stays', t => {
+  const root = compactFixture(t), output = publishedAt(root), owner = '.grill-us-skills-build.json';
+  buildSkills({ repoRoot: root, outDir: output });
+  const stable = snapshot(output);
+  compactSkill(root, 'grill-me', '\nUpdated.\n');
+  const readdir = fs.readdirSync, readFile = fs.readFileSync;
+  // 검사 뒤 첫 rename 전(기존 공개본의 두 번째 소유 확인 시점)에 staging을 바꾼다.
+  // 소유 표식 끝의 공백 한 바이트는 소유 검사를 통과하므로 마지막 지문 대조만 잡는다.
+  for (const [change, reason] of [
+    [staging => fs.appendFileSync(path.join(staging, 'prj-tester/SKILL.md'), ' '), /다시 확인하지 못함/],
+    [staging => fs.mkdirSync(path.join(staging, 'added')), /다시 확인하지 못함/],
+    [staging => fs.appendFileSync(path.join(staging, owner), ' '), /검사 뒤 후보 바이트가 달라짐/]]) {
+    let calls = 0, staging, error;
+    fs.readdirSync = (folder, ...rest) => {
+      if (folder === output && ++calls === 2) {
+        const [name, ...others] = leftovers(root, readdir);
+        assert(name && !others.length, 'one staging folder expected');
+        staging = path.join(root, name);
+        change(staging);
+      }
+      return readdir(folder, ...rest);
+    };
+    try { error = refused(() => buildSkills({ repoRoot: root, outDir: output }), 'changed'); }
+    finally { fs.readdirSync = readdir; }
+    assert(calls >= 2);
+    assert.match(error.message, reason);
+    assert.deepEqual(snapshot(output), stable);
+    // 이번 실행이 만든 것과 다른 staging은 지우지 않고 알린다.
+    assert(error.message.includes('임시 생성물 보존: ' + staging), error.message);
+    assert.deepEqual(leftovers(root), [path.basename(staging)]);
+    fs.rmSync(staging, { recursive: true });
+  }
+
+  // 검사 전에 파일을 바꾸거나 사용자 파일을 끼우고 build.json·소유 표식까지 맞춰 소유 검사를 통과해도,
+  // 기대한 바이트와 다르면 거절하고 그 staging을 지우지 않는다.
+  const relist = (staged, file) => {
+    const digest = hash(readFile(path.join(staged, file)));
+    const audit = JSON.parse(readFile(path.join(staged, 'build.json'), 'utf8'));
+    const entry = audit.files.find(item => item.path === file);
+    if (entry) entry.sha256 = digest;
+    else audit.files.push({ path: file, sha256: digest });
+    const bytes = JSON.stringify(audit, null, 2) + '\n';
+    fs.writeFileSync(path.join(staged, 'build.json'), bytes);
+    const marker = JSON.parse(readFile(path.join(staged, owner), 'utf8'));
+    Object.assign(marker.files, { [file]: digest, 'build.json': hash(bytes) });
+    fs.writeFileSync(path.join(staged, owner), JSON.stringify(marker, null, 2) + '\n');
+  };
+  for (const [file, content] of [['prj-tester/SKILL.md', 'changed\n'], ['prj-tester/notes.txt', 'user notes\n']]) {
+    let staged, error;
+    fs.readFileSync = (target, ...rest) => {
+      if (!staged && typeof target === 'string' && path.basename(target) === owner &&
+          path.basename(path.dirname(target)).startsWith('.grill-us-skills-')) {
+        staged = path.dirname(target);
+        fs.appendFileSync(path.join(staged, file), content);
+        relist(staged, file);
+      }
+      return readFile(target, ...rest);
+    };
+    try { error = refused(() => buildSkills({ repoRoot: root, outDir: output }), 'changed'); }
+    finally { fs.readFileSync = readFile; }
+    assert.match(error.message, /기대와 다른 후보 바이트/);
+    assert(error.message.includes('임시 생성물 보존: ' + staged + ' (이번 실행이 만든 것과 다른 항목: '), error.message);
+    assert.deepEqual(snapshot(output), stable);
+    assert(read(path.join(staged, file)).endsWith(content), 'changed or added data is kept');
+    fs.rmSync(staged, { recursive: true });
+  }
+
+  // 첫 게시에서도 검사 뒤 바이트가 달라지면 만들지 않는다. 검사기가 staging을 읽은 뒤 첫 skills/ 확인 때 바꾼다.
+  const fresh = compactFixture(t), target = publishedAt(fresh);
+  const open = fs.openSync, lstat = fs.lstatSync;
+  let inspected = false, staged, error;
+  fs.openSync = (file, flags, ...rest) => {
+    if (typeof flags === 'number' && /[\\/]\.grill-us-skills-[^\\/]+[\\/]/.test(String(file))) inspected = true;
+    return open(file, flags, ...rest);
+  };
+  fs.lstatSync = (file, ...rest) => {
+    if (inspected && !staged && file === target) {
+      staged = path.join(fresh, leftovers(fresh)[0]);
+      fs.appendFileSync(path.join(staged, owner), ' ');
+    }
+    return lstat(file, ...rest);
+  };
+  try { error = refused(() => buildSkills({ repoRoot: fresh, outDir: target }), 'changed'); }
+  finally { fs.openSync = open; fs.lstatSync = lstat; }
+  assert.match(error.message, /검사 뒤 후보 바이트가 달라짐/);
+  assert(error.message.includes('임시 생성물 보존: ' + staged), error.message);
+  assert(!fs.existsSync(target));
+
+  // 백업 직후 마지막 rename이 실패하면 승인한 교체도 이전 공개본을 복원한다.
+  reviewSource(root);
+  const ids = refused(() => buildSkills({ repoRoot: root, outDir: output }), 'approval').findings.map(row => row.approvalId);
+  const rename = fs.renameSync;
+  fs.renameSync = (from, to) => {
+    if (to === output && !path.basename(from).startsWith('.grill-us-skills-backup-')) throw new Error('simulated final rename failure');
+    return rename(from, to);
+  };
+  try { assert.throws(() => buildSkills({ repoRoot: root, outDir: output, auditApprovals: ids }), /simulated/); }
+  finally { fs.renameSync = rename; }
+  assert.deepEqual(snapshot(output), stable);
+  assert.deepEqual(leftovers(root), []);
+  assert.equal(read(path.join(root, 'canary.txt')), 'unowned');
+});
+
+test('CLI publication uses the same gate and only --publish accepts repeated approvals', t => {
+  const root = compactFixture(t), output = publishedAt(root), module = copyTool(root);
+  const cli = (...args) => runTool(root, module, args);
+  const first = cli('--publish');
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(first.moves, 1, 'the rename log records a first publication');
+  const stable = snapshot(output);
+  reviewSource(root, 'grill-me', 2);
+  const blocked = cli('--publish');
+  assert.equal(blocked.status, 1, blocked.stderr);
+  assert.equal(blocked.moves, 0);
+  const ids = [...blocked.stderr.matchAll(/승인 ID ([0-9a-f]{64})/g)].map(match => match[1]);
+  assert.equal(ids.length, 2, blocked.stderr);
+  for (const part of ['규칙 버전 ' + RULESET.version, 'REVIEW-INSTALL', 'prj-grill-me/SKILL.md', 'SHA-256 ']) assert(blocked.stderr.includes(part), part);
+  assert(!blocked.stderr.includes('scripts/check.mjs'));
+  const partial = cli('--publish', '--approve-audit', ids[0]);
+  assert.deepEqual([partial.status, partial.moves], [1, 0], partial.stderr);
+  for (const args of [['--approve-audit', ids[0]], ['--check-published', '--approve-audit', ids[0]], ['--publish', '--approve-audit'],
+    ['--publish', '--publish'], ['--publish', '--approve-audit=' + ids[0]], ['--publish', '--force']]) {
+    const result = cli(...args);
+    assert.deepEqual([result.status, result.moves], [1, 0], args.join(' '));
+    assert.match(result.stderr, /사용법/);
+  }
+  for (const values of [[''], ['all'], [ids[0].toUpperCase()], [ids.join(',')], [ids[0], ids[0]]]) {
+    const result = cli('--publish', ...values.flatMap(value => ['--approve-audit', value]));
+    assert.deepEqual([result.status, result.moves], [1, 0], values.join(' '));
+    assert.match(result.stderr, /승인 값/);
+  }
+  assert.deepEqual(snapshot(output), stable);
+  assert(!fs.existsSync(outputAt(root)), 'rejected arguments write nothing');
+  const approved = cli('--approve-audit', ids[1], '--publish', '--approve-audit', ids[0]);
+  assert.equal(approved.status, 0, approved.stderr);
+  assert.equal(approved.moves, 2, 'the rename log records the backup and the swap');
+  const updated = snapshot(output);
+  assert.notDeepEqual(updated, stable);
+  assert.equal(cli('--check-published').status, 0);
+  assert.deepEqual(leftovers(root), []);
+
+  // 읽기 권한 거절·검사 예외·판정 상한 초과·열지 않는 압축 형식도 CLI에서 승인과 무관하게 교체하지 않는다.
+  const failReads = (name, error) => {
+    const file = path.join(root, name);
+    write(file, "import fs from 'node:fs';\nconst open = fs.openSync;\nfs.openSync = (file, flags, ...rest) => {\n" +
+      "  if (typeof flags === 'number' && String(file).includes('.grill-us-skills-') && String(file).endsWith('SKILL.md')) {\n" +
+      '    throw ' + error + ';\n  }\n  return open(file, flags, ...rest);\n};\n');
+    return runTool(root, module, ['--publish'], [file]);
+  };
+  const denied = failReads('deny.mjs', "Object.assign(new Error('simulated denial'), { errno: -4092, code: 'EACCES' })");
+  assert.deepEqual([denied.status, denied.moves], [1, 0], denied.stderr);
+  assert.match(denied.stderr, /검사 미완료[\s\S]*누락 denied/);
+  assert.doesNotMatch(denied.stderr, /다른 후보 바이트/);
+  const broken = failReads('break.mjs', "new Error('simulated audit defect')");
+  assert.deepEqual([broken.status, broken.moves], [1, 0], broken.stderr);
+  assert.match(broken.stderr, /후보 검사를 끝내지 못함/);
+  withChecker(root, Buffer.alloc(2 * 1024 * 1024 + 1, 0x20));
+  for (const [code, bytes] of [['limit', null], ['opaque', Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x0a])]]) {
+    if (bytes) fs.writeFileSync(sourceAt(root, 'memory-execute/references/check-validation-map.mjs'), bytes);
+    for (const args of [['--publish'], ['--publish', ...ids.flatMap(id => ['--approve-audit', id])]]) {
+      const result = cli(...args);
+      assert.deepEqual([result.status, result.moves], [1, 0], result.stderr);
+      assert.match(result.stderr, new RegExp('검사 미완료[\\s\\S]*누락 ' + code));
+    }
+  }
+  assert.deepEqual(snapshot(output), updated);
+  assert.deepEqual(leftovers(root), []);
 });

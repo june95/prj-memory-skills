@@ -4,6 +4,9 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { checkLinks, checkSkillFrontmatter, readFences, rewriteMarkdownLinks } from './validate-skills.mjs';
+// 공개 교체 판정은 이 도구 옆의 개발 원본 검사기만 쓴다. repoRoot나 staging의 파일은 실행하지 않는다.
+import { collectLocal } from '../.agents/skills/skill-audit/references/audit-core.mjs';
+import { evaluate } from '../.agents/skills/skill-audit/references/audit-rules.mjs';
 
 const scriptPath = fileURLToPath(import.meta.url);
 const repositoryRoot = path.resolve(path.dirname(scriptPath), '..');
@@ -238,8 +241,13 @@ function ownerFor(bundle) {
   return { formatVersion: 1, generator, name: 'grill-us-skills', files: Object.fromEntries([...bundle].map(([file, bytes]) => [file, digest(bytes)])) };
 }
 
+/** 이번 실행이 staging에 쓰는 전체 파일(소유 표식 포함)의 상대 경로와 지문. */
+function expectedFiles(bundle) {
+  return new Map([...bundle, [ownerFile, json(ownerFor(bundle))]].map(([file, bytes]) => [file, digest(bytes)]));
+}
+
 /** 실제 파일/빈 디렉터리/해시와 build 목록을 대조한다. 사용자 추가나 변조는 보존한다. */
-function owned(directory, parent, partial = false) {
+function owned(directory, parent) {
   if (path.dirname(directory) !== parent || !within(parent, directory)) throw new Error('교체 target parent 불일치');
   noLinks(directory);
   if (!fs.statSync(directory).isDirectory()) throw new Error('출력은 소유 디렉터리여야 함');
@@ -264,7 +272,7 @@ function owned(directory, parent, partial = false) {
     if (Object.keys(recorded).length !== audit.files.length) throw new Error('build 소유 목록 중복');
     recorded['build.json'] = digest(fs.readFileSync(auditPath));
     if (Object.keys(recorded).length !== Object.keys(marker.files).length || Object.entries(recorded).some(([file, hash]) => marker.files[file] !== hash)) throw new Error('소유 표식/build 불일치');
-  } else if (!partial) throw new Error('build 소유 목록 누락');
+  } else throw new Error('build 소유 목록 누락');
   const present = new Set();
   function walk(relative) {
     for (const entry of fs.readdirSync(path.join(directory, relative), { withFileTypes: true })) {
@@ -281,12 +289,36 @@ function owned(directory, parent, partial = false) {
     }
   }
   walk('');
-  if (!partial && Object.keys(marker.files).some(file => !present.has(file))) throw new Error('기존 출력 파일 누락');
+  if (Object.keys(marker.files).some(file => !present.has(file))) throw new Error('기존 출력 파일 누락');
 }
 
-function removeOwned(directory, parent, partial = false) {
-  owned(directory, parent, partial);
+function removeOwned(directory, parent) {
+  owned(directory, parent);
   fs.rmSync(directory, { recursive: true });
+}
+
+/**
+ * 실패한 실행의 staging은 남은 파일과 폴더가 모두 이번 실행이 만든 바이트와 같을 때만 지운다.
+ * 디스크의 소유 표식과 build 목록은 함께 바뀔 수 있어 근거로 쓰지 않는다. 다르면 남기고 알린다.
+ */
+function removeStaging(staging, parent, bundle) {
+  if (path.dirname(staging) !== parent || !within(parent, staging)) throw new Error('교체 target parent 불일치');
+  noLinks(staging);
+  const expected = expectedFiles(bundle), folders = new Set();
+  for (const file of expected.keys()) {
+    for (let folder = path.posix.dirname(file); folder !== '.'; folder = path.posix.dirname(folder)) folders.add(folder);
+  }
+  const verify = relative => {
+    for (const entry of fs.readdirSync(path.join(staging, relative), { withFileTypes: true })) {
+      const file = relative ? relative + '/' + entry.name : entry.name;
+      if (entry.isDirectory() && folders.has(file)) verify(file);
+      else if (!entry.isFile() || !expected.has(file) || digest(fs.readFileSync(path.join(staging, file))) !== expected.get(file)) {
+        throw new Error('이번 실행이 만든 것과 다른 항목: ' + file);
+      }
+    }
+  };
+  verify('');
+  fs.rmSync(staging, { recursive: true });
 }
 
 /** 루트를 스킬 하나로 좁혀 누락/탈출을 검사한다. generated frontmatter 검사 0개 통과를 허용하지 않는다. */
@@ -302,9 +334,93 @@ function validateBundle(directory, bundle) {
   }
 }
 
-/** @param {{repoRoot?:string,outDir?:string}} options 호출 시에만 고정된 소유 출력을 생성한다. */
-export function buildSkills({ repoRoot = repositoryRoot, outDir } = {}) {
+/** 공개 skills/ 교체 거절. 파일 원문 없이 판정 항목만 담는다. */
+export class SkillPublishError extends Error {
+  constructor(category, reason, { rulesVersion = null, digest: candidate = null, findings = [], gaps = [] } = {}) {
+    super(['공개 교체 중단: ' + reason + '. 기존 공개본은 바꾸지 않음',
+      ...(rulesVersion ? ['규칙 버전 ' + rulesVersion + ' · 후보 지문 ' + (candidate ?? '없음')] : []),
+      ...findings.map(row => '- ' + [row.level, row.ruleId, row.path ?? '경로 없음', row.line === null ? '줄 없음' : '줄 ' + row.line,
+        'SHA-256 ' + (row.sha256 ?? '없음'), row.reason, row.approvalId ? '승인 ID ' + row.approvalId : '승인 불가'].join(' · ')),
+      ...gaps.map(row => '- 누락 ' + row.code + ' · ' + (row.path ?? '경로 없음') + ' · ' + (row.count === null ? '수 미상' : row.count + '건'))].join('\n'));
+    this.name = 'SkillPublishError';
+    Object.assign(this, { category, rulesVersion, digest: candidate, findings, gaps });
+  }
+}
+
+/** 승인 값은 쓰기 전에 확인한다. 중복 없는 소문자 SHA-256 목록만 받고 공개 교체에만 쓴다. */
+function approvalSet(values, published) {
+  const list = Array.isArray(values) ? Array.from(values) : null;
+  if (!list || !list.every(value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)) || new Set(list).size !== list.length) {
+    throw new SkillPublishError('approval', '승인 값은 중복 없는 소문자 64자리 SHA-256이어야 함');
+  }
+  if (list.length && !published) throw new SkillPublishError('approval', '승인 값은 공개 skills/ 교체에만 쓸 수 있음');
+  return new Set(list);
+}
+
+/** staging을 링크 없이 읽는다. 8.3 같은 표기 차이는 실제 경로로 바꾼 뒤 검사기가 다시 확인한다. */
+function readCandidate(staging) {
+  noLinks(staging);
+  return collectLocal(fs.realpathSync.native(staging));
+}
+
+/**
+ * 후보 전체를 판정한다. 기대한 바이트이고 위험·누락이 없으며 검토 지적과 승인이 정확히 일치할 때만
+ * 검사한 후보 지문을 돌려준다. 승인 ID는 [1, 규칙 버전, 후보 지문, 경로, 파일 SHA-256, 규칙 ID, 줄]의 SHA-256이다.
+ */
+function auditCandidate(staging, bundle, approvals) {
+  let inventory, report;
+  try {
+    inventory = readCandidate(staging);
+    report = evaluate(inventory);
+  } catch (error) {
+    throw new SkillPublishError('incomplete', '후보 검사를 끝내지 못함' + (error.code ? '(' + error.code + ')' : ''));
+  }
+  const expected = expectedFiles(bundle);
+  // 읽지 못한 파일은 누락으로 보고한다. 읽은 파일이 다르거나 누락 없이 목록이 다를 때만 바이트 변경이다.
+  const changed = inventory.files.some(file => expected.get(file.path) !== file.sha256)
+    || inventory.gaps.length === 0 && inventory.files.length !== expected.size;
+  const danger = report.findings.some(row => row.level === 'danger');
+  const complete = report.coverage === 'complete' && report.gaps.length === 0 && report.digest !== null;
+  const approvable = complete && !danger && !changed;
+  const findings = report.findings.map(({ level, ruleId, path: at, sha256, line, reason }) => ({
+    level, ruleId, path: at, sha256, line, reason,
+    approvalId: approvable && level === 'review' && at !== null && sha256 !== null
+      ? digest(JSON.stringify([1, report.rulesVersion, report.digest, at, sha256, ruleId, line])) : null,
+  }));
+  const details = { rulesVersion: report.rulesVersion, digest: report.digest, findings, gaps: report.gaps };
+  if (!approvable) {
+    const reasons = [danger && '위험 지적', !complete && '검사 미완료', changed && '기대와 다른 후보 바이트'].filter(Boolean);
+    throw new SkillPublishError(danger ? 'danger' : complete ? 'changed' : 'incomplete', reasons.join(', ') + '. 어떤 승인으로도 교체할 수 없음', details);
+  }
+  const needed = new Set(findings.map(row => row.approvalId));
+  const missing = [...needed].filter(id => !approvals.has(id)).length;
+  const unrelated = [...approvals].filter(id => !needed.has(id)).length;
+  if (missing || unrelated) {
+    throw new SkillPublishError('approval', needed.size
+      ? '검토 지적과 승인이 정확히 일치하지 않음(승인 필요 ' + missing + '건, 해당 없는 승인 ' + unrelated + '건). 확인한 항목만 승인 ID로 다시 실행'
+      : '승인할 검토 지적이 없는데 승인 값이 있음', details);
+  }
+  return inventory.digest;
+}
+
+/** 첫 rename 직전에 검사한 바이트와 소유 구조가 그대로인지 다시 확인한다. */
+function confirmCandidate(staging, parent, audited) {
+  let inventory;
+  try {
+    owned(staging, parent);
+    inventory = readCandidate(staging);
+  } catch (error) {
+    throw new SkillPublishError('changed', '검사한 후보를 다시 확인하지 못함(' + error.message + ')');
+  }
+  if (inventory.digest !== audited) throw new SkillPublishError('changed', '검사 뒤 후보 바이트가 달라짐', { gaps: inventory.gaps });
+}
+
+/** @param {{repoRoot?:string,outDir?:string,auditApprovals?:readonly string[]}} options 호출 시에만 고정된 소유 출력을 생성한다. */
+export function buildSkills({ repoRoot = repositoryRoot, outDir, auditApprovals = [] } = {}) {
   const { repository, output, parent } = roots(repoRoot, outDir);
+  // 기본 dist 밖의 출력은 모두 공개 교체로 보고 검사한다.
+  const published = output !== path.join(repository, 'dist/grill-us-skills');
+  const approvals = approvalSet(auditApprovals, published);
   const { bundle, sourceSnapshot } = bundleFor(repository);
   if (exists(output)) owned(output, parent);
   fs.mkdirSync(parent, { recursive: true });
@@ -320,12 +436,15 @@ export function buildSkills({ repoRoot = repositoryRoot, outDir } = {}) {
     }
     validateBundle(staging, bundle);
     owned(staging, parent);
+    const audited = published ? auditCandidate(staging, bundle, approvals) : null;
     if (exists(output)) {
       owned(output, parent);
-      backup = path.join(parent, '.grill-us-skills-backup-' + crypto.randomUUID());
-      noLinks(backup);
+      const previous = path.join(parent, '.grill-us-skills-backup-' + crypto.randomUUID());
+      noLinks(previous);
+      if (published) confirmCandidate(staging, parent, audited);
+      backup = previous;
       fs.renameSync(output, backup);
-    }
+    } else if (published) confirmCandidate(staging, parent, audited);
     try { fs.renameSync(staging, output); }
     catch (error) {
       if (backup && !exists(output)) { fs.renameSync(backup, output); backup = null; }
@@ -335,7 +454,7 @@ export function buildSkills({ repoRoot = repositoryRoot, outDir } = {}) {
     return { outputRoot: output, files: [...bundle.keys(), ownerFile].sort(), sourceSnapshot };
   } catch (error) {
     if (exists(staging)) {
-      try { removeOwned(staging, parent, true); }
+      try { removeStaging(staging, parent, bundle); }
       catch (cleanup) { error.message += '; 임시 생성물 보존: ' + staging + ' (' + cleanup.message + ')'; }
     }
     if (backup) error.message += '; 이전 생성물 보존: ' + backup;
@@ -357,11 +476,25 @@ export function checkPublishedSkills({ repoRoot = repositoryRoot } = {}) {
   return { outputRoot: output, files: [...expected.keys()].sort(), sourceSnapshot };
 }
 
+/** 승인 옵션은 --publish와 함께만 반복할 수 있다. 알 수 없는 인수는 쓰기 전에 거절한다. */
+function commandLine(args) {
+  let mode = null;
+  const approvals = [];
+  for (let index = 0; index < args.length; index++) {
+    if (mode === null && ['--publish', '--check-published'].includes(args[index])) mode = args[index];
+    else if (args[index] === '--approve-audit' && index + 1 < args.length) approvals.push(args[++index]);
+    else return null;
+  }
+  return approvals.length && mode !== '--publish' ? null : { mode, approvals };
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === scriptPath) {
   try {
-    const args = process.argv.slice(2);
-    if (args.length > 1 || args.length === 1 && !['--publish', '--check-published'].includes(args[0])) throw new Error('사용법: node scripts/build-skills.mjs [--publish | --check-published]');
-    const result = args[0] === '--check-published' ? checkPublishedSkills() : buildSkills(args[0] === '--publish' ? { outDir: path.join(repositoryRoot, 'skills') } : {});
-    console.log((args[0] === '--check-published' ? 'Verified ' : 'Built ') + result.outputRoot + ': ' + result.files.length + ' files, ' + sourceNames.length + ' skills. Native installation is a separate check.');
+    const options = commandLine(process.argv.slice(2));
+    if (!options) throw new Error('사용법: node scripts/build-skills.mjs [--publish [--approve-audit <id>]... | --check-published]');
+    const { mode, approvals } = options;
+    const result = mode === '--check-published' ? checkPublishedSkills()
+      : buildSkills(mode === '--publish' ? { outDir: path.join(repositoryRoot, 'skills'), auditApprovals: approvals } : {});
+    console.log((mode === '--check-published' ? 'Verified ' : 'Built ') + result.outputRoot + ': ' + result.files.length + ' files, ' + sourceNames.length + ' skills. Native installation is a separate check.');
   } catch (error) { console.error(error.message); process.exitCode = 1; }
 }

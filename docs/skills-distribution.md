@@ -29,28 +29,55 @@
 | 명령 | 결과 |
 | :--- | :--- |
 | `node scripts/build-skills.mjs` | ignored `dist/grill-us-skills`에 public 14개 생성 |
-| `node scripts/build-skills.mjs --publish` | 같은 생성 규칙으로 tracked `skills/` 생성 |
+| `node scripts/build-skills.mjs --publish` | 같은 생성 규칙으로 후보를 만들고 [공개 폴더 검사](#공개-폴더-검사와-승인)를 통과하면 tracked `skills/` 교체 |
+| `node scripts/build-skills.mjs --publish --approve-audit <id>` | 검토 지적마다 승인 ID를 지정(반복 가능). `--publish`와 함께만 사용 |
 | `node scripts/build-skills.mjs --check-published` | 현재 source와 `skills/`의 목록·내용·참조를 읽기만 대조 |
 
 source 정책과 같은 소유 fixture에서 실제 설치·필요한 native 영향 검증을 먼저 통과한 뒤 실제 `skills/`를 publish한다. 기존 catalog/plugin과 전용 생성·검사는 그 이후 정리한다. 소유권·불변성·LF/checkout 검사는 새 배포 suite가 이어받는다.
 
+## 공개 폴더 검사와 승인
+
+목적지가 그 저장소의 `skills/`인 모든 생성(CLI `--publish`, `buildSkills({ outDir })` 직접 호출, 전환 후보의 `skills/`)은 교체 전에 공통 보안 검사를 통과해야 한다. 검사기는 빌드 도구 옆 개발 원본 `.agents/skills/skill-audit/references`의 것만 불러오고, `repoRoot`나 생성 중인 파일은 실행하지 않는다. 기본 `dist` 생성과 `--check-published`는 이 검사를 실행하지 않는다.
+
+1. 임시 폴더에 소유 표식과 `build.json`을 포함한 전체 후보를 쓰고 기존 검증을 거친 뒤, 파일 목록과 지문이 메모리의 기대값과 같은지 확인한다.
+2. 후보 전체를 검사하고 승인을 대조한 다음 기존 공개본의 소유를 다시 확인한다.
+3. 첫 rename 직전에 후보가 검사한 바이트 그대로인지 다시 확인한 뒤에만 백업과 교체를 진행한다.
+
+| 후보 상태 | 승인 값 | 결과 |
+| :--- | :--- | :--- |
+| 위험 지적, 검사 실패·미완료(누락·링크·한도), 바이트 변경 | 어떤 값도 무효 | 중단하고 관측한 사유를 함께 표시 |
+| 검토 지적 | 누락·옛 값·다른 파일·추가 값 | 중단하고 지적 위치와 승인 ID 표시 |
+| 검토 지적 | 모든 지적과 정확히 일치 | 그 후보만 교체 |
+| 지적 없음 | 없음 | 교체 |
+| 지적 없음 | 남은 값 | 잘못된 승인으로 중단 |
+
+중단하면 기존 공개본을 옮기거나 바꾸지 않고, 공개본이 없었으면 만들지 않는다. 남은 임시 폴더는 [오류와 교체](#오류와-교체)의 규칙으로 정리한다.
+
+승인 ID는 `JSON.stringify([1, rulesVersion, digest, path, sha256, ruleId, line])`의 UTF-8 바이트에 대한 소문자 64자리 SHA-256이다. `digest`는 후보 전체의 지문, `path`는 후보 상대 경로, `sha256`은 해당 파일의 원시 바이트 해시, `line`은 1부터 센 줄 또는 `null`이다. 경로나 파일 해시가 없는 지적은 승인할 수 없다. 후보나 규칙 버전이 바뀌면 이전 ID는 맞지 않는다. 다른 스킬의 references에 사본으로 실리는 문서의 지적은 사본 파일마다 따로 승인해야 한다.
+
+승인 ID는 대상을 대조하는 값이며 그 자체가 사용자 동의는 아니다. 첫 실행은 규칙 버전, 상대 경로와 파일 SHA-256, 규칙 ID, 위치, 고정 사유, 승인 ID를 보여 주고 중단한다. 사람이 내용을 확인한 항목만 다시 실행할 때 지정한다. 중복 없는 ID만 받으며 저장하는 허용 목록이나 일괄 승인은 없고, 스킬의 metadata에서 승인을 읽지 않는다.
+
+프로그램 호출은 `buildSkills({ auditApprovals })`(기본 `[]`)로 전달한다. 거절은 `SkillPublishError`이고 `category`(`danger`·`incomplete`·`changed`·`approval`)와 `rulesVersion`·`digest`·`findings`·`gaps`를 담으며 파일 원문은 담지 않는다. CLI는 같은 항목을 출력하고 exit 1로 끝난다.
+
+검사는 알려진 지표와 정해진 행동 패턴만 판단하며 통과가 안전 보증은 아니다. 같은 권한의 다른 프로세스가 마지막 확인과 rename 사이에 파일을 바꾸는 경우까지 원자적으로 막지는 않는다.
+
 ## 오류와 교체
 
-정상 exit는 0, 잘못된 인수·입력·참조·경로 또는 missing/stale/변조/알 수 없는 출력은 exit 1이다. 검사 모드는 파일을 수정하거나 자동 복구하지 않는다. 실제 저장소 출력은 두 지정 경로만 허용하고 테스트는 표식 있는 소유 임시 root에서만 수행한다.
+정상 exit는 0, 잘못된 인수·입력·참조·경로, missing/stale/변조/알 수 없는 출력 또는 [공개 폴더 검사](#공개-폴더-검사와-승인) 거절은 exit 1이다. 검사 모드는 파일을 수정하거나 자동 복구하지 않는다. 실제 저장소 출력은 두 지정 경로만 허용하고 테스트는 표식 있는 소유 임시 root에서만 수행한다.
 
-생성기는 입력의 경로 component를 검사하고 symlink/junction을 따라가지 않는다. 임시 출력에 생성·검증한 뒤 소유 표식·실제 목록·파일 SHA와 일치하는 기존 출력만 교체한다. 사용자 추가 파일·빈 디렉터리·수동 변경은 보존하고 오류로 보고한다. 실패 시 기존 정상 출력과 원본을 유지한다.
+생성기는 입력의 경로 component를 검사하고 symlink/junction을 따라가지 않는다. 임시 출력에 생성·검증한 뒤 소유 표식·실제 목록·파일 SHA와 일치하는 기존 출력만 교체한다. 사용자 추가 파일·빈 디렉터리·수동 변경은 보존하고 오류로 보고한다. 실패 시 기존 정상 출력과 원본을 유지한다. 실패한 실행의 임시 폴더는 남은 파일과 폴더가 모두 이번 실행이 만든 바이트와 같을 때만 지운다. 바뀌었거나 알 수 없는 항목이 있으면 소유 표식과 `build.json`이 함께 맞춰져 있어도 폴더를 남기고 경로를 알린다.
 
 `build.json`은 formatVersion 1, generator, sourceSnapshot(path→SHA256), files(path/sha256 목록)를 기록한다. 자기 hash의 순환을 피하도록 소유 표식을 별도로 두고 실제 출력·build 목록과 함께 대조한다.
 
 ## 검증 경계
 
-생성기 검증은 정확한 이름·개별 필수 문서·지원 anchor·입력/소유권 오류·불변성과 기존 배포 회귀를 다룬다. 실제 설치기의 발견·링크/복사·두 호스트 호출·업데이트·공개 GitHub 주소 설치는 별도 근거가 필요하다. 기존 plugin 설치를 새 경로 성공으로 재사용하지 않는다.
+생성기 검증은 정확한 이름·개별 필수 문서·지원 anchor·입력/소유권 오류·불변성과 기존 배포 회귀를 다룬다. 공개 폴더 검사의 위험·미완료·승인·변경·복구는 격리한 fixture 저장소에서만 확인하고 실제 `skills/`에는 시험 쓰기를 하지 않는다. 실제 설치기의 발견·링크/복사·두 호스트 호출·업데이트·공개 GitHub 주소 설치는 별도 근거가 필요하다. 기존 plugin 설치를 새 경로 성공으로 재사용하지 않는다.
 
 ## 최종 전환 전 후보 준비
 
 `node scripts/prepare-skills-cutover.mjs`는 새 소유 OS temp root에 전환 후보를 생성하고 JSON으로 경로를 반환한다. 실제 source·metadata·catalog·기존 plugin은 변경하지 않는다. `--check <candidate-root>`는 원 입력/도구 SHA·후보 목록/내용·public freshness와 참조를 읽기만 확인한다. 정상0, missing/stale/변조·알 수 없는 항목/빈 디렉터리·경로 링크는1이며 자동 복구하지 않는다.
 
-후보에는 allowlist의 source 문서와 metadata, 내부 CodeBurn SKILL만 복사한다. 후보의 개발 source와 CodeBurn는 internal=true이며 public 14개는 숨김 표시를 제거한다. 후보의 project-profile은 최종 배포 계약으로 정렬한다. 후보의 `skills/`는 기존 생성기로 만들고 legacy catalog/plugin·CodeBurn runtime·사용자 기록은 포함하지 않는다. `.git` metadata는 clone 검증을 위해 후보 내용 비교에서 제외한다.
+후보에는 allowlist의 source 문서와 metadata, 내부 CodeBurn SKILL만 복사한다. 후보의 개발 source와 CodeBurn는 internal=true이며 public 14개는 숨김 표시를 제거한다. 후보의 project-profile은 최종 배포 계약으로 정렬한다. 후보의 `skills/`는 기존 생성기로 만들며 [공개 폴더 검사](#공개-폴더-검사와-승인)가 적용된다. 이 준비 명령에는 승인 옵션이 없어 검토 지적이 있으면 실패한다. legacy catalog/plugin·CodeBurn runtime·사용자 기록은 포함하지 않는다. `.git` metadata는 clone 검증을 위해 후보 내용 비교에서 제외한다.
 
 입력은 실제 개발 저장소 또는 표식 있는 OS temp test source만 허용한다. 기존 생성기의 `readSkillInputs(repository)` 검증과 allowlist를 재사용한다. 반환은 `documents: Map<string,string>` 및 `sourceSnapshot: Record<relativePath,SHA256>`이며 원본을 수정하지 않는다. 준비 명령은 임의 출력/적용/삭제 옵션을 제공하지 않는다.
 
