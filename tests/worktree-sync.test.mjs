@@ -307,13 +307,26 @@ function cliLater(...args) {
   });
 }
 
+/**
+ * 강제 종료한 실행이 남긴 잠금과 이양 기록의 프로세스 번호를 어느 프로세스도 쓰지 않는 번호로 바꾼다. 끝난 프로세스의 번호를 다른 프로그램이 다시
+ * 쓰면 도우미는 소유자가 살아 있다고 보고 이어받지 않는다(worktrees.mjs의 ownerState). 시험이 확인하는 것은 소유자가 끝난 뒤다.
+ */
+function endOwner(project) {
+  const control = path.join(project, '.memory', 'worktrees');
+  for (const name of fs.readdirSync(control).filter(name => name === 'writer.lock' || name.startsWith('takeover-'))) {
+    const file = path.join(control, name), record = JSON.parse(fs.readFileSync(file, 'utf8'));
+    fs.writeFileSync(file, JSON.stringify({ ...record, pid: 2 ** 31 - 4 }, null, 2) + '\n');
+  }
+}
+
 /** 수집 하나를 별도 프로세스에서 실행해 kill 단계에서 강제 종료한다. 종료되면 출력이 없다. */
-function crashAt(args, kill) {
+function crashAt(project, args, kill) {
   const config = requestFile({ args, kill });
   const out = spawnSync(process.execPath, [fx.runner, helperUrl, config], { cwd: fx.base, env: fx.env, encoding: 'utf8', windowsHide: true,
     timeout: 180000 });
   assert.ifError(out.error);
   assert.equal(out.stdout, '', `not killed at ${JSON.stringify(kill)}: ${out.stdout} ${out.stderr}`);
+  endOwner(project);
 }
 
 /** `.memory` 아래 파일(제어 폴더 제외)의 지문 목록이다. dirs면 폴더도 'dir'로 넣는다. */
@@ -572,7 +585,7 @@ test('an interrupted collection is finished once by the root run or the same req
   // pending을 쓰는 중: 대상은 그대로이고 이 요청의 pending만 남는다. 다시 실행하면 그것을 지우고 처음부터 한다.
   const withoutPending = () => Object.fromEntries(Object.entries(snapshot(project)).filter(([file]) => !file.endsWith('.pending')));
   const beforeA = snapshot(project);
-  crashAt(['collect', a, ...keyArgs('A')], { step: 'pending' });
+  crashAt(project, ['collect', a, ...keyArgs('A')], { step: 'pending' });
   assert.deepEqual(withoutPending(), beforeA);
   assert.equal(pendingFiles(project).length, 1);
   assert.equal(journalStep(), 'preparing');
@@ -596,7 +609,7 @@ test('an interrupted collection is finished once by the root run or the same req
       assert.deepEqual([blockedB.result.status, blockedB.result.reasons], ['retry', ['busy']]);
       assert.equal(collectOne(a, 'A').result.status, 'collected');
     }
-    crashAt(['collect', space, ...keyArgs(name)], kill);
+    crashAt(project, ['collect', space, ...keyArgs(name)], kill);
     assert.equal(fs.existsSync(path.join(control, 'writer.lock')), true, 'the crashed lock stays');
     assert.equal(journalStep(), 'prepared');
     // 다른 Task의 수집은 그동안 잠금을 기다린다.
@@ -773,7 +786,7 @@ test('a collection stopped after its journal is done is finished by the next run
   for (const [name, step] of [['A', 'journal-done'], ['B', 'releasing']]) {
     const space = pathOf(name);
     complete(space, name);
-    crashAt(['collect', space, ...keyArgs(name)], { step });
+    crashAt(project, ['collect', space, ...keyArgs(name)], { step });
     assert.equal(fs.existsSync(path.join(control, 'writer.lock')), true, 'the crashed lock stays');
     assert.equal(journalStep(), 'done');
     const applied = snapshot(project, { dirs: true });

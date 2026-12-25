@@ -194,7 +194,7 @@ function coreGit() {
 
 /**
  * 셸 없이 Git을 실행한다. 읽기 명령은 git()으로 부른다. 실행 오류를 나눠 보는 상태 판독(interruptedClean)과, UTF-8이 아닐 수 있는 경로나 커밋
- * 메시지를 읽는 통합·반영의 판독과, 끝난 방법을 나눠 보는 기준 브랜치 갱신(moveBase)만 spawnGit을 직접 부른다. 쓰는 명령은 배정의 최초 등록이 저장소
+ * 메시지(namedCommits)를 읽는 판독과, 끝난 방법을 나눠 보는 기준 브랜치 갱신(moveBase)만 spawnGit을 직접 부른다. 쓰는 명령은 배정의 최초 등록이 저장소
  * ID 설정을 쓸 때(configRepositoryId), 준비가 워크트리·작업 브랜치를 만들고 루트를 전환할 때(gitWrite), 통합과 반영이 통합 공간을 만들고
  * 옮기거나(gitWrite) 후보 커밋을 만들 때(merge-tree·commit-tree), 통합이 통합 브랜치를 옮길 때(update-ref), 반영이 기준 브랜치를 옮길 때
  * (update-ref 또는 merge --ff-only)뿐이다.
@@ -3410,6 +3410,16 @@ const nativeInside = (a, b) => {
 const nativeOverlap = (a, b) => samePath(a, b) || nativeInside(a, b) || nativeInside(b, a);
 /** 같은 이름이거나 한쪽이 다른 쪽의 `/` 아래 이름이면 겹친다(대소문자 무시). */
 const branchOverlap = (a, b) => samePath(a, b) || insidePath(a, b) || insidePath(b, a);
+/**
+ * 두 브랜치 이름의 폴더가 대소문자만 다르게 갈라지는지다(`Feature/a`와 `feature/b`). 대소문자를 무시하는 파일 시스템에서는 Git이 두 브랜치를 한
+ * 폴더에 적어, 참조를 모을 때(pack-refs) 한쪽이 다른 폴더의 이름으로 바뀐다. 저장소를 옮길 수 있으므로 환경을 가리지 않는다. 이름을 바꿀 수 있는 새
+ * 배정에서만 본다.
+ */
+function caseOnlyFolder(a, b) {
+  const [first, second] = [a, b].map(name => name.split('/').slice(0, -1));
+  const at = first.findIndex((part, index) => part !== second[index]);
+  return at >= 0 && at < second.length && samePath(first[at], second[at]);
+}
 
 /**
  * 새 작업·통합 공간 경로의 문제다. 있는 구성 요소는 링크·junction이 아니고 실제 경로와 글자 그대로 같아야 한다(아니면 path-alias).
@@ -3459,8 +3469,9 @@ function localBranches(project) {
   });
 }
 
-/** 공간의 경로·브랜치를 확인한다(배정 처리 순서 5). 걸린 항목을 돌려준다. */
-function spaceConflicts(project, commonDir, base, spaces, registered) {
+/** 공간의 경로·브랜치를 확인한다(배정 처리 순서 5). approved면 이미 승인한 공간을 만드는 때다. 걸린 항목을 돌려준다. */
+function spaceConflicts(project, commonDir, base, spaces, registered, approved = false) {
+  const overlap = (a, b) => branchOverlap(a, b) || !approved && caseOnlyFolder(a, b);
   const changes = changeSet();
   const local = localBranches(project);
   // 등록된 공간 경로는 지금의 실제 위치로도 비교한다. 등록 뒤 상위 폴더가 다른 곳을 가리키게 된 별칭도 거부한다.
@@ -3476,10 +3487,10 @@ function spaceConflicts(project, commonDir, base, spaces, registered) {
     for (const item of located) {
       if (nativeOverlap(space.path, item.path) || nativeOverlap(space.path, item.real)) changes.add('path-overlap', { paths: [space.path, item.path] });
     }
-    if (branchOverlap(space.branch, base)) changes.add('branch-overlap', { values: [space.branch, base] });
-    for (const other of others) if (branchOverlap(space.branch, other.branch)) changes.add('branch-overlap', { values: [space.branch, other.branch] });
-    for (const item of registered) if (branchOverlap(space.branch, item.branch)) changes.add('branch-overlap', { values: [space.branch, item.branch] });
-    for (const name of local) if (branchOverlap(space.branch, name)) changes.add('branch-exists', { values: [name] });
+    if (overlap(space.branch, base)) changes.add('branch-overlap', { values: [space.branch, base] });
+    for (const other of others) if (overlap(space.branch, other.branch)) changes.add('branch-overlap', { values: [space.branch, other.branch] });
+    for (const item of registered) if (overlap(space.branch, item.branch)) changes.add('branch-overlap', { values: [space.branch, item.branch] });
+    for (const name of local) if (overlap(space.branch, name)) changes.add('branch-exists', { values: [name] });
   });
   return changes.list();
 }
@@ -4608,7 +4619,7 @@ function buildSeed(env, batch, space) {
 function workerConflicts(env, space, attach) {
   const changes = changeSet();
   const others = env.registered.filter(item => !samePath(item.path, space.path));
-  for (const item of spaceConflicts(env.project, env.commonDir, env.base, [space], others)) {
+  for (const item of spaceConflicts(env.project, env.commonDir, env.base, [space], others, true)) {
     const values = attach && item.code === 'branch-exists' ? item.values.filter(value => value !== shown(space.branch)) : item.values;
     if (item.code === 'branch-exists' && !values.length) continue;
     changes.add(item.code, { keys: item.keys, paths: item.paths, values });
@@ -5496,24 +5507,95 @@ function taskEvents(memory, key, taskFile, blocks = null) {
 }
 
 /** 커밋 메시지의 마지막 trailer 블록에 Plan·Phase·Task가 각각 하나이고 Task 키와 같은지 본다. */
-function commitIdentity(project, commit, key) {
-  const result = git(project, ['show', '-s', '--no-show-signature', '--no-notes', '--no-color', `--format=${trailerFormat}`, '--end-of-options', commit, '--']);
-  if (result.status !== 0) throw fail('git-error');
-  return trailersName(result.stdout, key);
+const commitIdentity = (project, commit, key) =>
+  namedCommits(project, ['--no-walk', '--end-of-options', commit]).get(commit)?.keys.some(named => sameTask(named, key)) ?? false;
+
+/**
+ * rev-list의 인자로 고른 커밋마다 {parents(부모 수), keys(trailer가 적은 Task 키들), encoded(Git이 UTF-8로 옮긴 메시지가 적은 키 또는 null)}다.
+ * 커밋이 많아도 Git을 두 번만 실행한다. Git의 %(trailers)는 사용자의 trailer.*·core.commentChar 설정에 따라 답이 달라지므로, 메시지를 받아 Git의 기본
+ * 규칙으로 읽는다(messageTrailers). 인코딩 머리글이 실제 글자와 맞지 않으면 옮긴 메시지를 읽을 수 없고, ASCII와 다른 인코딩으로 쓴 메시지는 옮겨야 읽을
+ * 수 있다. 그래서 머리글이 있는 커밋은 원문도 보고 어느 쪽이든 적은 키를 둔다. 메시지는 UTF-8이 아닐 수 있어 대체 문자로 읽는다.
+ */
+function namedCommits(project, args) {
+  const list = (...format) => {
+    const result = spawnGit(project, ['rev-list', ...format, ...args], undefined, gitTimeout);
+    if (result.error || result.status !== 0) throw fail('git-error');
+    return result.stdout.toString('utf8').split('\0');
+  };
+  const found = new Map();
+  // 원문은 커밋마다 커밋 ID의 줄, 커밋의 머리글, 빈 줄, 네 칸 들여 쓴 메시지이고 NUL로 끝난다. 줄 끝의 공백은 없다.
+  for (const [commit, ...lines] of list('--encoding=none', '--header').slice(0, -1).map(text => text.split('\n'))) {
+    const body = lines.indexOf(''), header = lines.slice(0, body);
+    if (!header.some(line => line.startsWith('encoding '))) continue;
+    const key = trailerKey(lines.slice(body + 1).map(line => line.slice(4)).join('\n'));
+    found.set(commit, { parents: header.filter(line => line.startsWith('parent ')).length, keys: key ? [key] : [], encoded: null });
+  }
+  // 옮긴 것은 커밋마다 `<커밋> <부모들>`과 메시지가 NUL로 나뉘어 있다.
+  const fields = list('--encoding=UTF-8', '--no-commit-header', '--format=%x00%H %P%x00%B').slice(1);
+  for (let index = 0; index < fields.length; index += 2) {
+    const [commit, ...parents] = fields[index].split(' ').filter(Boolean), encoded = trailerKey(fields[index + 1]);
+    const item = remember(found, commit, () => ({ keys: [] }));
+    Object.assign(item, { parents: parents.length, encoded });
+    if (encoded && !item.keys.some(key => sameTask(key, encoded))) item.keys.push(encoded);
+  }
+  return found;
 }
 
-/** 마지막 trailer 블록의 줄들이다. 공백 없는 `Task:값`도 `Task: 값`으로 나온다. */
-const trailerFormat = '%(trailers:only=true,unfold=true)';
-/** trailer 줄들에 Plan·Phase·Task가 각각 하나이고 Task 키와 같은지 본다. */
-function trailersName(text, key) {
+/** 커밋 메시지의 trailer에 Plan·Phase·Task가 각각 하나면 그 Task 키, 아니면 null이다. 이름은 대소문자까지 같아야 하고, 대소문자만 다른 것도 함께 센다. */
+function trailerKey(message) {
   const found = { plan: [], phase: [], task: [] };
-  for (const line of text.split('\n')) {
-    const match = /^([^:\s]+)[ \t]*:[ \t]*(.*)$/.exec(line);
-    const name = match?.[1].toLowerCase();
-    if (match && Object.hasOwn(found, name)) found[name].push({ key: match[1], value: match[2].trim() });
+  for (const line of messageTrailers(message)) {
+    const match = /^([^:\s]+)[ \t]*:[ \t]*(.*)$/.exec(line), name = match?.[1].toLowerCase();
+    if (match && Object.hasOwn(found, name)) found[name].push({ label: match[1], value: match[2].trim() });
   }
-  const one = (name, label, value) => found[name].length === 1 && found[name][0].key === label && found[name][0].value === value;
-  return one('plan', 'Plan', key.planId) && one('phase', 'Phase', key.phaseId) && one('task', 'Task', key.taskId);
+  const [planId, phaseId, taskId] = [['plan', 'Plan'], ['phase', 'Phase'], ['task', 'Task']]
+    .map(([name, label]) => found[name].length === 1 && found[name][0].label === label ? found[name][0].value : null);
+  return planId === null || phaseId === null || taskId === null ? null : { planId, phaseId, taskId };
+}
+
+/**
+ * 커밋 메시지의 마지막 trailer 블록에 있는 trailer 줄들이다. Git이 기본 설정에서 %(trailers:only,unfold)로 고르는 것과 같다. 이어 쓴 줄은 한 줄로 잇는다.
+ * - 가위표 줄부터의 글과, 끝의 주석(`#`)·빈 줄·옛 충돌 목록은 메시지로 보지 않는다.
+ * - 첫 문단은 제목이라 trailer가 아니다(앞에 빈 줄이 없다). 마지막 문단의 줄이 모두 trailer이거나, Git이 만든 줄이 있고 trailer가 4분의 1 이상이면 그 문단이 블록이다.
+ */
+function messageTrailers(message) {
+  const blank = line => /^[ \t\r]*$/.test(line), trailer = line => /^[A-Za-z0-9-]+[ \t]*:/.test(line);
+  const lines = message.split('\n');
+  lines.splice(0, Math.max(0, lines.findIndex(line => !blank(line))));
+  const cut = lines.findIndex(line => /^# -{24} >8 -{24}\r?$/.test(line)), limit = cut < 0 ? lines.length : cut;
+  let ignored = 0, conflicts = false;
+  for (let index = 0; index < limit; index++) {
+    const line = lines[index];
+    if (line === 'Conflicts:') conflicts = true;
+    if (line === '' || line.startsWith('#') || line === 'Conflicts:') ignored ||= index;
+    else if (ignored && !(conflicts && line.startsWith('\t'))) { ignored = 0; conflicts = false; }
+  }
+  const end = ignored || limit;
+  let first = end, trailers = 0, others = 0, indented = 0, generated = false, started = false;
+  for (let index = end - 1; index >= 0; index--) {
+    const line = lines[index];
+    if (line.startsWith('#')) { others += indented; indented = 0; }
+    else if (blank(line)) {
+      if (!started) continue;
+      others += indented;
+      if (generated && trailers * 3 >= others || trailers && !others) first = index + 1;
+      break;
+    } else {
+      started = true;
+      const made = /^(?:Signed-off-by: |\(cherry picked from commit )/.test(line);
+      if (made || trailer(line)) { trailers++; indented = 0; generated ||= made; }
+      else if (/^[ \t\r]/.test(line)) indented++;
+      else { others += indented + 1; indented = 0; }
+    }
+  }
+  const found = [];
+  let open = false;
+  for (const line of lines.slice(first, end)) {
+    if (open && /^[ \t\r]/.test(line)) found.push(`${found.pop()} ${line.trimStart()}`);
+    else if ((open = trailer(line))) found.push(line);
+  }
+  // CRLF로 쓴 메시지의 CR도 값이 아니다.
+  return found.map(line => line.trimEnd());
 }
 
 /** 커밋의 부모 커밋 ID들이다. */
@@ -6838,9 +6920,13 @@ function remember(map, name, make) {
 // 심사 한 번 동안만 쓰는 판독값(출처 공간, 루트의 커밋하지 않은 경로 등)의 자리다. env.judged를 비우면 함께 다시 읽는다.
 const judgeReads = Symbol('judgeReads');
 const readsOf = env => remember(env.judged, judgeReads, () => new Map());
-/** 심사 결과만 지운다. env.fixed에 보류를 더한 뒤 다시 심사할 때 쓴다. 이번 심사에서 읽은 값은 그대로 쓴다. */
-function forgetJudged(env) {
+/**
+ * 심사 결과만 지운다. env.fixed에 보류를 더한 뒤 다시 심사할 때 쓴다. 이번 심사에서 읽은 값은 그대로 쓴다. own이면 Task마다 따로 본 것(ownJudgement)도
+ * 지운다. 시간 제한으로 보류한 결과가 늘면 그 결과를 기다려야 하는 Task의 답이 달라지기 때문이다.
+ */
+function forgetJudged(env, own = false) {
   for (const name of [...env.judged.keys()]) if (name !== judgeReads) env.judged.delete(name);
+  if (own) for (const name of [...readsOf(env).keys()]) if (name.startsWith('own ')) readsOf(env).delete(name);
 }
 // 커밋 ID로 정해져 바뀌지 않는 Git 사실의 자리다. 요청 하나 동안 같은 커밋을 다시 묻지 않는다.
 const factsOf = env => env.cache.commits ??= new Map();
@@ -6977,47 +7063,69 @@ function rootContract(env, key) {
 const isInside = (env, commit) => [env.tip, env.base].some(at => at !== null && holdsCommit(env, commit, at));
 
 /**
- * 통합 위치와 기준 브랜치에 없고 commit에 든 이력에서, 그 Task의 trailer가 있는 커밋들이다: {commit, parents(부모 수)}. above가 있으면 그 커밋에 든
- * 것은 뺀다. 이런 커밋이 많아도 Git을 한 번만 실행한다. 메시지는 UTF-8이 아닐 수 있어 대체 문자로 읽고, 키와 글자 그대로 비교한다.
+ * 통합 위치와 기준 브랜치에 없고 commit에 든 이력에서, 그 Task의 trailer가 있는 커밋들이다: {commit, parents(부모 수), encoded(Git이 UTF-8로 옮긴
+ * 메시지에서도 그런지)}. above가 있으면 그 커밋에 든 것은 뺀다. 키는 글자 그대로 비교한다.
  */
 function taskCommits(env, key, commit, above = null) {
-  const result = spawnGit(env.project, ['rev-list', '--no-commit-header', '--encoding=UTF-8', `--format=%x00%H %P%x00${trailerFormat}`, '-F',
-    `--grep=${key.taskId}`, commit, '--not', ...[env.tip, env.base, above].filter(Boolean)], undefined, gitTimeout);
-  if (result.error || result.status !== 0) throw fail('git-error');
-  // 커밋마다 `<커밋> <부모들>`과 trailer 줄들이 NUL로 나뉘어 있다.
-  const fields = result.stdout.toString('utf8').split('\0').slice(1);
-  const found = [];
-  for (let index = 0; index < fields.length; index += 2) {
-    const [oid, ...parents] = fields[index].split(' ').filter(Boolean);
-    if (trailersName(fields[index + 1], key)) found.push({ commit: oid, parents: parents.length });
-  }
-  return found;
+  const found = namedCommits(env.project, ['-F', `--grep=${key.taskId}`, commit, '--not', ...[env.tip, env.base, above].filter(Boolean)]);
+  return [...found].filter(([, { keys }]) => keys.some(named => sameTask(named, key)))
+    .map(([oid, { parents, encoded }]) => ({ commit: oid, parents, encoded: sameTask(encoded, key) }));
 }
 
 /**
  * 커밋 없는 완료(Task 변경 없음)에서 통합할 커밋이다. 코드가 그대로이므로 앞 완료의 커밋이다. 그 Task로 받은 커밋 가운데 통합 위치와 기준 브랜치에
  * 없고 공간 브랜치(tip)에 남은 가장 늦은 것이며, 사용자가 확인한 커밋이 그 위에 있으면 그 커밋까지다(병합 커밋만으로 충돌을 푼 경우).
- * 없으면 null이다. 알리지 않으면 통합에서 빠질 커밋이 더 있으면 사유로 둔다.
+ * 없으면 null이다. 통합에서 빠질 커밋이 더 있으면 모두 사유로 둔다. 그것들을 모두 담은 커밋을 확인받으면 언제나 그 커밋을 고르므로 풀린다.
  */
 function earlierCommit(env, item, tip, reasons) {
-  const here = commit => tip !== null && holdsCommit(env, commit, tip);
+  // 브랜치의 이력을 먼저 읽어 읽지 못하면 git-error로 멈춘다. 그런 이력에서는 들어 있는 커밋도 없다는 답이 나온다.
+  if (tip !== null) commitsBeyond(env, tip, ...[env.tip, env.base].filter(Boolean));
+  const left = commit => tip !== null && holdsCommit(env, commit, tip) && !isInside(env, commit);
   const lastOf = receipts => receipts.length ? latestReceipt(receipts).commitOid : null;
   const received = receiptsOf(env, item.key).filter(({ commitOid }) => commitOid !== null);
-  const confirmed = item.confirmed?.commits ?? [];
+  // 받은 확인은 적은 순서대로이고 기록한 확인은 글자 순이다. start와 finish가 같은 커밋을 고르게 글자 순으로 본다.
+  const confirmed = sortedTexts(item.confirmed?.commits ?? []);
   // 마지막으로 받은 커밋이 이미 들어가지도 않았고 브랜치에도 없으면 이력을 다시 만들었거나 뺀 것이다. 사용자가 확인했으면 넘어간다. 그보다 먼저
   // 받은 커밋은 마지막 커밋으로 대체된 것이라 보지 않는다.
   const last = lastOf(received);
-  if (last !== null && !here(last) && !isInside(env, last) && !confirmed.includes(last)) reasons.add('commit-changed', { values: [last] });
+  if (last !== null && !left(last) && !isInside(env, last) && !confirmed.includes(last)) reasons.add('commit-changed', { values: [last] });
   if (tip === null) return null;
-  const left = commit => here(commit) && !isInside(env, commit);
   let target = lastOf(received.filter(({ commitOid }) => left(commitOid)));
   for (const commit of confirmed) {
     if (left(commit) && (target === null || holdsCommit(env, target, commit))) target = commit;
   }
-  // 수집하기 전에 다시 완료했거나 이력을 다시 만들었으면, 받지 않은 그 Task의 커밋이 브랜치에 남아 있을 수 있다.
-  const values = taskCommits(env, item.key, tip, target).map(({ commit }) => commit).filter(commit => !receivedIndex(env).commits.has(commit));
+  // 받았거나 확인받은 커밋이 target에 들지 않으면(갈라진 이력) 빠진다. 받은 것끼리는 뒤 커밋에 든 앞 커밋을 따로 알리지 않는다.
+  const dropped = commit => left(commit) && (target === null || !holdsCommit(env, commit, target));
+  const values = [...confirmed.filter(dropped), ...outermost(env, received.map(({ commitOid }) => commitOid).filter(dropped)),
+    // 수집하기 전에 다시 완료했거나 이력을 다시 만들었으면, 받지 않은 그 Task의 커밋도 브랜치에 남아 있을 수 있다.
+    ...taskCommits(env, item.key, tip, target).map(({ commit }) => commit).filter(commit => !receivedIndex(env).commits.has(commit))];
   if (values.length) reasons.add('unapproved-commit', { values });
   return target;
+}
+
+/** 커밋들 가운데 다른 것에 들어 있지 않은 것들이다. */
+function outermost(env, commits) {
+  const distinct = [...new Set(commits)];
+  if (distinct.length < 2) return distinct;
+  const result = git(env.project, ['merge-base', '--independent', ...distinct]);
+  if (result.status !== 0) throw fail('git-error');
+  return result.stdout.split('\n').filter(Boolean);
+}
+
+/**
+ * 그 브랜치가 없음을 확인했는지다. commitOf는 없는 브랜치와 읽지 못한 브랜치를 가르지 못한다. symbolic-ref가 읽기 오류(exit 128)로 끝나지 않고
+ * 브랜치 목록에도 없어야 없는 브랜치다. 목록은 읽을 수 없는 폴더를 말없이 빼고, symbolic-ref는 없는 커밋을 가리키는 브랜치를 알리지 않는다. 목록에
+ * 대소문자만 다른 이름이 있으면, 대소문자를 무시하는 폴더에서 Git이 이 브랜치를 그 이름으로 옮겨 적은 것일 수 있다(pack-refs). Git이 답하지 못하면
+ * 확인하지 못한 것이다.
+ */
+function branchMissing(project, branch) {
+  try {
+    return git(project, ['symbolic-ref', '--quiet', `refs/heads/${branch}`]).status === 1 &&
+      !localBranches(project).some(name => samePath(name, branch));
+  } catch (caught) {
+    if (!resultFailure(caught)) throw caught;
+    return false;
+  }
 }
 
 /** 심사 1·2다. 통합할 것이 없으면 true를 돌려준다. 걸리면 사유를 더한다. 커밋 없는 완료면 item.target을 앞 완료의 커밋으로 바꾼다. */
@@ -7026,9 +7134,21 @@ function sourceHolds(env, item, reasons) {
   if (received.code) { reasons.add(received.code); return false; }
   const source = integrationSource(env, item.space);
   if (sameTask(source.session, item.key)) { reasons.add('session-active'); return false; }
-  const tip = remember(readsOf(env), `branch ${item.space.branch}`, () => commitOf(env.project, `refs/heads/${item.space.branch}`));
+  const { branch } = item.space, tip = remember(readsOf(env), `branch ${branch}`, () => commitOf(env.project, `refs/heads/${branch}`));
   if (!received.value.integrationRequired) {
-    item.target = earlierCommit(env, item, tip, reasons);
+    // 브랜치에서 남은 커밋을 확인할 수 없으면 통합할 것이 없다고 보지 않는다. 브랜치가 없는 것과 읽지 못하는 것은 푸는 방법이 다르다.
+    if (tip === null) {
+      const missing = remember(readsOf(env), `missing ${branch}`, () => branchMissing(env.project, branch));
+      reasons.add(missing ? 'commit-changed' : 'git-error', { values: [branch] });
+      if (!missing) return false;
+    }
+    try { item.target = earlierCommit(env, item, tip, reasons); }
+    catch (caught) {
+      if (!resultFailure(caught)) throw caught;
+      // 브랜치의 이력을 읽지 못해 통합할 커밋을 정하지 못했다. 어느 브랜치인지 알린다.
+      reasons.add(caught.reason, { values: [branch] });
+      return false;
+    }
     return item.target === null && reasons.state() === 'ready';
   }
   if (item.target === null) { reasons.add('no-commit'); return false; }
@@ -7039,12 +7159,17 @@ function sourceHolds(env, item, reasons) {
   return false;
 }
 
-/** 심사 3이다. key(기본은 이 결과의 Task)와, 선행을 거슬러 이어지는 이 묶음 Task의 받은 결과가 루트의 지금 계약으로 만든 것인지 본다. */
-function designHolds(env, item, reasons, first = item.key) {
+/**
+ * 심사 3이다. first(기본은 이 결과의 Task)와, 선행을 거슬러 이어지는 이 묶음 Task의 받은 결과가 루트의 지금 계약으로 만든 것인지 본다. 받은 결과를 읽지
+ * 못한 선행에서는 더 거슬러 가지 못하므로 item.unread에 그 사유와 함께 둔다(unreadHolds). later면(alongHolds) 이 Task와 first 사이의 선행은 결과를
+ * 보지 않고 더 거슬러 간다.
+ */
+function designHolds(env, item, reasons, first = item.key, later = false) {
   const seen = new Set();
   const visit = key => {
     if (seen.has(taskText(key)) || !batchTask(env, key)) return;
     seen.add(taskText(key));
+    if (later && key !== first && followsTask(env, key, item.key)) return rootContract(env, key).after.forEach(visit);
     const latest = latestOf(env, key);
     // 아직 받지 않은 선행은 심사 4가 알린다.
     if (!latest) return;
@@ -7052,8 +7177,9 @@ function designHolds(env, item, reasons, first = item.key) {
     if (!contract) { reasons.add('contract-unreadable', { keys: [key] }); return; }
     const received = receivedResult(env, key);
     if (received.code) {
-      // 통합하지 않은 선행의 출처 문제는 그 선행의 심사가 알린다. 통합한 선행은 다시 심사하지 않으므로 여기서 알린다.
+      // 통합한 선행은 다시 심사하지 않으므로 여기서 알린다. 통합하지 않은 선행은 이 결과가 기다리는 Task가 없을 때 알린다.
       if (env.records.get(latest.resultId)?.state === 'integrated') reasons.add(received.code, { keys: [key] });
+      else item.unread.push({ code: received.code, key });
       return;
     }
     if (received.value.contractHash !== contract.hash) reasons.add('contract-changed', { keys: [key] });
@@ -7063,38 +7189,62 @@ function designHolds(env, item, reasons, first = item.key) {
 }
 
 /**
- * 아직 통합하지 않은 묶음 안 선행과의 순서다: waits(선행이 먼저), missing(이 커밋에 선행의 완료가 없다), null(기다리지 않는다).
- * 커밋 없이 다시 완료한 선행의 커밋이 이 커밋에 들어 있으면 함께 들어간다(alongHolds가 그 선행을 본다). 그 선행이 보류 중이면 기다린다.
+ * 아직 통합하지 않은 묶음 안 선행과의 순서다: waits(선행이 먼저), missing(이 커밋에 선행의 완료가 없다), along(선행도 함께 들어간다), level(along
+ * 가운데 통합할 커밋이 같은 선행), null(기다리지 않는다).
+ * 커밋 없이 다시 완료한 선행의 커밋이 이 커밋에 들어 있으면 함께 들어간다. 그 커밋이 누구의 것이든 alongHolds가 그 선행을 본다. 그 선행이 보류 중이면
+ * 기다린다. 이 요청에서 시간 제한으로 보류된 것도 그렇다(ranOut).
  * 선행의 커밋이 이 커밋을 포함하면 선행이 이 커밋 뒤에 다시 완료된 것이라 이 커밋이 먼저 들어가야 한다. 그때는 선행의 앞 완료가 이 커밋에
- * 있어야 한다. 받지 않은 앞 완료는 커밋의 trailer로 찾는다(심사 5가 따로 확인한다). Task 커밋은 부모가 하나이므로 병합 커밋은 세지 않는다. 이
- * 결과가 커밋 없는 완료면 먼저 넣지 않고 그 선행과 함께 들어간다. 이렇게 기다리는 쪽을 정하므로 서로 기다리는 일이 없다.
+ * 있어야 한다. 받지 않은 앞 완료는 커밋의 trailer로 찾는다(심사 5가 따로 확인한다). Task 커밋은 부모가 하나이므로 병합 커밋은 세지 않고, Git이 옮긴
+ * 메시지에서 읽을 수 없는 커밋은 알리기만 하고 앞 완료로 치지 않는다. 이 결과가 커밋 없는 완료면 먼저 넣지 않고 그 선행과 함께 들어간다.
+ * 두 결과 사이에서는 이렇게 기다리는 쪽이 정해진다. 그러나 함께 들어가는 Task의 선행도 기다리므로(alongHolds) 셋 이상이면 서로 기다릴 수 있다. 앞
+ * Task를 뒤 Task의 커밋 위에서 새 커밋으로 다시 완료하고, 그 뒤 Task의 다른 선행도 앞 Task를 기다리는 새 커밋으로 다시 완료한 경우와, 뒤 Task에 확인받은
+ * 커밋을 그 앞 Task 둘이 저마다 담은 경우다. 한쪽 공간에서 다른 쪽의 새 커밋을 병합하고 새 커밋으로 다시 완료해야 풀린다(worktrees.md의 통합 심사 4).
  */
 function predecessorOrder(env, item, key) {
   const { state, target, committed } = openResult(env, key);
   if (state === 'integrated' || state === 'not-required') return null;
   if (target === null) return 'waits';
-  if (!committed && state === null && holdsCommit(env, target, item.target)) return null;
+  if (!committed && state === null && holdsCommit(env, target, item.target)) {
+    return target === item.target ? 'level' : ranOut(env, key) ? 'waits' : 'along';
+  }
   if (!item.committed || target === item.target || !holdsCommit(env, item.target, target)) return 'waits';
   const latest = latestOf(env, key);
   const earlier = receiptsOf(env, key).some(receipt => receipt !== latest && (receipt.commitOid === null || holdsCommit(env, receipt.commitOid, item.target)));
-  return earlier || taskCommits(env, key, item.target).some(({ parents }) => parents === 1) ? null : 'missing';
+  return earlier || taskCommits(env, key, item.target).some(({ parents, encoded }) => parents === 1 && encoded) ? null : 'missing';
 }
 
-/** 심사 4다. 선행은 루트의 지금 계약에서 푼다. 먼저 통합돼야 하는 이 묶음의 선행은 item.waits에 둔다. */
-function predecessorHolds(env, item, reasons, first = item.key) {
-  for (const key of rootContract(env, first).after) {
-    if (sameTask(key, item.key)) continue;
+/** 함께 들어가는 Task를 한 번만 더하고, 더했는지 답한다. alongHolds가 item.along을 차례로 보는 동안에도 더할 수 있다. */
+function joinAlong(item, key) {
+  return !item.along.some(other => sameTask(other, key)) && Boolean(item.along.push(key));
+}
+
+/**
+ * 심사 4다. 선행은 루트의 지금 계약에서 푼다. 먼저 통합돼야 하는 이 묶음의 선행은 item.waits에, 함께 들어가는 선행은 item.along에 둔다. later면(alongHolds)
+ * 이 Task와 first 사이의 선행은 기다리지 않고, 그 선행의 선행을 이어서 본다. 사이의 선행이 기다리지 않아도 되는 상태면(predecessorOrder의 null) 더 보지
+ * 않는다.
+ */
+function predecessorHolds(env, item, reasons, first = item.key, later = false) {
+  const keys = [...rootContract(env, first).after];
+  const look = key => {
+    if (sameTask(key, item.key)) return;
     if (batchTask(env, key)) {
       const order = predecessorOrder(env, item, key);
-      if (order === 'waits') item.waits.push(key);
-      else if (order === 'missing') reasons.add('after-missing', { keys: [key] });
-      continue;
+      if (order !== null && later && followsTask(env, key, item.key)) {
+        keys.push(...rootContract(env, key).after.filter(before => !keys.some(known => sameTask(known, before))));
+        return;
+      }
+      if (order === 'missing') reasons.add('after-missing', { keys: [key] });
+      if (order === 'waits' || order === 'level') item[order].push(key);
+      if (order === 'along' || order === 'level') joinAlong(item, key);
+      return;
     }
     const { task } = locateTask(env.memory, key, env.cache);
     const evidence = task?.status === 'done' ? completionEvidence(env.project, task) : null;
     const reached = evidence && (evidence.commit === null || [item.target, env.tip].some(commit => holdsCommit(env, evidence.commit, commit)));
     if (!reached) reasons.add('after-missing', { keys: [key] });
-  }
+  };
+  // Git이 선행 하나의 이력을 읽지 못해도 나머지를 본다. 그래야 계약에 적은 순서와 관계없이 답이 같다.
+  for (const key of keys) checkResult(() => look(key), env, item, reasons);
 }
 
 /**
@@ -7102,6 +7252,13 @@ function predecessorHolds(env, item, reasons, first = item.key) {
  * 기록하고(recordTimeouts) 모두 출력에 알린다(showTimeouts).
  */
 const noteTimeout = (env, { key, resultId }, state, detail) => env.timeouts.push({ key, resultId, state, reason: reasonOf('merge-timeout', detail) });
+/** 이 요청에서 이 Task의 결과를 보류한 시간 제한이다. 없으면 undefined다. */
+const heldTimeout = (env, key) => env.timeouts.find(note => note.state === 'held' && sameTask(note.key, key));
+/**
+ * 이 요청에서 시간 제한으로 보류한 결과인지다. 그 뒤 다른 Task를 기다리게 된 결과는 아니다. 다음 start가 앞서 보류된 것을 보는 것과 같은 답을 낸다. 아직
+ * 심사하지 않은 결과는 이것을 물으려고 심사하지 않는다(뒤 Task만 지정한 요청은 지금처럼 앞 Task의 병합을 대조하지 않는다).
+ */
+const ranOut = (env, key) => Boolean(heldTimeout(env, key)) && ownJudgement(env, key).reasons.some(({ code }) => code === 'merge-timeout');
 
 /** 병합 커밋의 두 부모를 자동 병합한 내용이다. 한 결과의 대조는 모두 합쳐 남은 시간(item의 left 값, ms) 안에 한다. */
 function autoMerge(env, item, parents, left) {
@@ -7151,27 +7308,83 @@ function otherOrder(env, item, key, commit) {
 
 /**
  * 심사 5다. 통합 위치와 기준 브랜치에 없는 커밋마다 근거를 찾는다. 받아들인 변경은 item.changes에 {key(받은 커밋의 Task 또는 null), paths()}로,
- * 먼저 통합돼야 하는 Task는 item.waits에, 커밋 없이 다시 완료돼 함께 들어가는 Task는 item.along에 둔다.
- * 오래 걸릴 수 있는 병합 대조는 다른 커밋이 모두 통과하고 기다릴 Task가 없을 때만 한다.
+ * 먼저 통합돼야 하는 Task는 item.waits에, 커밋 없이 다시 완료돼 함께 들어가는 Task는 item.along에 둔다. 확인받은 커밋도 어느 Task의 것인지 알면 그
+ * Task의 순서를 받은 커밋과 같이 본다. 다만 확인 기록으로 찾은 Task가 이 Task의 뒤 Task면 그 통합을 기다리지 않고 item.later에 둔다(alongHolds). 결과를 받지 않은 Task는
+ * 순서를 정할 수 없어 뺀다. Git의 자동 병합과 대조할 병합은 item.merges에 둔다
+ * (mergeHolds).
  */
 function rangeHolds(env, item, reasons) {
   const listed = git(env.project, ['rev-list', '--no-commit-header', '--format=%H %T %P', item.target, '--not', ...[env.tip, env.base].filter(Boolean)]);
   if (listed.status !== 0) throw fail('git-error');
-  const merges = [];
+  // Git이 Task 하나의 이력을 읽지 못해도 나머지의 순서를 정한다. 그래야 등록 순서와 관계없이 답이 같다.
+  const order = (key, commit, later = false) => checkResult(() => {
+    const place = otherOrder(env, item, key, commit);
+    if (place && later) item.later.push(key);
+    else if (place === 'along') joinAlong(item, key);
+    else if (place && !item.waits.some(other => sameTask(other, key))) item.waits.push(key);
+  }, env, item, reasons);
+  const confirmed = [];
   for (const line of listed.stdout.split('\n').filter(Boolean)) {
     const [commit, tree, ...parents] = line.trimEnd().split(' ');
     const key = receivedIndex(env).commits.get(commit);
     if (key && parents.length === 1) {
-      const order = otherOrder(env, item, key, commit);
-      if (order && !item[order].some(other => sameTask(other, key))) item[order].push(key);
+      order(key, commit);
       item.changes.push({ key, paths: () => changedOnce(env, parents[0], commit) });
     } else if (parents.length && item.confirmed?.commits.includes(commit)) {
+      confirmed.push(commit);
       item.changes.push({ key: null, paths: () => confirmedPaths(env, item, commit, parents) });
-    } else if (parents.length === 2) merges.push({ commit, tree, parents });
+    } else if (parents.length === 2) item.merges.push({ commit, tree, parents });
     else reasons.add('unapproved-commit', { values: [commit] });
   }
-  if (reasons.state() !== 'ready' || item.waits.length) return;
-  for (const { commit, tree, parents } of merges) {
+  for (const { key, commit } of trailerOwners(env, confirmed)) if (latestOf(env, key)) order(key, commit);
+  for (const { key, commit } of recordOwners(env, item, [...confirmed, ...item.merges.map(({ commit }) => commit)])) {
+    order(key, commit, followsTask(env, key, item.key));
+  }
+}
+
+/** 확인받은 커밋의 trailer가 적은 이 묶음의 Task와 그 커밋들이다: {key, commit}. */
+function trailerOwners(env, commits) {
+  if (!commits.length) return [];
+  const named = namedCommits(env.project, ['--no-walk', ...commits]);
+  return commits.flatMap(commit => named.get(commit).keys.filter(key => batchTask(env, key)).map(key => ({ key, commit })));
+}
+
+/**
+ * 커밋 없는 완료가 가장 늦은 결과이고 그 결과에도 이 커밋들을 확인받은 다른 Task와 그 커밋들이다: {key, commit}. trailer가 없거나 다른 Task를
+ * 적었거나 자동 병합이어도 그 Task의 보류와 선행을 지나치지 않게 한다. 둘 다 아니면(이 결과에만 확인받은 손 병합 등) 어느 Task의 것인지 알 수 없다.
+ */
+function recordOwners(env, item, commits) {
+  if (!commits.length) return [];
+  return batchKeys(env.batch).filter(key => !sameTask(key, item.key) && latestOf(env, key)?.commitOid === null)
+    .flatMap(key => commits.filter(commit => openResult(env, key).confirmed?.commits.includes(commit)).map(commit => ({ key, commit })));
+}
+
+/** 루트의 지금 계약에서 선행을 거슬러 가면 other가 나오는 Task인지다. 계약을 읽지 못한 Task에서는 더 거슬러 가지 않는다. */
+function followsTask(env, key, other) {
+  const seen = new Set();
+  const visit = from => {
+    if (seen.has(taskText(from)) || !batchTask(env, from)) return false;
+    seen.add(taskText(from));
+    return (rootContract(env, from)?.after ?? []).some(before => sameTask(before, other) || visit(before));
+  };
+  return visit(key);
+}
+
+/** 기다리는 Task가 없는 결과에, 읽지 못한 선행(designHolds의 item.unread)의 사유를 그 선행의 키와 함께 둔다. 기다리는 결과는 기다린다고만 알린다. */
+function unreadHolds(env, item, reasons) {
+  if (!item.waits.length) for (const { code, key } of item.unread) reasons.add(code, { keys: [key] });
+}
+
+/**
+ * 심사 5의 병합 대조다. 병합 커밋이 두 부모를 자동 병합한 것과 같은지 본다. 오래 걸릴 수 있어 이 결과와 함께 들어가는 Task의 1~5를 모두 통과하고 기다릴
+ * Task가 없을 때만 한다. 이 요청에서 이미 시간 제한에 걸린 결과는 다시 대조하지 않는다.
+ * 통합할 커밋이 같은 선행(item.level)은 서로의 이력이 같아 먼저 볼 쪽을 정할 수 없다. 이 결과의 대조를 먼저 하고, 통과했는데 그 선행이 시간 제한으로 보류돼
+ * 있으면 기다린다.
+ */
+function mergeHolds(env, item, reasons) {
+  const noted = heldTimeout(env, item.key);
+  if (noted) return void reasons.add('merge-timeout', noted.reason);
+  for (const { commit, tree, parents } of item.merges) {
     try {
       const merged = autoMerge(env, item, parents, 'mergeLeft');
       if (!merged.clean || merged.tree !== tree) reasons.add('unapproved-commit', { values: [commit] });
@@ -7183,29 +7396,39 @@ function rangeHolds(env, item, reasons) {
       return;
     }
   }
+  if (reasons.state() === 'ready') item.waits.push(...item.level.filter(key => ranOut(env, key)));
 }
 
 /**
- * 함께 들어가는 Task(item.along)도 설계와 선행을 본다. 출처나 커밋을 확인하지 못한 Task는 item.waits에 둔다. 앞서 검증에서 보류된 Task(kept)는
- * 기다리지 않는다. 이 커밋이 그 원인을 고친 것일 수 있고, 후보를 검증할 때 그 Task의 완료 조건도 확인하기 때문이다(worktrees.md의 통합 검증 2).
- * 그 Task의 심사 결과에는 보류 사유만 있으므로, 출처와 커밋을 지금 다시 보고 걸리면 그 사유를 그 Task의 키와 함께 이 결과에 둔다.
+ * 함께 들어가는 Task(item.along)도 설계와 선행을 본다. 출처나 커밋을 확인하지 못한 Task는 item.waits에 둔다. 앞서 검증이나 시간 제한으로 보류된
+ * Task(kept)는 기다리지 않는다. 검증에서 걸린 원인은 이 커밋이 고친 것일 수 있고 후보를 검증할 때 그 Task의 완료 조건도 확인하며(worktrees.md의 통합
+ * 검증 2), 끝나지 않은 병합은 이 결과를 심사하고 후보를 만들 때 다시 해 보기 때문이다. 이 결과나 함께 들어가는 Task의 선행이면 predecessorOrder가 기다리게
+ * 한다. 보류된 Task의 심사 결과에는 보류 사유만 있으므로, 출처와 커밋을 지금 다시 보고 걸리면 그 사유를 그 Task의 키와 함께 이 결과에 둔다.
+ * 확인 기록으로만 찾은 뒤 Task(item.later)는 이 Task가 먼저 들어가야 그 사이의 선행이 들어갈 수 있으므로, 그 선행을 기다리면 서로 기다린다. 그래서 그
+ * 선행만 빼고 본다. 다른 근거로도 찾은 뒤 Task는 온전히 봐야 하므로, 나머지를 모두 본 뒤에 남은 것만 그렇게 본다.
+ * 하나에서 걸려도 나머지를 보고 사유를 합친다. 그래야 등록 순서와 관계없이 답이 같다.
  */
 function alongHolds(env, item, reasons) {
-  for (const key of item.along) {
-    const other = openResult(env, key);
+  const rest = [...item.later];
+  for (let at = 0; ; at++) {
+    let later = false;
+    while (at === item.along.length && rest.length) later = joinAlong(item, rest.shift());
+    if (at === item.along.length) return;
+    const key = item.along[at];
+    const other = openResult(env, key), found = integrationReasons();
     if (other.kept) {
-      const found = integrationReasons();
-      checkResult(sourceHolds, env, { ...other }, found);
-      for (const { code, paths, values } of found.list()) reasons.add(code, { keys: [key], paths, values });
-      if (reasons.state() !== 'ready') return;
+      const own = integrationReasons();
+      checkResult(sourceHolds, env, { ...other }, own);
+      for (const { code, paths, values } of own.list()) found.add(code, { keys: [key], paths, values });
     } else if (other.state !== null) {
       item.waits.push(key);
       continue;
     }
     // 심사 4는 계약을 읽을 수 있을 때만 본다(designHolds가 확인한다).
-    designHolds(env, item, reasons, key);
-    if (reasons.state() !== 'ready') return;
-    predecessorHolds(env, item, reasons, key);
+    for (const holds of [designHolds, predecessorHolds]) {
+      if (found.state() === 'ready') checkResult(() => holds(env, item, found, key, later), env, item, found);
+    }
+    for (const reason of found.list()) reasons.add(reason.code, reason);
   }
 }
 
@@ -7344,7 +7567,11 @@ function openResult(env, key) {
       // 커밋 없는 완료의 커밋이 그동안 통합 위치나 기준 브랜치에 들어갔으면 앞의 보류는 끝난 것이다. 읽지 못하면 그 사유를 더하고 보류를 그대로 둔다.
       const held = { ...item, target: record.targetOid }, unread = integrationReasons();
       const entered = !item.committed && held.target !== null && checkResult(() => isInside(env, held.target), env, held, unread);
-      if (!entered) return { ...held, state: record.state, reasons: [...unread.list(), ...record.reasons], kept: true };
+      if (!entered) {
+        // isInside는 저장소에서 읽을 수 없는 커밋을 들어 있지 않은 것으로 보므로, 보류된 커밋 자신을 읽을 수 있는지 따로 본다.
+        if (held.target !== null && commitOf(env.project, held.target) !== held.target) unread.add('git-error', { values: [held.target] });
+        return { ...held, state: record.state, reasons: [...unread.list(), ...record.reasons], kept: true };
+      }
     }
     const reasons = integrationReasons();
     if (checkResult(sourceHolds, env, item, reasons)) return { ...item, state: 'not-required' };
@@ -7354,20 +7581,38 @@ function openResult(env, key) {
 
 /**
  * 심사 1~7에서 이 Task만으로 정해지는 것이다. 먼저 통합돼야 하는 이 묶음의 Task는 waits에, 함께 들어가는 Task는 along에 있고, state와 reasons는
- * waits를 뺀 것이다.
+ * waits를 뺀 것이다. 기다릴지를 먼저 정하고, 오래 걸릴 수 있는 병합 대조는 기다릴 Task가 없을 때만 한다.
  */
 function ownJudgement(env, key) {
   return remember(readsOf(env), `own ${taskText(key)}`, () => {
-    const item = { ...openResult(env, key), changes: [], waits: [], along: [], mergeLeft: env.mergeLimit,
-      confirmedLeft: Math.min(env.mergeLimit, confirmedLimit) };
+    const item = { ...openResult(env, key), ...judgedParts(), mergeLeft: env.mergeLimit, confirmedLeft: Math.min(env.mergeLimit, confirmedLimit) };
     if (item.state !== null) return item;
     const reasons = integrationReasons();
-    for (const holds of [designHolds, predecessorHolds, rangeHolds, alongHolds, scopeHolds, rootHolds]) {
+    const stopped = [designHolds, predecessorHolds, rangeHolds, alongHolds, unreadHolds, mergeHolds, scopeHolds, rootHolds].find(holds => {
       checkResult(holds, env, item, reasons);
-      if (reasons.state() !== 'ready' || item.waits.length) break;
-    }
+      return reasons.state() !== 'ready' || item.waits.length;
+    });
+    // 다른 사유로 먼저 멈췄어도 읽지 못한 선행을 함께 알린다. 심사 3에서 멈췄으면 기다릴 Task가 있는지 아직 모르므로 알리지 않는다.
+    if ([predecessorHolds, rangeHolds, alongHolds].includes(stopped)) unreadHolds(env, item, reasons);
     return { ...item, state: reasons.state(), reasons: reasons.list() };
   });
+}
+/** 심사 3~5가 채우는 목록들이다. */
+const judgedParts = () => ({ unread: [], waits: [], level: [], along: [], later: [], changes: [], merges: [] });
+
+/**
+ * judge의 답이다. 그동안 시간 제한으로 보류한 결과가 늘었으면 다시 심사한다. 그 보류를 기다려야 하는 결과를 먼저 심사했을 수 있기 때문이다. 그래서 어느
+ * Task부터 심사해도 답이 같다. 이미 걸린 결과는 다시 대조하지 않으므로(mergeHolds) Task 수만큼만 되풀이한다.
+ */
+function judgeSettled(env, judge) {
+  const held = () => env.timeouts.filter(({ state }) => state === 'held');
+  for (;;) {
+    const before = held().length, found = judge();
+    // 그 결과들의 행은 곧 기록하므로(recordTimeouts) 여기서 함께 심사해 둔다.
+    for (const { key } of held()) judgeIntegration(env, key);
+    if (held().length === before) return found;
+    forgetJudged(env, true);
+  }
 }
 
 /** 보류됐거나, 먼저 통합돼야 하는 Task를 거슬러 가면 보류된 것이 있는지다. 이미 본 Task(seen, 처음에는 묻는 Task)로 돌아오는 것은 세지 않는다. */
@@ -7844,16 +8089,18 @@ const resultRow = (batchId, { key, workspaceId, resultId, state, reasons }) => (
 
 /**
  * 병합이 시간 제한에 걸려 보류한 결과를 먼저 기록한다. 아래에서 멈춰도 다음 요청이 오래 걸린 대조를 되풀이하지 않는다. 요청이 고른 Task가 아니어도
- * (다른 Task가 보류됐는지 보다가 심사했다) 기록한다. 이 요청이 앞의 시도를 마친 뒤 다시 심사할 때도 그 결과를 그대로 쓴다.
+ * (다른 Task가 보류됐는지 보다가 심사했다) 기록한다. 이 요청이 뒤에서 다시 심사할 때도 적어 둔 것을 쓰고 다시 대조하지 않는다(mergeHolds).
+ * 그 뒤 보류된 다른 Task를 기다리게 된 결과는 시간 제한으로 보류된 것이 아니다. 기다린다고 기록하고, 그 병합에서 남은 파일만 알린다.
  * 반영을 마치는 중인 시도의 기록은 그 시도를 닫을 때 쓴다. 여기서 targetOid를 바꾼 채 끊기면 다음 요청이 통합할 커밋이 달라진 것을 모른다.
  */
 function recordTimeouts(ctx, work) {
-  const held = work.judge.timeouts.filter(({ state }) => state === 'held');
-  for (const { key } of held) {
-    const row = judgeIntegration(work.judge, key), old = ctx.records.get(row.resultId);
-    work.judge.fixed.set(taskText(key), row);
+  const { judge } = work, held = judge.timeouts.filter(({ state }) => state === 'held');
+  for (const note of held) {
+    const row = judgeIntegration(judge, note.key), old = ctx.records.get(row.resultId);
+    if (!row.reasons.some(({ code }) => code === 'merge-timeout')) note.state = 'queued';
     if (!old || !isOpen(old)) recordRow(ctx, work, row);
   }
+  judge.timeouts = judge.timeouts.filter(({ state, reason }) => state === 'held' || reason.paths.length);
   if (held.length) writeRecords(ctx);
 }
 
@@ -7925,7 +8172,7 @@ function startBatch(ctx, request, batchId, rows) {
   let ready;
   work.judge.judged.clear();
   for (let opened = false; ;) {
-    const judged = judgeScope(work, all, named);
+    const judged = judgeSettled(work.judge, () => judgeScope(work, all, named));
     rows.splice(0, rows.length, ...judged.map(row => resultRow(batchId, row)));
     ready = judged.find(row => row.state === 'ready');
     recordTimeouts(ctx, work);
@@ -7939,8 +8186,12 @@ function startBatch(ctx, request, batchId, rows) {
     if (made?.reason) {
       // Git이 병합을 마치지 못했으면 통합 공간에 파일이 남았을 수 있다. 다음 후보를 만들기 전에 공간을 다시 확인한다.
       if (unfinishedCodes.includes(made.reason.code)) opened = false;
-      work.judge.fixed.set(taskText(ready.key), { ...ready, state: queuedReasons.has(made.reason.code) ? 'queued' : 'held', reasons: [made.reason] });
-      forgetJudged(work.judge);
+      // 시간 제한은 적어 두었으므로(makeCandidate) 다시 심사하면 그 결과가 보류되고, 그 결과의 후속은 기다린다.
+      const timedOut = made.reason.code === 'merge-timeout';
+      if (!timedOut) {
+        work.judge.fixed.set(taskText(ready.key), { ...ready, state: queuedReasons.has(made.reason.code) ? 'queued' : 'held', reasons: [made.reason] });
+      }
+      forgetJudged(work.judge, timedOut);
       continue;
     }
     for (const row of judged) recordRow(ctx, work, row);
@@ -7996,7 +8247,7 @@ function settleAttempt(ctx, work, record) {
   const { candidateOid } = record.attempt;
   if (!work.moved) {
     checkRootScope(work);
-    const row = judgeIntegration(work.judge, record.task);
+    const row = judgeSettled(work.judge, () => judgeIntegration(work.judge, record.task));
     recordTimeouts(ctx, work);
     // 이 결과의 커밋을 읽지 못해 다시 심사하지 못했을 뿐이면, 검증을 마친 시도를 버리지 않고 열어 둔다.
     if (row.resultId === record.resultId && row.reasons.length && row.reasons.every(reason => reason.code === 'git-error')) {
@@ -8093,10 +8344,8 @@ function finishIntegration(ctx, request, output) {
 
 /**
  * 묶음이 멈춰 openBatch로 알 수 없을 때, 시도의 후보로 통합 브랜치를 옮기지 않았음을 확인했는지다. 통과를 기록한 적이 없거나 후보가 이전 위치 그대로면
- * 옮긴 것이 없다. 배정이 승인한 것과 달라 통합 브랜치를 알 수 없거나 Git이 브랜치나 후보를 읽지 못하면 확인하지 못한 것이다.
- * commitOf는 없는 브랜치와 읽지 못한 브랜치를 가르지 못한다. symbolic-ref가 읽기 오류(exit 128)로 끝나지 않고 브랜치 목록에도 없어야 없는 브랜치다.
- * 목록은 읽을 수 없는 폴더를 말없이 빼고, symbolic-ref는 없는 커밋을 가리키는 브랜치를 알리지 않는다. 목록에 대소문자만 다른 이름이 있으면, 대소문자를
- * 무시하는 폴더에서 Git이 이 브랜치를 그 이름으로 옮겨 적은 것일 수 있다(pack-refs).
+ * 옮긴 것이 없다. 배정이 승인한 것과 달라 통합 브랜치를 알 수 없거나 Git이 브랜치나 후보를 읽지 못하면 확인하지 못한 것이다. 브랜치가 없으면 옮긴 것이
+ * 없지만, 없음을 확인했을 때만이다(branchMissing).
  */
 function notMoved(ctx, { batchId, previousOid, attempt: { verdict, candidateOid } }) {
   if (verdict === null || candidateOid === previousOid) return true;
@@ -8109,8 +8358,7 @@ function notMoved(ctx, { batchId, previousOid, attempt: { verdict, candidateOid 
       const read = git(project, ['merge-base', '--is-ancestor', candidateOid, head]);
       return read.status === 1 && !read.hasDiagnostics;
     }
-    return git(project, ['symbolic-ref', '--quiet', `refs/heads/${branch}`]).status === 1 &&
-      !localBranches(project).some(name => samePath(name, branch));
+    return branchMissing(project, branch);
   } catch (caught) {
     const { status, reason } = outcomeOf(caught);
     if (status !== 'blocked' && reason !== 'git-error') throw caught;
@@ -8401,9 +8649,12 @@ function includedHolds(env, { key }, reasons) {
   const left = tip === null ? new Set() : commitsBeyond(env, tip, env.tip, env.base);
   const missing = ownCommits(env, key).filter(commit => left.has(commit));
   if (missing.length) return reasons.add('commit-missing', { keys: [key], values: missing });
-  const found = integrationReasons(), item = { key, target: env.tip, committed: true, waits: [] };
+  const found = integrationReasons(), item = { key, target: env.tip, committed: true, ...judgedParts() };
   designHolds(env, item, found);
-  if (found.state() === 'ready') predecessorHolds(env, item, found);
+  if (found.state() === 'ready') {
+    predecessorHolds(env, item, found);
+    unreadHolds(env, item, found);
+  }
   item.waits.forEach(waited => waitHolds(env, waited, reasons));
   for (const reason of found.list()) reasons.add(reason.code, reason);
 }

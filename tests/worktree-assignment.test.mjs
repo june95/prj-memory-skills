@@ -84,6 +84,8 @@ if (config.mode === 'once') {
   const pending = path.join(control, '.registry.json.' + operationId + '.pending');
   const rename = fs.renameSync;
   let step = null, registryError = null, registryAttempts = 0;
+  // 계속 거부할 때는 시계를 멈춰, 컴퓨터가 느려도 250ms 안에서 다시 하는 횟수가 같다.
+  if (config.denyRegistry) { const now = performance.now(); performance.now = () => now; }
   // 실제 교체가 거부된 위치는 assign이 write-failed로 변환하기 전에 이 자식에서만 관찰한다.
   fs.renameSync = (from, to) => {
     if (from !== pending || to !== registry) return rename(from, to);
@@ -810,6 +812,7 @@ test('branches must not meet the base, other spaces or existing local branches',
   const project = newProject();
   const request = plan(project, ['A', 'B']);
   fx.git(project, 'branch', 'prj/taken');
+  fx.git(project, 'branch', 'team/one/taken');
   const before = state(project);
   const check = (change, codes) => {
     const value = structuredClone(body(request));
@@ -825,6 +828,15 @@ test('branches must not meet the base, other spaces or existing local branches',
   check(value => { value.spaces[1].branch = `${value.spaces[0].branch}/sub`; }, ['branch-overlap']);
   assert.deepEqual(check(value => { value.spaces[2].branch = 'prj/taken/x'; }, ['branch-exists'])[0].values, ['prj/taken']);
   check(value => { value.spaces[2].branch = 'prj'; }, ['branch-exists', 'branch-overlap']);
+  // 폴더 이름이 대소문자만 달라도 겹친다. 대소문자를 구분하지 않는 파일 시스템에서는 두 브랜치의 ref가 한 폴더에 놓인다.
+  check(value => { value.spaces[0].branch = 'work/a'; value.spaces[1].branch = 'Work/b'; }, ['branch-overlap']);
+  check(value => { value.spaces[0].branch = 'work/one/a'; value.spaces[1].branch = 'work/ONE/two/b'; }, ['branch-overlap']);
+  assert.deepEqual(check(value => { value.spaces[2].branch = 'TEAM/one/x'; }, ['branch-exists'])[0].values, ['team/one/taken']);
+  // 다른 폴더 안의 이름은 대소문자만 달라도 겹치지 않는다.
+  const apart = structuredClone(body(request));
+  Object.assign(apart.spaces[0], { branch: 'work/one/a' });
+  Object.assign(apart.spaces[1], { branch: 'other/ONE/a' });
+  assert.equal(runAssign(project, apart).result.status, 'ready');
   assert.deepEqual(state(project), before);
 });
 
@@ -1269,7 +1281,15 @@ for (const [label, kill] of rootKillPoints) {
   });
 }
 
-// Windows 기존 배정의 registry 교체만 재시도한다. 새 루트와 원장에는 대기를 적용하지 않는다.
+/** 도우미가 읽는 시계를 멈추고 부른다. 시간은 run에 넘기는 skip(ms)로만 간다. 컴퓨터가 느려도 250ms 안에서 다시 하는 횟수가 같다. */
+function withClock(run) {
+  let now = performance.now();
+  performance.now = () => now;
+  try { return run(ms => { now += ms; }); }
+  finally { delete performance.now; }
+}
+
+// Windows 기존 배정의 registry 교체만 재시도한다. 새 루트와 원장에는 대기를 적용하지 않는다. 가로챈 시도마다 intercept(몇 번째, skip)를 부른다.
 function assignmentReplacement(recover = false) {
   const { project, rootId } = rootProject();
   const planA = plan(project, ['A', 'E'], { rootId });
@@ -1279,12 +1299,12 @@ function assignmentReplacement(recover = false) {
   const pending = name => path.join(control, '.' + name + '.' + planA.operationId + '.pending');
   if (recover) crashAt(project, file, { step: 'journal-prepared' });
   let attempts = 0;
-  const run = intercept => withFs('renameSync', (rename, from, to) => {
+  const run = intercept => withClock(skip => withFs('renameSync', (rename, from, to) => {
     if (from !== pending('registry.json') || to !== target) return rename(from, to);
     attempts++;
-    intercept(attempts);
+    intercept(attempts, skip);
     return rename(from, to);
-  }, () => retryAfterCrash(project, file));
+  }, () => retryAfterCrash(project, file)));
   return { project, file, control, target, pending, planA, run, count: () => attempts };
 }
 
@@ -1361,14 +1381,14 @@ if (process.platform === 'win32') {
 
   test('assignment retry: no new rename after the deadline expires during verification', () => {
     const { project, target, run, count } = assignmentReplacement();
-    let refused = false, delayed = false;
+    let wait = null, delayed = false;
     const out = withFs('openSync', (open, file, ...args) => {
-      if (refused && !delayed && file === target) {
+      if (wait && !delayed && file === target) {
         delayed = true;
-        sleep(280);
+        wait(250);
       }
       return open(file, ...args);
-    }, () => run(() => { refused = true; throw failure('EPERM'); }));
+    }, () => run((attempt, skip) => { wait = skip; throw failure('EPERM'); }));
     assert.ok(delayed);
     assert.equal(count(), 1);
     assert.deepEqual([out.exit, out.result.reason], [2, 'write-failed']);
@@ -1441,13 +1461,13 @@ test('a denied registry replacement keeps the prepared assignment until its owne
   // 교체가 계속 거부되면 복구도 실패해야 하며 원래 pending과 잠금은 그대로 남아야 한다.
   const control = path.join(project, '.memory', 'worktrees');
   let denied = 0;
-  const again = withFs('renameSync', (rename, from, to) => {
+  const again = withClock(() => withFs('renameSync', (rename, from, to) => {
     if (from === path.join(control, pending('registry.json')) && to === path.join(control, 'registry.json')) {
       denied++;
       throw failure('EPERM');
     }
     return rename(from, to);
-  }, () => retryAfterCrash(project, file));
+  }, () => retryAfterCrash(project, file)));
   assert.equal(denied, deniedAttempts);
   assert.deepEqual([again.exit, again.result.status, again.result.reason], [2, 'error', 'write-failed']);
   assert.deepEqual(state(project), held);

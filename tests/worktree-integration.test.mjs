@@ -72,10 +72,11 @@ const unchanged = '바꿀 파일이 없어 커밋하지 않았다.';
 
 /**
  * 템플릿 형식의 Task 기록이다. 계약 절은 상태와 관계없이 같다. done이면 모든 단계를 마친 기록이고,
- * commit이 있으면 그 커밋으로 committed, null이면 커밋 없는 완료(skipped)다. 루트의 등록 사본은 status pending으로 만든다.
+ * commit이 있으면 그 커밋으로 committed, null이면 커밋 없는 완료(skipped)다. 루트의 등록 사본은 status pending으로 만든다. previous는 선행 Task들이다.
  */
-function taskDoc(name, { commit = null, status = 'done', reason = unchanged, policy = T[name].policy ?? 'auto', revision = 1 } = {}) {
-  const { key: k, after: previous } = T[name];
+function taskDoc(name, { commit = null, status = 'done', reason = unchanged, policy = T[name].policy ?? 'auto', revision = 1,
+  previous = T[name].after ? [T[name].after] : [] } = {}) {
+  const { key: k } = T[name];
   const done = status === 'done';
   let text = templateBlock;
   text = swap(text, '# Task: T01 {작업명}', `# Task: ${k.taskId} demo`);
@@ -87,7 +88,7 @@ function taskDoc(name, { commit = null, status = 'done', reason = unchanged, pol
   text = swap(text, '## Status: pending', `## Status: ${status}`);
   text = swap(text, /^## Goal\n\n.*$/m, '## Goal\n\n결과를 만든다.');
   text = swap(text, /^## Dependencies\n\n.*$/m,
-    `## Dependencies\n\n- ${previous ? `[${T[previous].key.taskId}](../${taskFolder(previous)}/task.md)` : '[]'}`);
+    `## Dependencies\n\n${previous.map(item => `- [${T[item].key.taskId}](../${taskFolder(item)}/task.md)`).join('\n') || '- []'}`);
   const state = value => done ? value : 'pending';
   const rows = [
     '| reference | 해당 없음 | 조사 근거가 이미 있음 | skipped | 없음 |',
@@ -269,13 +270,23 @@ async function reserve({ project, rootId, root = false, tasks, placement }) {
   const stored = registryOf(project).batches.find(batch => batch.batchId === batchId);
   const spaceOf = name => stored.spaces.find(space => space.tasks.some(task => sameKey(task.key, T[name].key)));
   return { project, rootId, batchId, baseOid: out.result.base.oid, spaceOf, pathOf: name => spaceOf(name).path,
-    integration: stored.spaces.find(space => space.role === 'integration'), done: new Map(), revisions: new Map() };
+    integration: stored.spaces.find(space => space.role === 'integration'), done: new Map(), revisions: new Map(), previous: {} };
 }
 
 async function setup({ root, tasks, prepare, placement }) {
   const project = await newProject();
   await prepare?.(project);
   return reserve({ project, rootId: id(), root, tasks, placement });
+}
+
+/** 배정한 뒤 name의 선행을 바꾼다. 다른 공간의 Task가 선행이면 그 공간에도 선행의 등록 사본을 두어 계약을 읽을 수 있게 한다. */
+function follow(ctx, name, ...previous) {
+  ctx.previous[name] = previous;
+  put(taskFile(ctx.project, name), taskDoc(name, { status: 'pending', previous }));
+  for (const item of previous) {
+    const file = taskFile(ctx.pathOf(name), item);
+    if (!fs.existsSync(file)) put(file, taskDoc(item, { status: 'pending' }));
+  }
 }
 
 const trailersOf = name => `Plan: ${planX}\nPhase: ${phaseId}\nTask: ${T[name].key.taskId}`;
@@ -315,8 +326,9 @@ async function record(ctx, name, commit, { reason, policy, collected = true } = 
   const before = ctx.revisions.get(name) ?? 0;
   const revision = commit && before ? before : before + 1;
   ctx.revisions.set(name, revision);
-  if (before && revision > before) put(taskFile(ctx.project, name), taskDoc(name, { status: 'pending', policy, revision }));
-  put(taskFile(space, name), taskDoc(name, { commit, reason, policy, revision }));
+  const { [name]: previous } = ctx.previous;
+  if (before && revision > before) put(taskFile(ctx.project, name), taskDoc(name, { status: 'pending', policy, revision, previous }));
+  put(taskFile(space, name), taskDoc(name, { commit, reason, policy, revision, previous }));
   for (const [file, content] of Object.entries(reportFiles(commit, name))) put(path.join(taskDir(space, name), ...file.split('/')), content);
   const done = ctx.done.get(space) ?? [];
   if (!done.includes(name)) done.push(name);
@@ -824,6 +836,15 @@ describe('integrate', { concurrency }, () => {
       assert.deepEqual([stateOf(out, 'B'), stateOf(out, 'C'), taskIds(reasonOf(out, 'C').keys), stateOf(out, 'X'), taskIds(reasonOf(out, 'X').keys)],
         [['held', 'validation-failed'], ['held', 'after-held'], ['P01-T02'], ['held', 'after-held'], ['P01-T03']], show(out));
     }
+    // 지정해 다시 심사하다 다른 사유로 보류해도 앞의 검증 근거와 시도는 기록에 남는다.
+    const design = taskFile(project, 'B'), contract = read(design);
+    put(design, redesign(contract));
+    const changed = await start(ctx, { task: 'B' });
+    put(design, contract);
+    waiting(changed);
+    const carried = recordOf(ctx, first.resultId);
+    assert.deepEqual([stateOf(changed, 'B'), codes(carried.reasons), carried.evidence, carried.attempt],
+      [['held', 'contract-changed'], ['contract-changed'], stored.evidence, stored.attempt], show(changed));
     // B를 커밋 없이 다시 완료했지만 또 보류됐다. C의 커밋에 B의 커밋이 들어 있어도 보류된 선행과 함께 넣지 않는다.
     await record(ctx, 'B', null);
     const second = candidateOf(await start(ctx, { task: 'B' }), 'B');
@@ -933,13 +954,18 @@ describe('integrate', { concurrency }, () => {
     const taken = candidateOf(await start(ctx, { task: winner, replaces: open.attempt }), winner);
     assert.deepEqual([taken.targetOid, taken.attempt === open.attempt], [open.targetOid, false]);
     stoppedBy(await integrate(project, valid), 1, 'blocked', 'attempt-unknown');
-    const finishing = requestFile(finishRequest(taken));
+    // 판정 없이 닫힌 이전 시도의 ID는 기록에 남지 않아 새 ID와 같다. 새 시도가 열려 있으면 막히고, 새 시도를 닫은 뒤에는 그 ID로 다시 열린다.
+    assert(batchStopped(await integrate(winnerFrom, winnerFile), ctx, 'attempt-active').values.includes(taken.attempt));
+    assert.equal((await integrate(project, finishRequest(taken, 'failed'))).result.status, 'held');
+    const reopened = candidateOf(await integrate(winnerFrom, winnerFile), winner);
+    assert.equal(reopened.attempt, open.attempt);
+    const finishing = requestFile(finishRequest(reopened));
     for (const round of ['first', 'repeated']) {
       const out = await integrate(project, finishing);
       assert.deepEqual([out.exit, out.result.status, stateOf(out, winner)], [0, 'integrated', ['integrated']], `${round}: ${show(out)}`);
-      assert.equal(await tipOf(ctx), taken.candidateOid);
+      assert.equal(await tipOf(ctx), reopened.candidateOid);
     }
-    stoppedBy(await start(ctx, { attempt: taken.attempt }), 1, 'blocked', 'attempt-used');
+    for (const { attempt } of [taken, reopened]) stoppedBy(await start(ctx, { attempt }), 1, 'blocked', 'attempt-used');
     await accept(ctx, candidateOf(await integrate(loserFrom, loserFile), loser));
     assertSettled(ctx);
   });
@@ -1101,8 +1127,10 @@ describe('integrate', { concurrency }, () => {
     await git(spot, 'switch', '-q', '--detach', first.candidateOid);
     const identity = path.join(spot, '.memory', 'worktrees', 'identity.json');
     const own = read(identity);
-    put(identity, JSON.stringify({ ...JSON.parse(own), batchId: id() }));
-    batchStopped(await start(ctx), ctx, 'space-changed');
+    for (const foreign of [{ batchId: id() }, { rootPath: path.dirname(project) }]) {
+      put(identity, JSON.stringify({ ...JSON.parse(own), ...foreign }));
+      batchStopped(await start(ctx), ctx, 'space-changed');
+    }
     put(identity, own);
     // 그 폴더가 다른 저장소의 작업 트리가 됐으면 공간의 경로만 알린다. 그 저장소의 파일 이름을 기록에 남기지 않는다.
     // Windows의 Git은 .git을 숨김 파일로 만들어 그대로는 덮어쓸 수 없다. 옮겨 두었다가 되돌린다.
@@ -1139,9 +1167,12 @@ describe('integrate', { concurrency }, () => {
     put(merging, `${ctx.baseOid}\n`);
     batchStopped(await start(ctx), ctx, 'space-changed');
     fs.rmSync(merging);
-    await git(project, 'update-ref', `refs/heads/${branch}`, ctx.baseOid);
-    batchStopped(await start(ctx), ctx, 'position-changed');
-    assert.equal(await tipOf(ctx), ctx.baseOid, 'the moved branch is left for the user');
+    // 기록의 위치와 실제 위치를 글자 순으로 알린다. 브랜치가 없으면 실제 위치는 none이다.
+    for (const [change, actual] of [[[`refs/heads/${branch}`, ctx.baseOid], ctx.baseOid], [['-d', `refs/heads/${branch}`], 'none']]) {
+      await git(project, 'update-ref', ...change);
+      assert.deepEqual(batchStopped(await start(ctx), ctx, 'position-changed').values, [a, actual].sort());
+      assert.equal(await tipOf(ctx), actual === 'none' ? '' : actual, 'the moved branch is left for the user');
+    }
     await git(project, 'update-ref', `refs/heads/${branch}`, a);
     const third = candidateOf(await start(ctx), 'D');
     assert.equal(read(build), 'cache\n');
@@ -2002,7 +2033,7 @@ describe('integrate', { concurrency }, () => {
     assert.deepEqual([shut.state, codes(shut.reasons), shut.attempt.verdict], ['held', ['merge-timeout'], 'dropped']);
   });
 
-  test('a follower waits once a merge timeout of its predecessor is recorded, and a confirmed merge can time out as the commit to integrate', async () => {
+  test('a follower waits as soon as the merge of its predecessor runs out of time, and a confirmed merge can time out as the commit to integrate', async () => {
     const ctx = await setup({ tasks: ['A', 'F', 'Q'] });
     // 남은 시간이 0이면 Git을 실행하지 않고 바로 제한에 걸린다. 바쁜 컴퓨터에서도 결과가 같다.
     const { project } = ctx, noTime = { mergeLimit: 0 };
@@ -2027,17 +2058,13 @@ describe('integrate', { concurrency }, () => {
     assert.deepEqual([alone.result.results.length, heldAs(alone, 'Q')], [1, ranOut(merge)], show(alone));
     const confirmed = { resultId: rowOf(alone, 'Q').resultId, paths: [], commits: [merge] };
     const open = candidateOf(await start(ctx, { task: 'Q', confirmed }), 'Q');
-    // 다음 start가 F를 처음 심사하다 시간 제한으로 보류했다. 심사를 시작할 때 그 기록이 없었으므로 Q는 그대로 후보다.
-    const both = await integrateWith(ctx, startRequest({ replaces: open.attempt }), noTime);
-    const early = candidateOf(both, 'Q');
-    assert.deepEqual([heldAs(both, 'F'), stateOf(both, 'Q')], [ranOut(merge), ['queued']], show(both));
-    // 그 뒤로는 F의 보류를 기다린다. finish는 그 후보를 반영하지 않고, 다음 start도 Q를 후보로 내지 않는다.
-    const closed = await integrate(project, finishRequest(early));
-    assert.deepEqual([closed.exit, closed.result.status, stateOf(closed, 'Q'), taskIds(reasonOf(closed, 'Q').keys), await tipOf(ctx)],
-      [1, 'held', ['held', 'after-held'], [T.F.key.taskId], ctx.baseOid], show(closed));
-    const later = await start(ctx, { task: 'Q' });
-    waiting(later);
-    assert.deepEqual([heldAs(later, 'F'), stateOf(later, 'Q')], [ranOut(merge), ['held', 'after-held']], show(later));
+    // 다음 start가 F를 처음 심사하다 시간 제한으로 보류했다. 그 요청에서도, 그 뒤에도 Q는 F의 보류를 기다린다. 이어받은 시도로는 반영하지 않는다.
+    for (const out of [await integrateWith(ctx, startRequest({ replaces: open.attempt }), noTime), await start(ctx, { task: 'Q' })]) {
+      waiting(out);
+      assert.deepEqual([heldAs(out, 'F'), stateOf(out, 'Q'), taskIds(reasonOf(out, 'Q').keys)], [ranOut(merge), ['held', 'after-held'], [T.F.key.taskId]], show(out));
+    }
+    const closed = await integrate(project, finishRequest(open));
+    assert.deepEqual([closed.exit, closed.result.status, stateOf(closed, 'Q'), await tipOf(ctx)], [1, 'held', ['held', 'after-held'], ctx.baseOid], show(closed));
     // F를 지정하면 다시 대조한다. 통합할 커밋에 든 병합은 자동 병합과 같으면 trailer가 있어도 확인받지 않는다.
     await accept(ctx, candidateOf(await start(ctx, { task: 'F' }), 'F'));
     await accept(ctx, candidateOf(await start(ctx, { task: 'Q' }), 'Q'));
@@ -2064,6 +2091,928 @@ describe('integrate', { concurrency }, () => {
     const final = candidateOf(await start(ctx, { task: 'A' }), 'A');
     assert.equal(final.targetOid, last);
     await accept(ctx, final);
+  });
+
+  test('received commits that the chosen one leaves out are all told, and a confirmed merge of them brings everything in', async () => {
+    const ctx = await setup({ tasks: ['A', 'D'] });
+    const { project } = ctx, space = ctx.pathOf('A'), own = path.join(space, 'src', 'a.js');
+    // A를 잇달아 두 번 완료한 뒤, 이력을 두 번 다시 만들어 완료했다. 가운데 것은 브랜치에 남지 않았다.
+    const one = await complete(ctx, 'A'), two = await complete(ctx, 'A'), before = read(own);
+    const again = async () => {
+      await git(space, 'reset', '-q', '--hard', ctx.baseOid);
+      return complete(ctx, 'A');
+    };
+    const gone = await again(), three = await again();
+    // 앞의 완료를 충돌을 풀어 병합하고 커밋 없이 다시 완료했다.
+    const joined = await plumbCommit(project, three, { 'src/a.js': before + read(own) }, [three, two], 'merge: keep both');
+    await git(space, 'merge', '-q', '--ff-only', joined);
+    await record(ctx, 'A', null);
+    await complete(ctx, 'D');
+
+    // 통합할 커밋은 가장 늦게 받은 three다. 거기에 들지 않은 two를 알린다. two에 든 one과 브랜치에 없는 gone은 따로 알리지 않는다.
+    const told = out => [stateOf(out, 'A'), reasonOf(out, 'A').values];
+    const first = await start(ctx), other = candidateOf(first, 'D');
+    assert.deepEqual(told(first), [['held', 'unapproved-commit'], [two]], show(first));
+    await accept(ctx, other);
+    const { resultId } = rowOf(first, 'A');
+    const confirm = (...commits) => start(ctx, { task: 'A', confirmed: { resultId, paths: [], commits } });
+    // 빠지는 커밋만 확인받아서는 풀리지 않는다. 도우미가 둘을 합치지 않기 때문이다.
+    const alone = await confirm(two);
+    waiting(alone);
+    assert.deepEqual(told(alone), [['held', 'unapproved-commit'], [two]], show(alone));
+    const made = candidateOf(await confirm(joined), 'A');
+    assert.equal(made.targetOid, joined);
+    await accept(ctx, made);
+    assert.deepEqual(await Promise.all([one, two, three, joined, gone].map(oid => contains(project, oid, ctx.integration.branch))),
+      [true, true, true, true, false]);
+  });
+
+  test('confirmed commits beside each other are told alike in any order, and go in with the confirmed commit that holds them', async () => {
+    const ctx = await setup({ tasks: ['A', 'D'] });
+    const { project } = ctx;
+    const told = (out, name) => { waiting(out); return [stateOf(out, name), reasonOf(out, name).values]; };
+    // A를 통합한 뒤, 사용자가 두 갈래에서 만든 커밋(Task trailer 없음)을 합치고 A를 커밋 없이 다시 완료했다.
+    const a = await complete(ctx, 'A');
+    await accept(ctx, candidateOf(await start(ctx), 'A'));
+    const sides = [];
+    for (const name of ['x', 'y']) sides.push(await plumbCommit(project, a, { [`src/${name}.js`]: `${name}\n` }, a, `feat: ${name}`));
+    const joined = await plumbCommit(project, sides[0], { 'src/y.js': 'y\n' }, sides, 'take both');
+    await git(ctx.pathOf('A'), 'merge', '-q', '--ff-only', joined);
+    await record(ctx, 'A', null);
+    const plain = await start(ctx, { task: 'A' });
+    assert.deepEqual([plain.exit, plain.result.status, stateOf(plain, 'A')], [0, 'none', ['not-required']], show(plain));
+    const { resultId } = rowOf(plain, 'A');
+    const confirm = commits => start(ctx, { task: 'A', confirmed: { resultId, paths: ['src/x.js', 'src/y.js'], commits } });
+    // 적은 순서와 관계없이 글자 순으로 앞의 커밋을 고르고, 거기에 들지 않은 커밋을 알린다.
+    const [low, high] = [...sides].sort();
+    for (const commits of [sides, [...sides].reverse()]) {
+      assert.deepEqual([...told(await confirm(commits), 'A'), recordOf(ctx, resultId).targetOid], [['held', 'unapproved-commit'], [high], low]);
+    }
+    const made = candidateOf(await confirm([...sides, joined]), 'A');
+    assert.equal(made.targetOid, joined);
+    await accept(ctx, made);
+    assert.deepEqual(await Promise.all(sides.map(oid => contains(project, oid, ctx.integration.branch))), [true, true]);
+  });
+
+  test('a confirmed commit beside the received one is told until the commit that holds both is confirmed', async () => {
+    const ctx = await setup({ tasks: ['A', 'D'] });
+    const { project } = ctx;
+    const a = await complete(ctx, 'A');
+    const side = await plumbCommit(project, ctx.baseOid, { 'src/side.js': 'side\n' }, ctx.baseOid, 'feat: side');
+    const joined = await plumbCommit(project, a, { 'src/side.js': 'side\n' }, [a, side], 'take the side');
+    await git(ctx.pathOf('A'), 'merge', '-q', '--ff-only', joined);
+    await record(ctx, 'A', null);
+    // 확인받지 않은 다른 사람의 커밋은 이 Task의 것인지 알 수 없어 알리지 않는다.
+    const open = candidateOf(await start(ctx, { task: 'A' }), 'A');
+    assert.equal(open.targetOid, a);
+    const confirm = (commits, replaces = null) =>
+      start(ctx, { task: 'A', replaces, confirmed: { resultId: open.resultId, paths: ['src/side.js'], commits } });
+    const held = await confirm([side], open.attempt);
+    waiting(held);
+    assert.deepEqual([stateOf(held, 'A'), reasonOf(held, 'A').values], [['held', 'unapproved-commit'], [side]], show(held));
+    const made = candidateOf(await confirm([side, joined]), 'A');
+    assert.equal(made.targetOid, joined);
+    await accept(ctx, made);
+    assert.equal(await contains(project, side, ctx.integration.branch), true);
+  });
+
+  test('a task completed again without a commit is held while its branch is missing or cannot be read', async () => {
+    const ctx = await setup({ tasks: ['A', 'D'] });
+    const { project } = ctx, { branch } = ctx.spaceOf('A'), space = ctx.pathOf('A'), ref = `refs/heads/${branch}`;
+    /** 정본이 알리는 방법으로 없어진 브랜치를 되돌린다. 그 공간의 HEAD 기록에서 마지막 커밋을 찾는다. */
+    const rebuild = async () => {
+      const log = path.resolve(space, (await git(space, 'rev-parse', '--git-path', 'logs/HEAD')).trim());
+      const [before, last] = read(log).trimEnd().split('\n').at(-1).split(' ');
+      await git(project, 'branch', branch, /^0+$/.test(last) ? before : last);
+      return /^0+$/.test(last);
+    };
+    const rebuilt = async inside => {
+      assert.equal(await rebuild(), inside);
+      assert.equal(await oidOf(space, 'HEAD'), next);
+    };
+    await complete(ctx, 'A');
+    await accept(ctx, candidateOf(await start(ctx), 'A'));
+    // 받지 않은 완료가 브랜치에 남아 있다.
+    const next = await complete(ctx, 'A', { collected: false });
+    await record(ctx, 'A', null);
+    await complete(ctx, 'D');
+    /** A만 그 사유로 멈추고, 독립 결과 D는 후보다. */
+    let open = null;
+    const stops = async (state, code, values) => {
+      const out = await start(ctx, { replaces: open?.attempt ?? null });
+      open = candidateOf(out, 'D');
+      assert.deepEqual([stateOf(out, 'A'), reasonOf(out, 'A').values], [[state, code], values], show(out));
+      return out;
+    };
+    const { resultId } = rowOf(await stops('held', 'unapproved-commit', [next]), 'A');
+    // 브랜치 끝은 읽을 수 있어도 그 앞의 커밋을 읽지 못하면 통합할 커밋을 정할 수 없다.
+    await commitOther(space, 'notes.txt', 'later\n');
+    const later = await hideObject(project, next);
+    await stops('queued', 'git-error', [branch]);
+    later();
+    await git(space, 'reset', '-q', '--hard', next);
+    // 브랜치가 없으면 남은 커밋이 있는지 알 수 없다. 그 공간 안에서 지웠으면 HEAD 기록의 마지막 줄이 지운 기록이다.
+    for (const from of [project, space]) {
+      await git(from, 'update-ref', '-d', ref);
+      await stops('held', 'commit-changed', [branch]);
+      await rebuilt(from === space);
+    }
+    // 브랜치는 있는데 가리키는 커밋이 없거나 깨졌다.
+    for (const broken of [false, true]) {
+      const back = await hideObject(project, next, { broken });
+      await stops('queued', 'git-error', [branch]);
+      back();
+    }
+    // 브랜치의 파일이 깨지면 그 공간부터 읽지 못한다.
+    const loose = path.join(project, '.git', ...ref.split('/')), text = read(loose);
+    put(loose, 'not a commit\n');
+    await stops('queued', 'unreachable', []);
+    put(loose, text);
+
+    // 검증하는 동안에도 같다. 읽지 못하면 시도를 열어 두고, 없어졌으면 반영하지 않고 닫는다. 브랜치를 되돌리면 풀린다.
+    const confirmed = { resultId, paths: [], commits: [next] };
+    const made = candidateOf(await start(ctx, { task: 'A', confirmed, replaces: open.attempt }), 'A');
+    const back = await hideObject(project, next);
+    assert.deepEqual(batchStopped(await integrate(project, finishRequest(made)), ctx, 'git-error').values, [branch]);
+    back();
+    await git(project, 'update-ref', '-d', ref);
+    const lost = await integrate(project, finishRequest(made));
+    assert.deepEqual([lost.exit, lost.result.status, stateOf(lost, 'A'), reasonOf(lost, 'A').values], [1, 'held', ['held', 'commit-changed'], [branch]], show(lost));
+    await rebuild();
+    assert.equal(await oidOf(space, 'HEAD'), next);
+    await accept(ctx, candidateOf(await start(ctx, { task: 'A' }), 'A'));
+    assert.equal(await contains(project, next, ctx.integration.branch), true);
+  });
+
+  test('a held commit that Git can no longer read is told on its own result only', async () => {
+    const ctx = await setup({ tasks: ['A', 'D'] });
+    const { project } = ctx;
+    const a = await complete(ctx, 'A');
+    await complete(ctx, 'D');
+    const failed = candidateOf(await start(ctx, { task: 'A' }), 'A');
+    assert.equal((await integrate(project, finishRequest(failed, 'failed'))).result.status, 'held');
+    const kept = recordOf(ctx, failed.resultId);
+    let open = null;
+    for (const broken of [false, true]) {
+      const back = await hideObject(project, a, { broken });
+      const out = await start(ctx, { replaces: open?.attempt ?? null });
+      back();
+      open = candidateOf(out, 'D');
+      assert.deepEqual([stateOf(out, 'A'), rowOf(out, 'A').reasons[0].values, recordOf(ctx, failed.resultId)],
+        [['held', 'git-error', 'validation-failed'], [a], kept], show(out));
+    }
+    const readable = await start(ctx, { replaces: open.attempt });
+    candidateOf(readable, 'D');
+    assert.deepEqual(stateOf(readable, 'A'), ['held', 'validation-failed'], show(readable));
+  });
+
+  test('a predecessor whose result cannot be read holds what would otherwise go in past it', async () => {
+    const ctx = await setup({ tasks: ['B', 'C', 'X', 'D'], prepare: project => put(taskFile(project, 'Z'), taskDoc('Z')) });
+    const { project } = ctx, outbox = path.join(ctx.pathOf('B'), '.memory', 'worktrees', 'outbox');
+    /** B의 commit 결과를 읽을 수 없는 동안 name을 지정한 start가 그 사유(와 그 Task)로만 멈추는지 본다. 결과 기록은 되돌린다. */
+    const stops = async (name, commit, expected, { remove = false } = {}) => {
+      const file = fs.readdirSync(outbox).map(item => path.join(outbox, item)).find(item => JSON.parse(read(item)).commitOid === commit);
+      const bytes = read(file);
+      if (remove) fs.rmSync(file);
+      else put(file, `${bytes}\n`);
+      const out = await start(ctx, { task: name });
+      put(file, bytes);
+      waiting(out);
+      const found = Object.fromEntries(rowOf(out, name).reasons.map(({ code, keys }) => [code, taskIds(keys)]));
+      const wanted = Object.fromEntries(Object.entries(expected).map(([code, item]) => [code, [T[item].key.taskId]]));
+      assert.deepEqual([rowOf(out, name).state, found], ['held', wanted], show(out));
+    };
+    // 기다려야 하는 결과는 기다린다고만 알린다.
+    const one = await complete(ctx, 'B');
+    await complete(ctx, 'C');
+    await stops('C', one, { 'after-held': 'B' });
+    // B를 C 뒤에 다시 완료해 C가 먼저 들어간다. 그래도 B의 결과를 읽지 못하면 B와 그 위의 설계를 대조하지 못한 것이다.
+    const two = await complete(ctx, 'B');
+    for (const remove of [false, true]) await stops('C', two, { 'record-changed': 'B' }, { remove });
+    // C의 설계가 달라졌으면 그것부터 푼다. 기다릴 Task가 있는지 아직 모르므로 B는 알리지 않는다.
+    const design = taskFile(project, 'C'), contract = read(design);
+    put(design, redesign(contract));
+    await stops('C', two, { 'contract-changed': 'C' });
+    put(design, contract);
+    await accept(ctx, candidateOf(await start(ctx, { task: 'C' }), 'C'));
+    await accept(ctx, candidateOf(await start(ctx, { task: 'B' }), 'B'));
+    // 통합한 C의 선행 B를 X 뒤에 다시 완료했다. X의 선행은 C와 묶음 밖의 Z지만 C 위의 B까지 본다. Z 때문에 멈춰도 B를 함께 알린다.
+    follow(ctx, 'X', 'C', 'Z');
+    await complete(ctx, 'X');
+    const three = await complete(ctx, 'B');
+    await stops('X', three, { 'record-changed': 'B' });
+    put(taskFile(project, 'Z'), taskDoc('Z', { status: 'in_progress' }));
+    await stops('X', three, { 'record-changed': 'B', 'after-missing': 'Z' });
+    put(taskFile(project, 'Z'), taskDoc('Z'));
+    for (const name of ['X', 'B']) await accept(ctx, candidateOf(await start(ctx, { task: name }), name));
+  });
+
+  test('a commit confirmed for one result is judged as the task that its trailers name', async () => {
+    const ctx = await setup({ tasks: ['G', 'J', 'D'], prepare: project => put(taskFile(project, 'Z'), taskDoc('Z')) });
+    const { project } = ctx;
+    // 다른 공간의 D가 G의 커밋을 병합해 완료했다. G의 결과를 하나도 받지 않은 동안에는 G의 순서를 알 수 없으므로, 확인받으면 그 커밋만 들어간다.
+    const one = await complete(ctx, 'G', { collected: false });
+    await git(ctx.pathOf('D'), 'merge', '-q', '--ff-only', one);
+    await complete(ctx, 'D');
+    const unsure = await start(ctx, { task: 'D' });
+    assert.deepEqual([stateOf(unsure, 'D'), reasonOf(unsure, 'D').values], [['held', 'unapproved-commit'], [one]], show(unsure));
+    const open = candidateOf(await start(ctx, { task: 'D', confirmed: { resultId: rowOf(unsure, 'D').resultId, paths: [], commits: [one] } }), 'D');
+    // G의 앞 완료를 받지 않은 채 커밋 없이 다시 완료했고, 뒤 Task J도 완료했다. 그 뒤 G의 묶음 밖 선행 Z를 다시 열었다.
+    await record(ctx, 'G', null);
+    await complete(ctx, 'J');
+    put(taskFile(project, 'Z'), taskDoc('Z', { status: 'in_progress' }));
+    const first = await start(ctx, { replaces: open.attempt });
+    waiting(first);
+    /** 그 커밋을 name의 결과에 확인받아도 other 때문에 멈추는지 본다. */
+    const stops = async (name, code, other) => {
+      const out = await start(ctx, { task: name, confirmed: { resultId: rowOf(first, name).resultId, paths: [], commits: [one] } });
+      waiting(out);
+      assert.deepEqual([stateOf(out, name), taskIds(reasonOf(out, name).keys)], [['held', code], [T[other].key.taskId]], show(out));
+    };
+    // G에 확인받지 않았으면 G가 보류돼 있으므로 G를 기다린다. G에도 확인받으면 받은 커밋일 때와 같이 G의 선행을 본다. 뒤 Task만 지정해도 그렇다.
+    await stops('D', 'after-held', 'G');
+    await stops('G', 'after-missing', 'Z');
+    for (const name of ['J', 'D']) await stops(name, 'after-missing', 'Z');
+    put(taskFile(project, 'Z'), taskDoc('Z'));
+    for (const name of ['J', 'D']) await accept(ctx, candidateOf(await start(ctx, { task: name }), name));
+    assert.equal(await contains(project, one, ctx.integration.branch), true);
+  });
+
+  test('a commit without trailers belongs to the task it was confirmed for, and waits for the predecessors of that task', async () => {
+    const ctx = await setup({ tasks: ['A', 'D', 'G', 'J'], prepare: project => put(taskFile(project, 'Z'), taskDoc('Z')) });
+    const { project } = ctx;
+    // 배정한 뒤 G의 선행이 다른 공간의 A로 바뀌었고, A는 검증에서 실패했다. G의 변경은 trailer 없는 커밋에 있다.
+    follow(ctx, 'G', 'A');
+    const a = await complete(ctx, 'A');
+    const one = await commitOther(ctx.pathOf('G'), 'src/g.js', '// G\n', 'feat: eta');
+    await record(ctx, 'G', null);
+    await complete(ctx, 'J');
+    await git(ctx.pathOf('D'), 'merge', '-q', '--ff-only', one);
+    await complete(ctx, 'D');
+    const failed = candidateOf(await start(ctx, { task: 'A' }), 'A');
+    assert.equal((await integrate(project, finishRequest(failed, 'failed'))).result.status, 'held');
+    const first = await start(ctx);
+    waiting(first);
+    assert.deepEqual([stateOf(first, 'G'), stateOf(first, 'J')], [['not-required'], ['held', 'unapproved-commit']], show(first));
+    const confirm = name => start(ctx, { task: name, confirmed: { resultId: rowOf(first, name).resultId, paths: [], commits: [one] } });
+    for (const name of ['G', 'J', 'D']) {
+      const out = await confirm(name);
+      waiting(out);
+      assert.deepEqual([stateOf(out, name), taskIds(reasonOf(out, name).keys)], [['held', 'after-held'], [T.A.key.taskId]], show(out));
+    }
+    await accept(ctx, candidateOf(await start(ctx, { task: 'A' }), 'A'));
+    // J와 D는 자기 커밋으로 완료했으므로, 그 커밋을 거기에도 확인받았다고 그 Task의 것이 되지는 않는다. G는 그것들을 기다리지 않는다.
+    const alone = candidateOf(await start(ctx, { task: 'G' }), 'G');
+    assert.equal(alone.targetOid, one);
+    await accept(ctx, candidateOf(await start(ctx, { task: 'J', replaces: alone.attempt }), 'J'));
+    assert.deepEqual(await Promise.all([a, one].map(oid => contains(project, oid, ctx.integration.branch))), [true, true]);
+  });
+
+  for (const [label, trailer, from] of [['an automatic merge that was confirmed for it'],
+    ['an automatic merge that was confirmed for it, in another space', undefined, 'D'], ['a commit whose trailers name the later task', 'J', 'J'],
+    ['a commit whose trailers name a task without results', 'A', 'J'], ['a commit whose trailers name a task outside the batch', 'E', 'J'],
+    ['a commit whose trailers name a task of another space', 'D', 'D'],
+    ['a commit whose trailers name a task without results, in another space', 'A', 'D'], ['a commit whose trailers name a task outside the batch, in another space', 'E', 'D'],
+    ['a commit that was received for the later task', 'J']]) {
+    test('a result never passes by a held task that it takes in: ' + label, async () => {
+      const ctx = await setup({ tasks: ['A', 'D', 'G', 'J'], prepare: project => put(taskFile(project, 'Z'), taskDoc('Z')) });
+      const { project } = ctx, space = ctx.pathOf('G'), name = from ?? 'J';
+      const confirmFor = (row, task, commits, replaces = null) => start(ctx, { task, replaces, confirmed: { resultId: row.resultId, paths: [], commits } });
+      let commit;
+      if (!trailer) {
+        // G의 앞 완료는 이미 들어갔고, 기준 브랜치를 자동 병합한 커밋만 남아 있다.
+        await complete(ctx, 'G');
+        await accept(ctx, candidateOf(await start(ctx, { task: 'G' }), 'G'));
+        await commitOther(project, 'notes.txt', 'by the user\n');
+        await git(space, 'merge', '-q', '--no-ff', '-m', 'take main', 'main');
+        commit = await oidOf(space, 'HEAD');
+        await record(ctx, 'G', null);
+      } else if (from) {
+        commit = await commitOther(space, 'src/g.js', '// G\n', 'feat: eta\n\n' + trailersOf(trailer));
+        await record(ctx, 'G', null);
+      } else {
+        await record(ctx, 'G', null);
+        commit = await complete(ctx, 'J');
+      }
+      const first = await start(ctx, { task: 'G' });
+      const own = await confirmFor(rowOf(first, 'G'), 'G', [commit]);
+      if (from === 'D') await git(ctx.pathOf('D'), 'merge', '-q', '--ff-only', commit);
+      if (trailer !== 'J' || from) await complete(ctx, name);
+      // G의 묶음 밖 선행을 다시 열었다. G를 함께 넣는 결과도 G의 선행을 기다린다. 뒤 Task만 지정해도 같다.
+      put(taskFile(project, 'Z'), taskDoc('Z', { status: 'in_progress' }));
+      const open = own.result.candidate?.attempt ?? null;
+      const seen = await start(ctx, { replaces: open });
+      waiting(seen);
+      assert.deepEqual([stateOf(seen, 'G'), taskIds(reasonOf(seen, 'G').keys)], [['held', 'after-missing'], [T.Z.key.taskId]], show(seen));
+      const again = replaces => trailer && from ? confirmFor(rowOf(seen, name), name, [commit], replaces) : start(ctx, { task: name, replaces });
+      const alone = await again(null);
+      waiting(alone);
+      assert.deepEqual([stateOf(alone, name), taskIds(reasonOf(alone, name).keys)], [['held', 'after-missing'], [T.Z.key.taskId]], show(alone));
+      put(taskFile(project, 'Z'), taskDoc('Z'));
+      await accept(ctx, candidateOf(await again(null), name));
+      assert.equal(await contains(project, commit, ctx.integration.branch), true);
+    });
+  }
+
+  test('a predecessor of a task that goes in together must be readable too', async () => {
+    const ctx = await setup({ tasks: ['B', 'C', 'D'] }), { project } = ctx;
+    // D는 C의 커밋 위에서 완료했고, C는 커밋 없이 다시 완료했다. C의 선행 B는 D의 커밋 위에서 다시 완료해 D와 C가 먼저 들어간다.
+    await complete(ctx, 'B');
+    const taken = await complete(ctx, 'C');
+    await record(ctx, 'C', null);
+    await git(ctx.pathOf('D'), 'merge', '-q', '--ff-only', taken);
+    const middle = await complete(ctx, 'D');
+    await git(ctx.pathOf('B'), 'merge', '-q', '--ff-only', middle);
+    const last = await complete(ctx, 'B'), outbox = path.join(ctx.pathOf('B'), '.memory', 'worktrees', 'outbox');
+    const file = fs.readdirSync(outbox).map(item => path.join(outbox, item)).find(item => JSON.parse(read(item)).commitOid === last), bytes = read(file);
+    put(file, bytes + '\n');
+    const out = await start(ctx, { task: 'D' });
+    waiting(out);
+    assert.deepEqual([stateOf(out, 'D'), taskIds(reasonOf(out, 'D').keys)], [['held', 'record-changed'], [T.B.key.taskId]], show(out));
+    put(file, bytes);
+    for (const name of ['D', 'B']) await accept(ctx, candidateOf(await start(ctx, { task: name }), name));
+    assert.equal(await contains(project, last, ctx.integration.branch), true);
+  });
+
+  test('a later task that was confirmed for the same commit does not hold the earlier one', async () => {
+    const ctx = await setup({ tasks: ['B', 'C', 'D'] });
+    const { project } = ctx;
+    // C는 D의, D는 B의 뒤 Task다. B의 커밋을 B와 C에 모두 확인받았다. D는 B를 기다리므로 B가 C 때문에 D를 기다리면 서로 기다린다.
+    follow(ctx, 'C', 'D');
+    follow(ctx, 'D', 'B');
+    // C는 그 뒤의 커밋까지 확인받았다.
+    const space = ctx.pathOf('B'), one = await commitOther(space, 'src/b.js', '// B\n', 'feat: beta'), two = await commitOther(space, 'src/c.js', '// C\n', 'feat: gamma');
+    for (const name of ['B', 'C']) await record(ctx, name, null);
+    await complete(ctx, 'D');
+    const first = await start(ctx), open = candidateOf(first, 'D');
+    const confirm = (name, commits, replaces = null) => start(ctx, { task: name, replaces, confirmed: { resultId: rowOf(first, name).resultId, paths: [], commits } });
+    const later = await confirm('C', [one, two], open.attempt);
+    waiting(later);
+    assert.deepEqual(stateOf(later, 'C'), ['queued', 'after-pending'], show(later));
+    // B와 C 사이에 있는 D의 설계가 바뀌어도 B는 먼저 들어간다.
+    const design = read(taskFile(project, 'D'));
+    put(taskFile(project, 'D'), redesign(design));
+    const made = candidateOf(await confirm('B', [one]), 'B');
+    assert.equal(made.targetOid, one);
+    await accept(ctx, made);
+    put(taskFile(project, 'D'), design);
+    await accept(ctx, candidateOf(await start(ctx), 'D'));
+    await accept(ctx, candidateOf(await start(ctx), 'C'));
+    assert.equal(await contains(project, two, ctx.integration.branch), true);
+  });
+
+  for (const [label, own, between, code, blocker, kind] of [['a predecessor outside the batch', ['B', 'Z'], null, 'after-missing', 'Z'], ['a predecessor in the batch', ['B', 'A'], null, 'after-pending', 'A'],
+    ['a predecessor of the task between them', ['D'], ['B', 'A'], 'after-pending', 'A'], ['a changed design', ['D'], ['B'], 'contract-changed', 'C'],
+    ['a predecessor outside the batch, by an automatic merge', ['B', 'Z'], null, 'after-missing', 'Z', 'merge'],
+    ['a predecessor outside the batch, by a commit that names the earlier task', ['B', 'Z'], null, 'after-missing', 'Z', 'trailer'],
+    ['a commit of its own that is left out', ['B'], null, 'after-held', 'C', 'left'],
+    ['a predecessor outside the batch, when its own commit lies further on', ['B', 'Z'], null, 'after-missing', 'Z', 'beyond']]) {
+    test('a later task whose confirmed commit goes in with the earlier one holds it for ' + label, async () => {
+      const ctx = await setup({ tasks: ['A', 'B', 'C', 'D'], prepare: project => put(taskFile(project, 'Z'), taskDoc('Z')) }), { project } = ctx;
+      follow(ctx, 'C', ...own);
+      if (between) follow(ctx, 'D', ...between);
+      const space = ctx.pathOf('B'), commits = [await commitOther(space, 'src/c.js', '// C\n', 'feat: gamma' + (kind === 'trailer' ? '\n\n' + trailersOf('B') : ''))];
+      if (kind === 'merge') {
+        await commitOther(project, 'notes.txt', 'by the user\n');
+        await git(space, 'merge', '-q', '--no-ff', '-m', 'take main', 'main');
+        commits.push(await oidOf(space, 'HEAD'));
+      }
+      if (kind === 'beyond') commits.push(await commitOther(space, 'src/c.js', '// C\n// more\n', 'feat: more gamma'));
+      await record(ctx, 'C', null);
+      // 새 커밋으로 완료한 앞 Task와 커밋 없이 완료한 앞 Task를 모두 본다.
+      if (between || kind === 'beyond') await record(ctx, 'B', null); else await complete(ctx, 'B');
+      const left = kind === 'left' ? await commitTask(space, 'C') : null, design = read(taskFile(project, 'C'));
+      if (blocker === 'Z') put(taskFile(project, 'Z'), taskDoc('Z', { status: 'in_progress' }));
+      if (blocker === 'C' && !left) put(taskFile(project, 'C'), redesign(design));
+      const first = await start(ctx), confirm = (name, list) => start(ctx, { task: name, confirmed: { resultId: rowOf(first, name).resultId, paths: [], commits: list } });
+      assert.equal(first.result.candidate, null, show(first));
+      waiting(await confirm('C', commits));
+      // 자동 병합은 앞 Task에 확인받지 않아도 들어간다.
+      for (const out of [await confirm('B', commits.slice(0, 1)), await start(ctx)]) {
+        waiting(out);
+        assert.deepEqual([stateOf(out, 'B'), codes(rowOf(out, 'B').reasons), taskIds(reasonOf(out, 'B').keys)], [[code === 'after-pending' ? 'queued' : 'held', code], [code], [T[blocker].key.taskId]], show(out));
+      }
+      if (blocker === 'Z') put(taskFile(project, 'Z'), taskDoc('Z'));
+      if (blocker === 'C' && !left) put(taskFile(project, 'C'), design);
+      if (blocker === 'A') {
+        await complete(ctx, 'A');
+        await accept(ctx, candidateOf(await start(ctx, { task: 'A' }), 'A'));
+      }
+      await accept(ctx, candidateOf(left ? await confirm('C', [...commits, left]) : await start(ctx, { task: 'B' }), 'B'));
+      assert.deepEqual(await Promise.all(commits.map(oid => contains(project, oid, ctx.integration.branch))), commits.map((_, index) => index === 0 || kind !== 'beyond'));
+    });
+  }
+
+  test('a later task found by its confirmation still holds the earlier one fully when a received commit leads to it', async () => {
+    const ctx = await setup({ tasks: ['B', 'C', 'D', 'X'] });
+    // X는 C의, C는 D의, D는 B의 뒤 Task다. X의 커밋이 B의 커밋에 들어 있어 X와 그 선행 C가 함께 들어가므로 C의 선행 D도 기다린다.
+    follow(ctx, 'C', 'D');
+    follow(ctx, 'D', 'B');
+    const one = await commitOther(ctx.pathOf('B'), 'src/c.js', '// C\n', 'feat: gamma');
+    await record(ctx, 'C', null);
+    await complete(ctx, 'X');
+    await record(ctx, 'X', null);
+    await complete(ctx, 'B');
+    await complete(ctx, 'D');
+    const first = await start(ctx), confirm = name => start(ctx, { task: name, confirmed: { resultId: rowOf(first, name).resultId, paths: [], commits: [one] } });
+    for (const name of ['C', 'X', 'B']) waiting(await confirm(name));
+    const out = await start(ctx);
+    waiting(out);
+    assert.deepEqual([stateOf(out, 'B'), taskIds(reasonOf(out, 'B').keys)], [['queued', 'after-pending'], [T.D.key.taskId]], show(out));
+  });
+
+  test('each later task that was confirmed for the commit is judged, not only the first', async () => {
+    const ctx = await setup({ tasks: ['B', 'C', 'Y'], prepare: project => {
+      put(taskFile(project, 'Z'), taskDoc('Z'));
+      put(taskFile(project, 'Y'), taskDoc('Y', { status: 'pending', previous: [] }));
+    } }), { project } = ctx;
+    follow(ctx, 'Y', 'B', 'Z');
+    const one = await commitOther(ctx.pathOf('B'), 'src/c.js', '// C\n', 'feat: gamma');
+    await git(ctx.pathOf('Y'), 'merge', '-q', '--ff-only', one);
+    for (const name of ['C', 'Y']) await record(ctx, name, null);
+    await complete(ctx, 'B');
+    put(taskFile(project, 'Z'), taskDoc('Z', { status: 'in_progress' }));
+    const first = await start(ctx);
+    assert.equal(first.result.candidate, null, show(first));
+    for (const name of ['C', 'Y', 'B']) waiting(await start(ctx, { task: name, confirmed: { resultId: rowOf(first, name).resultId, paths: [], commits: [one] } }));
+    const out = await start(ctx);
+    waiting(out);
+    assert.deepEqual([stateOf(out, 'B'), taskIds(reasonOf(out, 'B').keys)], [['held', 'after-missing'], [T.Z.key.taskId]], show(out));
+    put(taskFile(project, 'Z'), taskDoc('Z'));
+    await accept(ctx, candidateOf(await start(ctx), 'B'));
+    assert.equal(await contains(project, one, ctx.integration.branch), true);
+  });
+
+  for (const order of [['C', 'Y'], ['Y', 'C']]) {
+    test('every task that goes in is judged even when one of them already holds the result, in any order of registration: ' + order.join(', '), async () => {
+      const ctx = await setup({ tasks: ['B', ...order], prepare: project => {
+        put(taskFile(project, 'Z'), taskDoc('Z'));
+        for (const name of ['C', 'Y']) put(taskFile(project, name), taskDoc(name, { status: 'pending', previous: [] }));
+      } }), { project } = ctx;
+      follow(ctx, 'C');
+      follow(ctx, 'Y', 'Z');
+      const one = await commitOther(ctx.pathOf('B'), 'src/c.js', '// C\n', 'feat: gamma');
+      for (const name of ['C', 'Y']) {
+        await git(ctx.pathOf(name), 'merge', '-q', '--ff-only', one);
+        await record(ctx, name, null);
+      }
+      await complete(ctx, 'B');
+      put(taskFile(project, 'Z'), taskDoc('Z', { status: 'in_progress' }));
+      const rows = await start(ctx), confirm = name => start(ctx, { task: name, confirmed: { resultId: rowOf(rows, name).resultId, paths: [], commits: [one] } });
+      // C는 검증에서 보류됐고 지금 다시 실행 중이다. Y의 묶음 밖 선행은 끝나지 않았다.
+      assert.equal((await integrate(project, finishRequest(candidateOf(await confirm('C'), 'C'), 'failed'))).result.status, 'held');
+      for (const name of ['Y', 'B']) waiting(await confirm(name));
+      const session = path.join(ctx.pathOf('C'), '.memory', 'worktrees', 'session.json');
+      put(session, JSON.stringify({ version: 1, workspaceId: ctx.spaceOf('C').workspaceId, sessionId: id(), task: T.C.key,
+        startedAt: '2026-01-02T10:00:00+09:00', startOperation: id() }));
+      const out = await start(ctx), row = rowOf(out, 'B');
+      waiting(out);
+      assert.deepEqual([row.state, ...row.reasons.map(({ code, keys }) => [code, taskIds(keys)]).sort()],
+        ['held', ['after-missing', [T.Z.key.taskId]], ['session-active', [T.C.key.taskId]]], show(out));
+      fs.rmSync(session);
+      put(taskFile(project, 'Z'), taskDoc('Z'));
+      await accept(ctx, candidateOf(await start(ctx, { task: 'B' }), 'B'));
+      assert.equal(await contains(project, one, ctx.integration.branch), true);
+    });
+  }
+
+  for (const order of [['C', 'Y'], ['Y', 'C']]) {
+    test('a task whose history cannot be read does not hide what the other tasks say, in any order of registration: ' + order.join(', '), async () => {
+      const ctx = await setup({ tasks: ['B', ...order], prepare: project => {
+        for (const name of ['C', 'Y']) put(taskFile(project, name), taskDoc(name, { status: 'pending', previous: [] }));
+      } }), { project } = ctx;
+      for (const name of ['C', 'Y']) follow(ctx, name);
+      const one = await commitOther(ctx.pathOf('B'), 'src/b.js', '// B\n', 'feat: beta'), last = {};
+      for (const name of ['C', 'Y']) {
+        const space = ctx.pathOf(name);
+        await git(space, 'merge', '-q', '--ff-only', one);
+        for (const text of ['one', 'two']) {
+          last[name] = [...last[name] ?? [], await commitOther(space, `src/${name.toLowerCase()}.js`, `// ${text}\n`, `feat: ${text}`)];
+        }
+      }
+      for (const name of ['C', 'Y', 'B']) await record(ctx, name, null);
+      const rows = await start(ctx);
+      // C와 Y는 B의 커밋에서 갈라진 커밋까지 확인받고 검증에서 보류됐다.
+      for (const name of ['C', 'Y']) {
+        const candidate = candidateOf(await start(ctx, { task: name, confirmed: { resultId: rowOf(rows, name).resultId, paths: [], commits: [one, ...last[name]] } }), name);
+        assert.equal((await integrate(project, finishRequest(candidate, 'failed'))).result.status, 'held');
+      }
+      // C의 커밋은 읽을 수 있지만 그 앞의 커밋을 읽지 못한다. Y를 기다린다는 것은 그래도 알린다. 옛 Git은 이때 오류 없이 들어 있지 않다고 답한다.
+      const back = await hideObject(project, last.C[0]), asked = await exec('git', ['merge-base', '--is-ancestor', one, last.C[1]], { cwd: project });
+      const out = await start(ctx, { task: 'B', confirmed: { resultId: rowOf(rows, 'B').resultId, paths: [], commits: [one] } }), row = rowOf(out, 'B');
+      // C가 B의 뒤 Task가 돼도 같다.
+      follow(ctx, 'C', 'B');
+      const later = await start(ctx, { task: 'B' });
+      back();
+      for (const [answer, { state, reasons }] of [[out, row], [later, rowOf(later, 'B')]]) {
+        waiting(answer);
+        assert.deepEqual([state, ...reasons.map(({ code, keys }) => [code, taskIds(keys)]).sort()],
+          ['held', ['after-held', [T.Y.key.taskId]], ...asked.code > 1 ? [['git-error', []]] : []], show(answer));
+      }
+    });
+
+    test('a task that goes in is judged although Git cannot read what another one waits for, in any order of registration: ' + order.join(', '), async () => {
+      const ctx = await setup({ tasks: ['B', ...order, 'D'], prepare: project => {
+        put(taskFile(project, 'Z'), taskDoc('Z'));
+        for (const name of ['C', 'Y']) put(taskFile(project, name), taskDoc(name, { status: 'pending', previous: [] }));
+      } }), { project } = ctx;
+      follow(ctx, 'C', 'D');
+      follow(ctx, 'Y', 'Z');
+      const one = await commitOther(ctx.pathOf('B'), 'src/c.js', '// C\n', 'feat: gamma');
+      for (const name of ['C', 'Y']) {
+        await git(ctx.pathOf(name), 'merge', '-q', '--ff-only', one);
+        await record(ctx, name, null);
+      }
+      const middle = await commitTask(ctx.pathOf('D'), 'D'), d = await complete(ctx, 'D'), b = await complete(ctx, 'B');
+      put(taskFile(project, 'Z'), taskDoc('Z', { status: 'in_progress' }));
+      const rows = await start(ctx);
+      for (const name of ['C', 'Y', 'B']) waiting(await start(ctx, { task: name, confirmed: { resultId: rowOf(rows, name).resultId, paths: [], commits: [one] } }));
+      // C의 선행 D의 커밋은 읽을 수 있지만 그 앞의 커밋을 읽지 못한다. Y의 묶음 밖 선행은 그래도 알린다.
+      const back = await hideObject(project, middle), asked = await exec('git', ['merge-base', '--is-ancestor', b, d], { cwd: project });
+      const out = await start(ctx, { task: 'B' }), row = rowOf(out, 'B');
+      back();
+      waiting(out);
+      const missing = ['after-missing', [T.Z.key.taskId]];
+      assert.deepEqual([row.state, ...row.reasons.map(({ code, keys }) => [code, taskIds(keys)]).sort().filter(([code]) => asked.code > 1 || code === 'after-missing')],
+        ['held', missing, ...asked.code > 1 ? [['git-error', []]] : []], show(out));
+    });
+  }
+
+  for (const order of [['D', 'Z'], ['Z', 'D']]) {
+    test('every predecessor is judged although Git cannot read the history of one, in any order of the contract: ' + order.join(', '), async () => {
+      const ctx = await setup({ tasks: ['B', 'D'], prepare: project => put(taskFile(project, 'Z'), taskDoc('Z')) }), { project } = ctx;
+      follow(ctx, 'B', ...order);
+      const b = await complete(ctx, 'B'), middle = await commitTask(ctx.pathOf('D'), 'D'), d = await complete(ctx, 'D');
+      put(taskFile(project, 'Z'), taskDoc('Z', { status: 'in_progress' }));
+      const back = await hideObject(project, middle), asked = await exec('git', ['merge-base', '--is-ancestor', b, d], { cwd: project });
+      const out = await start(ctx, { task: 'B' }), row = rowOf(out, 'B');
+      back();
+      waiting(out);
+      assert.deepEqual([row.state, ...row.reasons.map(({ code, keys }) => [code, taskIds(keys)]).sort().filter(([code]) => asked.code > 1 || code === 'after-missing')],
+        ['held', ['after-missing', [T.Z.key.taskId]], ...asked.code > 1 ? [['git-error', []]] : []], show(out));
+    });
+  }
+
+  for (const order of [['C', 'Y'], ['Y', 'C']]) {
+    test('a later task that is also reached through another one is judged alike in any order of registration: ' + order.join(', '), async () => {
+      const ctx = await setup({ tasks: ['B', ...order, 'X', 'D'], prepare: async project => {
+        put(taskFile(project, 'Z'), taskDoc('Z'));
+        // B만 앞 Task로 두어 C와 Y가 다른 공간에서 등록한 순서대로 든다.
+        for (const name of ['C', 'Y', 'X', 'D']) put(taskFile(project, name), taskDoc(name, { status: 'pending', previous: [] }));
+      } }), { project } = ctx;
+      // X는 Y의, Y는 C의, C는 D의, D는 B와 묶음 밖 Z의 뒤 Task다. X의 커밋이 B의 커밋에 들어 있어 Y와 C도 함께 들어가므로 D를 기다린다.
+      for (const [name, ...previous] of [['X', 'Y'], ['Y', 'C'], ['C', 'D'], ['D', 'B', 'Z']]) follow(ctx, name, ...previous);
+      const one = await commitOther(ctx.pathOf('B'), 'src/c.js', '// C\n', 'feat: gamma');
+      for (const name of ['C', 'Y', 'X']) await git(ctx.pathOf(name), 'merge', '-q', '--ff-only', one);
+      for (const name of ['C', 'Y']) await record(ctx, name, null);
+      const taken = await complete(ctx, 'X');
+      await record(ctx, 'X', null);
+      await git(ctx.pathOf('B'), 'merge', '-q', '--ff-only', taken);
+      await complete(ctx, 'B');
+      put(taskFile(project, 'Z'), taskDoc('Z', { status: 'in_progress' }));
+      const first = await start(ctx);
+      assert.equal(first.result.candidate, null, show(first));
+      for (const name of ['C', 'Y', 'X', 'B']) waiting(await start(ctx, { task: name, confirmed: { resultId: rowOf(first, name).resultId, paths: [], commits: [one] } }));
+      const out = await start(ctx);
+      waiting(out);
+      assert.deepEqual([stateOf(out, 'B'), taskIds(reasonOf(out, 'B').keys)], [['queued', 'after-pending'], [T.D.key.taskId]], show(out));
+    });
+  }
+
+  test('earlier tasks that share a commit of one later task wait for each other until one of them takes in the other', async () => {
+    const ctx = await setup({ tasks: ['A', 'B', 'C'] }), { project } = ctx, [left, right] = [ctx.pathOf('A'), ctx.pathOf('B')];
+    follow(ctx, 'C', 'A', 'B');
+    const one = await commitOther(right, 'src/c.js', '// C\n', 'feat: gamma');
+    await git(left, 'merge', '-q', '--ff-only', one);
+    await record(ctx, 'C', null);
+    for (const name of ['A', 'B']) await complete(ctx, name);
+    const ids = await start(ctx), confirm = (name, out) => start(ctx, { task: name, confirmed: { resultId: rowOf(out, name).resultId, paths: [], commits: [one] } });
+    assert.equal(ids.result.candidate, null, show(ids));
+    for (const name of ['C', 'A', 'B']) waiting(await confirm(name, ids));
+    const knot = await start(ctx);
+    waiting(knot);
+    assert.deepEqual(['A', 'B'].map(name => [stateOf(knot, name), taskIds(reasonOf(knot, name).keys)]),
+      [[['queued', 'after-pending'], [T.B.key.taskId]], [['queued', 'after-pending'], [T.A.key.taskId]]], show(knot));
+    // 한쪽 공간에서 다른 쪽의 커밋을 병합하고 새 커밋으로 다시 완료한 뒤, 다른 쪽은 사유대로 커밋 없이 다시 완료한다.
+    await git(left, 'merge', '-q', '--no-ff', '-m', 'take beta', await oidOf(right, 'HEAD'));
+    const last = await complete(ctx, 'A');
+    waiting(await confirm('A', await start(ctx)));
+    const next = await start(ctx);
+    waiting(next);
+    assert.deepEqual([stateOf(next, 'B'), taskIds(reasonOf(next, 'B').keys)], [['held', 'after-missing'], [T.A.key.taskId]], show(next));
+    await record(ctx, 'B', null);
+    await accept(ctx, candidateOf(await start(ctx), 'A'));
+    assert.deepEqual(await Promise.all([one, last].map(oid => contains(project, oid, ctx.integration.branch))), [true, true]);
+    const end = await start(ctx);
+    assert.deepEqual([end.result.candidate, ...['B', 'C'].map(name => stateOf(end, name))], [null, ['not-required'], ['not-required']], show(end));
+  });
+
+  test('predecessors that turned into a circle after the assignment do not stop the task before them', async () => {
+    const ctx = await setup({ tasks: ['A', 'B', 'C', 'D'] }), { project } = ctx;
+    // C는 D의, D는 B와 A의, A는 D의 뒤 Task다. 배정은 이런 순환을 거부하지만 루트의 계약은 그 뒤에 바뀔 수 있다.
+    follow(ctx, 'C', 'D');
+    follow(ctx, 'D', 'B', 'A');
+    follow(ctx, 'A', 'D');
+    const one = await commitOther(ctx.pathOf('B'), 'src/c.js', '// C\n', 'feat: gamma');
+    await record(ctx, 'C', null);
+    await complete(ctx, 'B');
+    const first = await start(ctx), confirm = name => start(ctx, { task: name, confirmed: { resultId: rowOf(first, name).resultId, paths: [], commits: [one] } });
+    waiting(await confirm('C'));
+    await accept(ctx, candidateOf(await confirm('B'), 'B'));
+    assert.equal(await contains(project, one, ctx.integration.branch), true);
+  });
+
+  test('an automatic merge is compared only for a result that has nothing left to wait for', async () => {
+    const ctx = await setup({ tasks: ['B', 'C', 'G', 'J'], prepare: project => put(taskFile(project, 'Z'), taskDoc('Z')) });
+    const { project } = ctx;
+    await commitOther(project, 'notes.txt', 'by the user\n');
+    /** early를 완료한 공간에서 기준 브랜치를 병합하고 late를 완료한 뒤 early를 커밋 없이 다시 완료했다. late의 이력에 그 커밋과 병합이 있다. */
+    const layer = async (early, late) => {
+      await complete(ctx, early);
+      await git(ctx.pathOf(early), 'merge', '-q', '--no-ff', '-m', 'take main', 'main');
+      await complete(ctx, late);
+      await record(ctx, early, null);
+    };
+    await layer('C', 'B');
+    await layer('G', 'J');
+    /** 대조할 시간이 없는데도 병합을 대조하지 않고 그 사유로만 멈추는지 본다. */
+    const stops = async (name, code, other) => {
+      const out = await integrateWith(ctx, startRequest({ task: name }), { mergeLimit: 0, trace: true });
+      waiting(out);
+      assert.deepEqual([stateOf(out, name), taskIds(reasonOf(out, name).keys), mergesOf(out).length], [['held', code], [T[other].key.taskId], 0], show(out));
+    };
+    // B와 함께 들어가는 C의 결과 기록이 달라졌다. J와 함께 들어가는 G의 묶음 밖 선행 Z를 다시 열었다.
+    const outbox = path.join(ctx.pathOf('C'), '.memory', 'worktrees', 'outbox');
+    const source = fs.readdirSync(outbox).map(item => path.join(outbox, item)).find(item => JSON.parse(read(item)).commitOid === null), written = read(source);
+    put(source, `${written}\n`);
+    put(taskFile(project, 'Z'), taskDoc('Z', { status: 'in_progress' }));
+    await stops('B', 'after-held', 'C');
+    await stops('J', 'after-missing', 'Z');
+    put(source, written);
+    put(taskFile(project, 'Z'), taskDoc('Z'));
+    // 시간 제한으로 보류하지 않았으므로 지정하지 않아도 다시 본다.
+    const next = await integrateWith(ctx, startRequest(), { trace: true });
+    await accept(ctx, candidateOf(next, 'B'));
+    assert.deepEqual([stateOf(next, 'J'), mergesOf(next).length > 0], [['queued'], true], show(next));
+    for (const name of ['G', 'J']) await accept(ctx, candidateOf(await start(ctx), name));
+  });
+
+  test('a follower waits for a predecessor whose merge ran out of time in the same request, whichever of them is judged first', async () => {
+    const noTime = { mergeLimit: 0 };
+    for (const [name, other] of [['A', 'F'], ['F', 'A']]) {
+      const ctx = await setup({ tasks: ['A', 'F'] });
+      const { project } = ctx, space = ctx.pathOf(name);
+      // 배정한 뒤 other의 선행이 다른 공간의 name으로 바뀌었다. name은 기준 브랜치를 병합하고 한 번 더 커밋해 완료한 뒤 커밋 없이 다시 완료했고, other는 그
+      // 커밋 위에서 완료했다.
+      follow(ctx, other, name);
+      await complete(ctx, name);
+      await commitOther(project, 'notes.txt', 'by the user\n');
+      await git(space, 'merge', '-q', '--no-ff', '-m', 'take main', 'main');
+      const merge = await oidOf(space, 'HEAD'), last = await complete(ctx, name);
+      await record(ctx, name, null);
+      await git(ctx.pathOf(other), 'merge', '-q', '--ff-only', last);
+      await complete(ctx, other);
+      // 둘 다 그 병합을 대조하지 못한다. other는 name을 기다린다고만 알린다. 먼저 대조하다 걸렸어도 그렇다.
+      const both = await integrateWith(ctx, startRequest(), noTime);
+      waiting(both);
+      assert.deepEqual([stateOf(both, name), reasonOf(both, name).values, stateOf(both, other), taskIds(reasonOf(both, other).keys)],
+        [['held', 'merge-timeout'], [merge], ['held', 'after-held'], [T[name].key.taskId]], show(both));
+      const again = candidateOf(await start(ctx, { task: name }), name);
+      // 뒤 Task만 지정하면 name의 병합은 대조하지 않는다. 사용자가 그 병합을 other에만 확인했다.
+      const alone = await integrateWith(ctx, startRequest({ task: other, replaces: again.attempt }), noTime);
+      waiting(alone);
+      assert.deepEqual([stateOf(alone, other), reasonOf(alone, other).values], [['held', 'merge-timeout'], [merge]], show(alone));
+      const confirmed = { resultId: rowOf(alone, other).resultId, paths: [], commits: [merge] };
+      const open = candidateOf(await start(ctx, { task: other, confirmed }), other);
+      // 둘을 모두 심사하다 name을 시간 제한으로 보류했으면, 다음 start의 답과 같이 other는 name을 기다린다.
+      for (const out of [await integrateWith(ctx, startRequest({ replaces: open.attempt }), noTime), await start(ctx)]) {
+        waiting(out);
+        assert.deepEqual([stateOf(out, name), reasonOf(out, name).values, stateOf(out, other), taskIds(reasonOf(out, other).keys)],
+          [['held', 'merge-timeout'], [merge], ['held', 'after-held'], [T[name].key.taskId]], show(out));
+      }
+      for (const item of [name, other]) await accept(ctx, candidateOf(await start(ctx, { task: item }), item));
+    }
+  });
+
+  test('the check before a finish names the same task as the next start when a merge runs out of time', async () => {
+    const ctx = await setup({ tasks: ['A', 'D', 'F'] });
+    const { project } = ctx, space = ctx.pathOf('A'), noTime = { mergeLimit: 0 };
+    // D와 F의 선행은 다른 공간의 A다. A는 기준 브랜치를 병합하고 한 번 더 커밋해 완료한 뒤 커밋 없이 다시 완료했다. F는 A의 커밋 없이 완료했다.
+    for (const name of ['D', 'F']) follow(ctx, name, 'A');
+    await complete(ctx, 'A');
+    await commitOther(project, 'notes.txt', 'by the user\n');
+    await git(space, 'merge', '-q', '--no-ff', '-m', 'take main', 'main');
+    const merge = await oidOf(space, 'HEAD'), last = await complete(ctx, 'A');
+    await record(ctx, 'A', null);
+    const other = await complete(ctx, 'F', { collected: false });
+    // D는 두 이력을 모두 담았다. F의 결과를 아직 받지 않아 F의 커밋은 사용자가 확인했다.
+    await git(ctx.pathOf('D'), 'merge', '-q', '--ff-only', last);
+    await git(ctx.pathOf('D'), 'merge', '-q', '--no-ff', '-m', 'take the other', other);
+    await complete(ctx, 'D');
+    const { resultId } = rowOf(await start(ctx, { task: 'D' }), 'D');
+    const made = candidateOf(await start(ctx, { task: 'D', confirmed: { resultId, paths: [], commits: [other] } }), 'D');
+    // 검증하는 동안 F의 결과를 받았다. D는 A와 함께 들어가지만 F를 기다리고, F가 기다리는 A의 병합을 이번에는 대조하지 못한다. 그러면 D도 A를 기다린다.
+    await collectOne(ctx, 'F');
+    const answers = [];
+    for (const request of [finishRequest(made), startRequest()]) {
+      const out = await integrateWith(ctx, request, noTime);
+      answers.push([out.exit, out.result.status, stateOf(out, 'D'), taskIds(reasonOf(out, 'D').keys)]);
+      assert.deepEqual([recordOf(ctx, rowOf(out, 'A').resultId).state, reasonOf(out, 'A').values], ['held', [merge]], show(out));
+    }
+    assert.deepEqual(answers, [[1, 'held', ['held', 'after-held'], [T.A.key.taskId]], [1, 'waiting', ['held', 'after-held'], [T.A.key.taskId]]]);
+  });
+
+  test('results that bring in the same commit are each compared, and a follower among them waits for those that ran out of time', async () => {
+    const ctx = await setup({ tasks: ['A', 'B', 'C', 'X'] });
+    const { project } = ctx, space = ctx.pathOf('B');
+    // 한 공간의 B와 C는 서로 관계없고 X의 선행은 둘 다다. B의 커밋 뒤에 기준 브랜치를 병합했다. 모두 커밋 없이 다시 완료했다.
+    follow(ctx, 'C');
+    follow(ctx, 'X', 'B', 'C');
+    await complete(ctx, 'B');
+    await commitOther(project, 'notes.txt', 'by the user\n');
+    await git(space, 'merge', '-q', '--no-ff', '-m', 'take main', 'main');
+    const merge = await oidOf(space, 'HEAD');
+    await complete(ctx, 'C');
+    const last = await complete(ctx, 'X');
+    for (const name of ['B', 'C', 'X']) await record(ctx, name, null);
+    // B와 C에는 X의 커밋까지 확인받아 셋이 통합할 커밋이 같다. 병합은 X에만 확인받았다.
+    const first = await start(ctx);
+    let open = candidateOf(first, 'B');
+    for (const [name, commit] of [['B', last], ['C', last], ['X', merge]]) {
+      const confirmed = { resultId: rowOf(first, name).resultId, paths: [], commits: [commit] };
+      open = candidateOf(await start(ctx, { task: name, confirmed, replaces: open.attempt }), name);
+      assert.equal(open.targetOid, last);
+    }
+    // B와 C는 저마다 대조하다 걸린다. 어느 쪽을 먼저 심사했는지에 따라 한쪽이 다른 쪽을 기다리지 않는다. X는 대조할 것이 없어도 둘을 기다린다.
+    const out = await integrateWith(ctx, startRequest({ replaces: open.attempt }), { mergeLimit: 0 });
+    waiting(out);
+    assert.deepEqual(['B', 'C', 'X'].map(name => [stateOf(out, name), reasonOf(out, name).values, taskIds(reasonOf(out, name).keys)]),
+      [[['held', 'merge-timeout'], [merge], []], [['held', 'merge-timeout'], [merge], []],
+        [['held', 'after-held'], [], [T.B.key.taskId, T.C.key.taskId]]], show(out));
+    // 함께 들어가는 X의 선행 C가 보류돼 있으므로 B를 지정하면 C부터 해결하라고 알린다. 그대로 C를 지정하면 풀린다.
+    const named = await start(ctx, { task: 'B' });
+    waiting(named);
+    assert.deepEqual([stateOf(named, 'B'), taskIds(reasonOf(named, 'B').keys)], [['held', 'after-held'], [T.C.key.taskId]], show(named));
+    for (const name of ['C', 'B', 'X']) {
+      const next = await start(ctx, { task: name });
+      if (next.result.candidate) await accept(ctx, candidateOf(next, name));
+      else assert.deepEqual([name === 'C', stateOf(next, name)], [false, ['not-required']], show(next));
+    }
+    assert.equal(await contains(project, last, ctx.integration.branch), true);
+  });
+
+  test('the commits of a task are found whatever the trailer settings and the encoding header of the commit say', async () => {
+    const ctx = await setup({ tasks: ['A', 'B', 'C', 'D'] });
+    const { project } = ctx;
+    await complete(ctx, 'A');
+    await accept(ctx, candidateOf(await start(ctx), 'A'));
+    /** 메시지의 글자는 그대로 두고 인코딩 머리글만 넣은 name의 커밋이다. */
+    const headed = async (encoding, name = 'A') => {
+      const file = path.join(fx.base, `commit${++fx.counter}`), space = ctx.pathOf(name);
+      put(file, swap(await git(space, 'cat-file', 'commit', await commitTask(space, name)), '\n\n', `\nencoding ${encoding}\n\n`));
+      await git(space, 'reset', '-q', '--soft', (await git(space, 'hash-object', '-t', 'commit', '-w', '--no-filters', file)).trim());
+      return oidOf(space, 'HEAD');
+    };
+    const left = [await commitTask(ctx.pathOf('A'), 'A'), await headed('UTF-16'), await headed('IBM037')];
+    await record(ctx, 'A', null);
+    const told = async () => {
+      const out = await start(ctx, { task: 'A' });
+      waiting(out);
+      assert.deepEqual([stateOf(out, 'A'), reasonOf(out, 'A').values], [['held', 'unapproved-commit'], [...left].sort()], show(out));
+      return rowOf(out, 'A').resultId;
+    };
+    const resultId = await told();
+    for (const [name, value] of [['trailer.separators', '#'], ['trailer.task.key', 'Task-Id'], ['trailer.plan.key', 'Plan='], ['core.commentChar', 'P']]) {
+      await git(project, 'config', name, value);
+      await told();
+      // 완료 결과를 기록할 때도 커밋의 Task를 그대로 읽는다.
+      if (name === 'trailer.separators') await complete(ctx, 'D');
+      await git(project, 'config', '--unset', name);
+    }
+    const made = candidateOf(await start(ctx, { task: 'A', confirmed: { resultId, paths: [], commits: left } }), 'A');
+    assert.equal(made.targetOid, left[2]);
+    await accept(ctx, made);
+    // B의 앞 완료를 받지 않은 채 C를 완료하고 B를 새 커밋으로 다시 완료했다. Git이 옮긴 메시지에서 읽을 수 없는 커밋은 앞 완료로 치지 않으므로, 확인받아도
+    // C는 그대로 보류한다. B를 먼저 통합하면 C의 커밋도 들어간다.
+    const one = await headed('IBM037', 'B');
+    assert.doesNotMatch(await git(project, 'log', '-1', '--encoding=UTF-8', '--format=%B', one), /^Task: /m);
+    await record(ctx, 'B', one, { collected: false });
+    await complete(ctx, 'C');
+    await complete(ctx, 'B');
+    const before = await start(ctx, { task: 'C' });
+    const confirm = name => start(ctx, { task: name, confirmed: { resultId: rowOf(before, 'C').resultId, paths: [], commits: [one] } });
+    for (const out of [before, await confirm('C')]) {
+      waiting(out);
+      assert.deepEqual([stateOf(out, 'C'), taskIds(reasonOf(out, 'C').keys)], [['held', 'after-missing'], [T.B.key.taskId]], show(out));
+    }
+  });
+
+  test('the last trailer block of a message names its task just as Git reads it', async () => {
+    const ctx = await setup({ tasks: ['A', 'D'] });
+    const space = ctx.pathOf('A'), block = trailersOf('A'), [plan, phase, task] = block.split('\n');
+    await complete(ctx, 'A');
+    await accept(ctx, candidateOf(await start(ctx), 'A'));
+    const scissors = `# ${'-'.repeat(24)} >8 ${'-'.repeat(24)}`;
+    // 앞의 것들은 A의 커밋이고, 뒤의 것들은 블록이 아니거나 이름이나 값이 다르다.
+    const named = [`feat: a\r\n\r\n${block.replaceAll('\n', '\r\n')}\r\n`, `feat: a\n\n${plan}\n${phase}\nTask:\n  ${T.A.key.taskId}\n`,
+      `feat: a\n\ntext\n\nRefs: 1\n${block}\nAcked-by: b\n\n\n`, `feat: a\n\ntext\ntext\n${block}\nSigned-off-by: b\n`,
+      `feat: a\n\n${plan}\n# comment\n${phase}\n${task}\n`, `feat: a\n\n${block}\n\nConflicts:\n\tsrc/a.js\n# comment\n`,
+      `feat: a\n\n${block}\n\n${scissors}\ndiff\n\nTask: P01-T04\n`, `feat: a\n\n${block.replace('Task:', 'Task :')}\n`,
+      `feat: a\n\n${'text\n'.repeat(12)}${block}\n(cherry picked from commit ${'0'.repeat(40)})\n`];
+    const others = [`feat: a\n\ntext\n${block}\n`, `feat: a\n\n${block}\n\ntext\n`, `${block}\n`, `feat: a\n${block}\n`, `feat: a\n\n${block}\nTask: P01-T04\n`,
+      `feat: a\n\n${block.replace(planX, 'other')}\n`, `feat: a\n\n${block.replace('Task:', 'task:')}\n`, `feat: a\n\n${block.replace('Task:', 'X-Task:')}\n`,
+      `feat: a\n\n${block.replaceAll(/^/gm, '  ')}\n`, `feat: a\n\n${scissors}\n\n${block}\n`,
+      `feat: a\n\n${'text\n'.repeat(13)}${block}\nSigned-off-by: b\n`];
+    const left = [];
+    for (const [index, message] of [...named, ...others].entries()) {
+      const file = path.join(fx.base, `message${++fx.counter}`);
+      put(file, message);
+      const commit = (await git(space, 'commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-F', file)).trim();
+      await git(space, 'reset', '-q', '--soft', commit);
+      // 이 시험의 두 목록이 Git의 판독과 같은지도 본다.
+      const lines = (await git(space, 'show', '-s', '--format=%(trailers:only=true,unfold=true)', commit)).split('\n').map(line => line.trimEnd());
+      assert.equal(lines.filter(line => /^(?:plan|phase|task):/i.test(line)).join('\n') === block, index < named.length, JSON.stringify(message));
+      if (index < named.length) left.push(commit);
+    }
+    await record(ctx, 'A', null);
+    const out = await start(ctx, { task: 'A' });
+    waiting(out);
+    assert.deepEqual([stateOf(out, 'A'), reasonOf(out, 'A').values], [['held', 'unapproved-commit'], [...left].sort()], show(out));
+  });
+
+  test('tasks completed again can wait for one another until one of them takes in the new commit of the other', async () => {
+    const ctx = await setup({ tasks: ['A', 'B', 'C'] });
+    const shared = ctx.pathOf('B'), apart = ctx.pathOf('A');
+    // 배정한 뒤 다른 공간의 A가 B의 뒤 Task가 되고, B와 같은 공간의 C는 A도 선행으로 두게 됐다.
+    follow(ctx, 'A', 'B');
+    follow(ctx, 'C', 'B', 'A');
+    const done = {};
+    for (const name of ['B', 'A']) {
+      done[name] = await complete(ctx, name);
+      await accept(ctx, candidateOf(await start(ctx, { task: name }), name));
+    }
+    // C를 완료한 뒤 A를, 그리고 C의 커밋 위에서 B를 새 커밋으로 다시 완료했다. C는 커밋 없이 다시 완료했다.
+    await git(shared, 'merge', '-q', '--no-edit', done.A);
+    await complete(ctx, 'C');
+    done.A = await complete(ctx, 'A');
+    await complete(ctx, 'B');
+    await record(ctx, 'C', null);
+    const answers = async expected => {
+      const out = await start(ctx);
+      waiting(out);
+      assert.deepEqual(['A', 'B', 'C'].map(name => [...stateOf(out, name), ...taskIds(reasonOf(out, name).keys)]), expected, show(out));
+    };
+    const [a, b] = ['A', 'B'].map(name => T[name].key.taskId);
+    const stuck = [['queued', 'after-pending', b], ['queued', 'after-pending', a], ['queued', 'after-pending', a, b]];
+    for (let round = 0; round < 2; round++) await answers(stuck);
+    // A의 이력에는 B의 앞 완료가 없으므로 B의 공간에서 A의 새 커밋을 병합해서는 풀리지 않는다.
+    await git(shared, 'merge', '-q', '--no-edit', done.A);
+    done.B = await complete(ctx, 'B');
+    await answers([['held', 'after-missing', b], ['held', 'after-held', a], ['held', 'after-held', a, b]]);
+    // A의 공간에서 B의 새 커밋을 병합하고 그 위에서 다시 완료하면 B가 먼저, A가 이어서 들어간다.
+    await git(apart, 'merge', '-q', '--no-edit', done.B);
+    await complete(ctx, 'A');
+    for (const name of ['B', 'A']) await accept(ctx, candidateOf(await start(ctx), name));
+    const end = await start(ctx);
+    assert.deepEqual([end.exit, end.result.status, stateOf(end, 'C')], [0, 'none', ['not-required']], show(end));
+  });
+
+  test('a passed candidate goes in only on the position it was made for, and only when every task that comes along can be read', async () => {
+    const ctx = await setup({ tasks: ['A', 'D', 'F'] });
+    const { project } = ctx, worker = ctx.pathOf('D');
+    await complete(ctx, 'A');
+    await accept(ctx, candidateOf(await start(ctx), 'A'));
+    // F의 이력에 D의 커밋이 있고, D는 커밋 없이 다시 완료해 F와 함께 들어간다. D가 앞서 검증에서 보류돼 있어도 그렇다.
+    const d = await complete(ctx, 'D');
+    await git(ctx.pathOf('F'), 'merge', '-q', '--ff-only', d);
+    await complete(ctx, 'F');
+    await record(ctx, 'D', null);
+    for (const kept of [false, true]) {
+      if (kept) assert.equal((await integrate(project, finishRequest(candidateOf(await start(ctx, { task: 'D' }), 'D'), 'failed'))).result.status, 'held');
+      const made = candidateOf(await start(ctx, { task: 'F' }), 'F');
+      // 통과를 기록하고 끊긴 뒤 D의 브랜치 이력을 읽지 못하면 반영하지 않는다. D가 앞서 보류돼 있었으면 시도를 열어 두고, 아니면 D를 기다리게 되어 닫는다.
+      await crashAt(ctx, finishRequest(made), 'verdict-recorded');
+      const tip = await tipOf(ctx), before = await oidOf(worker, 'HEAD');
+      await commitOther(worker, 'later.txt', `${kept}\n`);
+      const unread = await oidOf(worker, 'HEAD');
+      await commitOther(worker, 'last.txt', `${kept}\n`);
+      const back = await hideObject(project, unread);
+      const stopped = await afterCrash(() => integrate(project, finishRequest(made)));
+      back();
+      await git(worker, 'reset', '-q', '--hard', before);
+      assert.deepEqual([recordOf(ctx, made.resultId).attempt.verdict, await tipOf(ctx)], [kept ? 'passed' : 'dropped', tip], show(stopped));
+      if (!kept) {
+        assert.deepEqual([stateOf(stopped, 'F'), taskIds(reasonOf(stopped, 'F').keys)], [['queued', 'after-pending'], [T.D.key.taskId]], show(stopped));
+        continue;
+      }
+      batchStopped(stopped, ctx, 'git-error');
+      // 기록된 이전 위치가 지금의 통합 위치와 다르면 그 위치에서 만든 후보가 아니므로 반영하지 않는다.
+      const file = path.join(integrationsFolder(ctx), `${made.resultId}.json`);
+      put(file, JSON.stringify({ ...JSON.parse(read(file)), previousOid: ctx.baseOid }));
+      const moved = await integrate(project, finishRequest(made));
+      assert.deepEqual([moved.exit, moved.result.status, stateOf(moved, 'F'), await tipOf(ctx)], [1, 'held', ['held', 'candidate-changed'], tip], show(moved));
+    }
+    await accept(ctx, candidateOf(await start(ctx, { task: 'F' }), 'F'));
   });
 
   test('the root can go on with its assigned task, while its other work, submodules and confirmed files are compared', async () => {

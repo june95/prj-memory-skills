@@ -895,6 +895,19 @@ describe('promote', { concurrency }, () => {
     const kept = await promote(ctx, startRequest(ctx));
     assert.deepEqual([...outcome(kept), kept.result.tasks.map(({ key: task, state, reasons }) => [nameOf(task), state, codes(reasons)])],
       [1, 'held', 'after-held', [['A', 'promoted', []], ['B', 'held', ['out-of-scope']], ['C', 'included', []]]], show(kept));
+
+    // C를 담은 커밋으로 다시 완료한 B는 C 뒤에 들어가므로 C만 반영한다. 검증하는 동안 그 B의 결과를 읽지 못하게 됐으면 반영하지 않는다.
+    await git(ctx.pathOf('B'), 'merge', '-q', '-s', 'ort', ctx.integration.branch);
+    const newer = await complete(ctx, 'B'), alone = await candidateOf(ctx);
+    assert.deepEqual(alone.results.map(item => nameOf(item.key)), ['C']);
+    const outbox = path.join(ctx.pathOf('B'), '.memory', 'worktrees', 'outbox');
+    const file = fs.readdirSync(outbox).map(name => path.join(outbox, name)).find(name => JSON.parse(read(name)).commitOid === newer), text = read(file);
+    put(file, text + '\n');
+    const unread = await promote(ctx, finishRequest(alone, alone.checks));
+    assert.deepEqual([...outcome(unread), unread.result.reasons.map(({ keys }) => keys.map(nameOf)), unread.result.promotion.state],
+      [1, 'held', 'record-changed', [['B']], 'closed'], show(unread));
+    put(file, text);
+    assert.deepEqual((await candidateOf(ctx)).results.map(item => nameOf(item.key)), ['C']);
   });
 
   test('wrong requests, foreign evidence and damaged records change nothing', async () => {

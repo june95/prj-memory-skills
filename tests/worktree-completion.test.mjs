@@ -261,15 +261,39 @@ function expectBlocked(out, reasons, issues = []) {
   assert.equal(out.exit, 1);
 }
 
-/** 실행 파일로 부른다. 출력은 JSON 한 줄이어야 한다. 제한 시간(ms)을 넘기면 프로세스를 끝내고 실패한다. */
-function cliWithin(timeout, ...args) {
-  const out = spawnSync(process.execPath, [helperSource, ...args], { cwd: fx.base, env: fx.env, encoding: 'utf8', windowsHide: true, timeout });
+/** 실행 파일로 부른다. 출력은 JSON 한 줄이어야 한다. 끝나지 않으면 timeout(ms) 뒤에 멈추고 실패한다. */
+function cliWith({ node = [], env = {}, timeout = 120000 }, ...args) {
+  const out = spawnSync(process.execPath, [...node, helperSource, ...args],
+    { cwd: fx.base, env: { ...fx.env, ...env }, encoding: 'utf8', windowsHide: true, timeout });
   assert.ifError(out.error);
   const lines = out.stdout.split('\n');
   assert.equal(lines.length, 2, 'one JSON line: ' + out.stdout + out.stderr);
   return { exit: out.status, result: JSON.parse(lines[0]) };
 }
-const cli = (...args) => cliWithin(120000, ...args);
+const cli = (...args) => cliWith({}, ...args);
+
+// 실행 파일보다 먼저 같은 프로세스에서 2만 자를 길이의 제곱으로 훑어 기준(unit)을 재고, 끝날 때 그 뒤로 쓴 CPU 시간(spent)과 함께 적는다.
+const meter = 'data:text/javascript,' + encodeURIComponent(`
+import fs from 'node:fs';
+const cpu = () => { const { user, system } = process.cpuUsage(); return user + system; };
+const started = cpu();
+/a*b/.test('a'.repeat(20_000));
+const ready = cpu();
+process.on('exit', () => fs.writeFileSync(process.env.METER_FILE, JSON.stringify({ unit: ready - started, spent: cpu() - ready })));
+`);
+
+/**
+ * 긴 입력을 실행 파일로 부르고, 쓴 CPU 시간이 기준의 50배를 넘지 않는지 본다. 걸린 시간을 재면 바쁘거나 느린 컴퓨터에서 흔들리지만,
+ * 기준은 같은 프로세스에서 재므로 함께 늘어난다. 지금 판독은 기준의 15배 안쪽이고, 길이의 제곱이 걸리는 판독은 백 배를 넘는다.
+ * 5분은 그런 판독이 끝나기를 다 기다리지 않으려는 값이다.
+ */
+function cliInTime(...args) {
+  const file = path.join(fx.base, `meter${++fx.counter}.json`);
+  const out = cliWith({ node: ['--import', meter], env: { METER_FILE: file }, timeout: 300000 }, ...args);
+  const { unit, spent } = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert(spent <= 50 * unit, `${(spent / unit).toFixed(0)} times the base of ${(unit / 1e6).toFixed(2)} s`);
+  return out;
+}
 
 /**
  * 완료한 Task의 test.md 끝에 글을 더해 result를 실행하고 test.md를 되돌린다. held는 files 보류와 그 issues를 대조한다.
@@ -1066,7 +1090,7 @@ test('a record md with long runs of end marks inside mentions is recorded in tim
     doc: { extra: { implementation: ' ' + open } } });
   const task = path.join(dir, 'task.md');
   put(task, swap(fs.readFileSync(task, 'utf8'), '## Dependencies\n\n- []', `## Dependencies\n\n- [] ${open}`));
-  const out = cliWithin(30000, 'result', a, ...Object.values(T.A.key));
+  const out = cliInTime('result', a, ...Object.values(T.A.key));
   assert.deepEqual([out.exit, out.result.status, out.result.issues], [0, 'recorded', []], JSON.stringify(out.result));
   assert.deepEqual(JSON.parse(recordOf(a, out.result.resultId)).files.map(item => item.path),
     ['captures/more.png', 'captures/shot.png', 'commit.md', 'design-guide-update.md', 'evidence/results.txt', 'evidence/summary.json',
@@ -1089,7 +1113,7 @@ test('a long name followed by many short names with parent folders resolves in t
   const task = path.join(dir, 'task.md');
   put(task, swap(swap(fs.readFileSync(task, 'utf8'), '## Decision Summary\n', `## Decision Summary\n\n[출력](evidence/${deep}/../uncited.txt)\n`),
     '| AC1 | 명령 |', `| AC1 | [CV1](evidence/${deep}/../../../phase.md#common-validation) |`));
-  const out = cliWithin(30000, 'result', a, ...Object.values(T.A.key));
+  const out = cliInTime('result', a, ...Object.values(T.A.key));
   assert.deepEqual([out.exit, out.result.status, out.result.issues], [0, 'recorded', []], JSON.stringify(out.result));
   assert.deepEqual(JSON.parse(recordOf(a, out.result.resultId)).files.map(item => item.path).filter(name => !name.endsWith('.md')),
     ['captures/shot.png', 'evidence/results.txt', 'evidence/summary.json', 'evidence/uncited.txt']);
@@ -1108,7 +1132,7 @@ test('a task with many record md files, citations and folder entries is recorded
     doc: { extra: { implementation: ' ' + reports.map(name => `[기록](./${name})`).join(' ') } },
   });
   for (let index = 0; index < 20_000; index++) fs.mkdirSync(path.join(dir, `d${index}`));
-  const out = cliWithin(30000, 'result', a, ...Object.values(T.A.key));
+  const out = cliInTime('result', a, ...Object.values(T.A.key));
   assert.deepEqual([out.exit, out.result.status, out.result.issues], [0, 'recorded', []], JSON.stringify(out.result));
   assert.deepEqual(JSON.parse(recordOf(a, out.result.resultId)).files.map(item => item.path), ['commit.md', 'design-guide-update.md',
     'evidence/results.txt', 'evidence/summary.json', 'guide-update.md', 'implementation.md', 'review.md', 'task.md', 'test.md', ...reports].sort());
@@ -1129,7 +1153,7 @@ test('long runs of scheme or token characters are checked for secrets in time wi
         swap(historyRecord(2, 'done', name), '- Evidence: 없음', `- Evidence: ${text}`);
       const { dir } = complete(space, name, { history: history(chars + value), files: { 'evidence/run.txt': chars + '\n',
         'evidence/value.txt': `${chars}${value}\n`, 'guide-update.md': '# 안내\n\n[런](./evidence/run.txt) [값](./evidence/value.txt)\n' } });
-      const within = () => cliWithin(30000, 'result', space, ...Object.values(T[name].key));
+      const within = () => cliInTime('result', space, ...Object.values(T[name].key));
       const held = within();
       expectBlocked(held, ['files', 'history-secret'], [{ reason: 'secret', path: 'evidence/value.txt' }]);
       assert.equal(JSON.stringify(held.result).includes(value), false);
@@ -1179,7 +1203,7 @@ test('declaration lines with long runs of unclosed brackets or external links ar
       const done = swap(fs.readFileSync(task, 'utf8'), '- Commit Policy: auto\n', `- Commit Policy: auto\n${metadata}`);
       const declared = text => {
         put(task, swap(done, '## Dependencies\n\n- []', `## Dependencies\n\n- [] ${text}`));
-        return cliWithin(30000, 'result', space, ...Object.values(T[name].key));
+        return cliInTime('result', space, ...Object.values(T[name].key));
       };
       // 같은 줄의 뒤에 풀 수 없는 선행 선언이 있으면 지금처럼 멈춘다.
       expectBlocked(declared(`${line} [P01-T09](https://example.invalid/T09-other/task.md)`), ['contract-unreadable']);
@@ -1192,7 +1216,7 @@ test('declaration lines with long runs of unclosed brackets or external links ar
 test('backslash mentions are checked in time against many entries, many names that differ only in case and many links', async t => {
   const { spaceOf } = setup();
   const guide = mentions => ({ 'guide-update.md': `# 안내\n\n${mentions}\n` });
-  const within = name => cliWithin(30000, 'result', spaceOf(name).path, ...Object.values(T[name].key));
+  const within = name => cliInTime('result', spaceOf(name).path, ...Object.values(T[name].key));
   const recorded = out => assert.deepEqual([out.exit, out.result.status, out.result.issues], [0, 'recorded', []], JSON.stringify(out.result));
 
   // 항목마다 언급 이름 전체의 대소문자를 바꾸면 항목 수와 이름 길이를 곱한 만큼 걸린다. 하위 폴더는 증거 예산에 들지 않는다.
@@ -1241,7 +1265,7 @@ test('backslash mentions are checked in time against many entries, many names th
     }
     // 실제 파일에 닿는 언급은 test.md의 하나뿐이다.
     put(path.join(folder, variants.at(-1), 'out.txt'), 'x\n');
-    expectBlocked(cliWithin(30000, 'result', a, ...Object.values(T.A.key)), ['files'], [{ reason: 'path-escape', path: 'test.md' }]);
+    expectBlocked(cliInTime('result', a, ...Object.values(T.A.key)), ['files'], [{ reason: 'path-escape', path: 'test.md' }]);
   });
 });
 

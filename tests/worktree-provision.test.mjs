@@ -257,6 +257,18 @@ function expectBlocked(out, reason) {
   assert.deepEqual([out.result.status, out.result.reason], ['blocked', reason], JSON.stringify(out.result));
 }
 
+/**
+ * 강제 종료한 실행이 남긴 잠금과 이양 기록의 프로세스 번호를 어느 프로세스도 쓰지 않는 번호로 바꾼다. 끝난 프로세스의 번호를 다른 프로그램이 다시
+ * 쓰면 도우미는 소유자가 살아 있다고 보고 이어받지 않는다(worktrees.mjs의 ownerState). 시험이 확인하는 것은 소유자가 끝난 뒤다.
+ */
+function endOwner(project) {
+  const control = path.join(project, '.memory', 'worktrees');
+  for (const name of fs.readdirSync(control).filter(name => name === 'writer.lock' || name.startsWith('takeover-'))) {
+    const file = path.join(control, name), record = JSON.parse(fs.readFileSync(file, 'utf8'));
+    fs.writeFileSync(file, JSON.stringify({ ...record, pid: 2 ** 31 - 4 }, null, 2) + '\n');
+  }
+}
+
 /** 별도 프로세스에서 준비(또는 관문 쓰기)를 부르고 지정한 단계에서 강제 종료한다. */
 function killedAt(project, request, kill, command = 'provision') {
   const config = path.join(fx.requests, `k${++fx.counter}.json`);
@@ -264,6 +276,7 @@ function killedAt(project, request, kill, command = 'provision') {
   const result = spawnSync(process.execPath, [fx.runner, helperUrl, config], { env: fx.env, encoding: 'utf8', windowsHide: true, timeout: 120000 });
   assert.notEqual(result.status, 0, `the run should have been killed at ${kill.step}: ${result.stdout}`);
   assert.equal(result.stdout, '');
+  endOwner(project);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1524,6 +1537,31 @@ test('provision follow-up: an ignore file that cannot be removed from the placed
     assert.equal(fs.existsSync(seedIgnoreOf(first.path)), false, label);
     assert.deepEqual(spaceTrace(project, first), preparedTrace(baseOid), label);
   }
+});
+
+test('spaces approved with folder names that differ only in case are still made, since their names cannot change', () => {
+  const project = newProject(), request = plan(project, ['A', 'B']);
+  request.spaces[0].branch = 'work/a';
+  const batch = reserve(project, request);
+  // 이름 규칙이 생기기 전에 승인한 배정이다.
+  const file = path.join(project, '.memory', 'worktrees', 'registry.json'), registry = registryOf(project);
+  const [stored] = registry.batches;
+  stored.spaces[1].branch = 'Work/b';
+  const { approval, ...rest } = stored, shape = { ...rest, spaces: rest.spaces.map(({ state, ...space }) => space) };
+  approval.fingerprint = hash(Buffer.from(JSON.stringify({ version: 1, rootId: batch.rootId, batch: shape })));
+  put(file, JSON.stringify(registry, null, 2) + '\n');
+  const out = runProvision(project, requestFile({ version: 1, operationId: id(), batchId: batch.batchId, fingerprint: approval.fingerprint }));
+  expectPrepared(out);
+  assert.deepEqual(batchOf(project, batch.batchId).spaces.slice(0, 2).map(space => [space.state, branchOf(space.path)]), [['prepared', 'work/a'], ['prepared', 'Work/b']]);
+  // 루트를 전환할 때도 폴더 이름이 대소문자만 다른 로컬 브랜치와 커밋 없는 작업 트리의 브랜치를 겹침으로 보지 않는다.
+  const { project: rooted, batch: other, root } = rootFixture(), folder = root.branch.split('/')[0].toUpperCase();
+  fx.git(rooted, 'branch', folder + '/notes');
+  fx.git(rooted, 'pack-refs', '--all');
+  const draft = path.join(fx.base, `orphan${++fx.counter}`);
+  fx.git(rooted, 'worktree', 'add', '-q', '--detach', draft);
+  fx.git(draft, 'checkout', '-q', '--orphan', folder + '/draft');
+  expectPrepared(runProvision(rooted, other.request));
+  assert.equal(branchOf(rooted), root.branch);
 });
 
 test('provision follow-up: a placed ignore file with other content, size or kind is kept and does not hold the space', () => {
