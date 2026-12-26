@@ -501,21 +501,22 @@ async function runStep(ctx, request, { from = ctx.project, env, ...options } = {
 }
 
 /**
- * 강제 종료한 요청 뒤에 이어 부른다. 그 PID를 다른 프로세스가 곧바로 다시 쓰면 소유자 종료를 확인할 수 없다(busy running). 그때만 잠시 뒤
- * 다시 부른다.
+ * 강제 종료한 실행이 남긴 잠금과 이양 기록의 프로세스 번호를 어느 프로세스도 쓰지 않는 번호로 바꾼다. 끝난 프로세스의 번호를 다른 프로그램이 다시
+ * 쓰면 도우미는 소유자가 살아 있다고 보고 이어받지 않는다(worktrees.mjs의 ownerState). 시험이 확인하는 것은 소유자가 끝난 뒤다.
  */
-async function afterCrash(call) {
-  for (const until = performance.now() + 60000; ;) {
-    const out = await call();
-    if (out?.result.status !== 'busy' || out.result.reasons[0].code !== 'running' || performance.now() > until) return out;
-    await new Promise(resolve => setTimeout(resolve, 100));
+function endOwner(project) {
+  const control = path.join(project, '.memory', 'worktrees');
+  for (const name of fs.readdirSync(control).filter(name => name === 'writer.lock' || name.startsWith('takeover-'))) {
+    const file = path.join(control, name), record = JSON.parse(read(file));
+    put(file, JSON.stringify({ ...record, pid: 2 ** 31 - 4 }, null, 2) + '\n');
   }
 }
 
 /** integrate를 별도 프로세스에서 실행해 step에 처음 닿을 때 강제 종료한다. */
 async function crashAt(ctx, file, step, options) {
-  const out = await afterCrash(() => runStep(ctx, file, { ...options, step }));
+  const out = await runStep(ctx, file, { ...options, step });
   assert.equal(out, null, `not killed at ${step}: ${JSON.stringify(out)}`);
+  endOwner(ctx.project);
 }
 
 /**
@@ -1192,7 +1193,7 @@ describe('integrate', { concurrency }, () => {
     await git(project, 'worktree', 'remove', '--force', spot);
     await crashAt(ctx, requestFile(startRequest({ task: 'D' })), 'worktree-added');
     assert.equal(fs.existsSync(path.join(spot, '.memory')), false);
-    const fourth = candidateOf(await afterCrash(() => start(ctx, { task: 'D' })), 'D');
+    const fourth = candidateOf(await start(ctx, { task: 'D' }), 'D');
     assert.deepEqual([fourth.path, fourth.previousOid], [spot, a]);
     await accept(ctx, fourth);
     assertSettled(ctx);
@@ -1282,7 +1283,7 @@ describe('integrate', { concurrency }, () => {
         assert(positions.includes(at), `${step}: ${at}`);
       }
     };
-    const resume = request => afterCrash(() => integrate(project, request));
+    const resume = request => integrate(project, request);
 
     const starting = requestFile(startRequest({ task: 'A' }));
     await interrupt(starting, ['locked', 'journal-preparing', 'pending', 'journal-prepared', 'worktree-added', 'seed-written', 'seed-placed', 'pending',
@@ -1301,7 +1302,7 @@ describe('integrate', { concurrency }, () => {
     assert.equal(await oidOf(d.path, 'HEAD'), d.candidateOid);
     const judged = requestFile(finishRequest(d));
     await interrupt(judged, ['verdict-recorded'], [a]);
-    const settled = await afterCrash(() => start(ctx, { task: 'D' }));
+    const settled = await start(ctx, { task: 'D' });
     assert.deepEqual([settled.exit, settled.result.status, stateOf(settled, 'D'), await tipOf(ctx)], [0, 'none', ['integrated'], d.candidateOid], show(settled));
     const repeated = await integrate(project, judged);
     assert.deepEqual([repeated.exit, repeated.result.status], [0, 'integrated'], show(repeated));
@@ -1682,7 +1683,7 @@ describe('integrate', { concurrency }, () => {
     for (const [hide, restore] of [[() => {}, () => {}], [() => fs.renameSync(folder, renamed), () => fs.renameSync(renamed, folder)], [pack, unpack],
       ...process.platform === 'win32' ? [] : [[() => fs.chmodSync(folder, 0), () => fs.chmodSync(folder, 0o700)]]]) {
       await hide();
-      try { batchStopped(await afterCrash(() => integrate(project, finishRequest(fifth, 'failed'))), ctx, 'base-changed'); }
+      try { batchStopped(await integrate(project, finishRequest(fifth, 'failed')), ctx, 'base-changed'); }
       finally { restore(); }
       assert.deepEqual([recordOf(ctx, fifth.resultId).attempt.verdict, await tipOf(ctx)], ['passed', a]);
     }
@@ -1908,7 +1909,7 @@ describe('integrate', { concurrency }, () => {
     const elsewhere = path.join(fx.base, `other${++fx.counter}`);
     await git(project, 'worktree', 'add', '-q', elsewhere, ctx.integration.branch);
     stall();
-    const inUse = await afterCrash(() => integrateWith(ctx, startRequest({ rootWork }), slowMerge));
+    const inUse = await integrateWith(ctx, startRequest({ rootWork }), slowMerge);
     batchStopped(inUse, ctx, 'branch-in-use');
     assert.deepEqual([stateOf(inUse, 'D'), reasonOf(inUse, 'D').paths, mergeFiles(worker).length], [['queued', 'merge-timeout'], mergeFiles(worker), 3],
       show(inUse));
@@ -1927,7 +1928,7 @@ describe('integrate', { concurrency }, () => {
     stall();
     // 그사이 루트에 겹치는 변경이 생겼다. 다음 start는 그 시도와 D를 차례로 심사하지만 대조는 한 번이다. 남은 파일은 통합 기록에 두지 않는다.
     put(path.join(project, 'data.slow'), 'root draft\n');
-    const twice = await afterCrash(() => integrateWith(ctx, startRequest({ rootWork }), { ...slowMerge, trace: true }));
+    const twice = await integrateWith(ctx, startRequest({ rootWork }), { ...slowMerge, trace: true });
     waiting(twice);
     const [overlap, remains] = rowOf(twice, 'D').reasons;
     assert.deepEqual([stateOf(twice, 'D'), overlap.paths, remains?.paths, mergesOf(twice).length, codes(recordOf(ctx, third.resultId).reasons)],
@@ -2648,20 +2649,37 @@ describe('integrate', { concurrency }, () => {
     });
   }
 
-  for (const order of [['D', 'Z'], ['Z', 'D']]) {
-    test('every predecessor is judged although Git cannot read the history of one, in any order of the contract: ' + order.join(', '), async () => {
-      const ctx = await setup({ tasks: ['B', 'D'], prepare: project => put(taskFile(project, 'Z'), taskDoc('Z')) }), { project } = ctx;
-      follow(ctx, 'B', ...order);
-      const b = await complete(ctx, 'B'), middle = await commitTask(ctx.pathOf('D'), 'D'), d = await complete(ctx, 'D');
-      put(taskFile(project, 'Z'), taskDoc('Z', { status: 'in_progress' }));
-      const back = await hideObject(project, middle), asked = await exec('git', ['merge-base', '--is-ancestor', b, d], { cwd: project });
-      const out = await start(ctx, { task: 'B' }), row = rowOf(out, 'B');
-      back();
-      waiting(out);
-      assert.deepEqual([row.state, ...row.reasons.map(({ code, keys }) => [code, taskIds(keys)]).sort().filter(([code]) => asked.code > 1 || code === 'after-missing')],
-        ['held', ['after-missing', [T.Z.key.taskId]], ...asked.code > 1 ? [['git-error', []]] : []], show(out));
-    });
-  }
+  test('every predecessor is judged although Git cannot read the history of one', async () => {
+    const ctx = await setup({ tasks: ['B', 'D'], prepare: project => put(taskFile(project, 'Z'), taskDoc('Z')) }), { project } = ctx;
+    follow(ctx, 'B', 'D', 'Z');
+    const b = await complete(ctx, 'B'), middle = await commitTask(ctx.pathOf('D'), 'D'), d = await complete(ctx, 'D');
+    put(taskFile(project, 'Z'), taskDoc('Z', { status: 'in_progress' }));
+    const back = await hideObject(project, middle, { broken: true }), asked = await exec('git', ['merge-base', '--is-ancestor', b, d], { cwd: project });
+    const out = await start(ctx, { task: 'B' }), row = rowOf(out, 'B');
+    back();
+    waiting(out);
+    assert.deepEqual([row.state, ...row.reasons.map(({ code, keys }) => [code, taskIds(keys)]).sort().filter(([code]) => asked.code > 1 || code === 'after-missing')],
+      ['held', ['after-missing', [T.Z.key.taskId]], ...asked.code > 1 ? [['git-error', []]] : []], show(out));
+  });
+
+  test('a history that Git cannot read is asked for once, however many of its commits were confirmed', async () => {
+    const ctx = await setup({ tasks: ['B', 'C'], prepare: project => put(taskFile(project, 'C'), taskDoc('C', { status: 'pending', previous: [] })) });
+    follow(ctx, 'C');
+    const { project } = ctx, [own, other] = ['B', 'C'].map(ctx.pathOf), shared = [];
+    for (const text of ['one', 'two', 'three']) shared.push(await commitOther(own, 'src/b.js', `// ${text}\n`, `feat: ${text}`));
+    await git(other, 'merge', '-q', '--ff-only', shared.at(-1));
+    const last = [await commitOther(other, 'src/c.js', '// one\n', 'feat: one'), await commitOther(other, 'src/c.js', '// two\n', 'feat: two')];
+    for (const name of ['C', 'B']) await record(ctx, name, null);
+    const rows = await start(ctx), confirm = (name, commits) => ({ task: name, confirmed: { resultId: rowOf(rows, name).resultId, paths: [], commits } });
+    // C는 B의 커밋들과 그 뒤의 커밋까지 확인받고 검증에서 보류됐다. C의 마지막 커밋은 읽을 수 있지만 그 앞의 커밋을 읽지 못한다.
+    assert.equal((await integrate(project, finishRequest(candidateOf(await start(ctx, confirm('C', [...shared, ...last])), 'C'), 'failed'))).result.status, 'held');
+    const back = await hideObject(project, last[0], { broken: true }), asked = await exec('git', ['merge-base', '--is-ancestor', shared[2], last[1]], { cwd: project });
+    const out = await integrateWith(ctx, startRequest(confirm('B', shared)), { trace: true }), row = rowOf(out, 'B');
+    back();
+    // 옛 Git은 오류 없이 들어 있지 않다고 답한다. 그 답도 한 번만 묻는다.
+    if (asked.code > 1) assert.deepEqual([row.state, row.reasons], ['queued', [{ code: 'git-error', keys: [], paths: [], values: [shared[2]] }]], show(out));
+    assert.equal(out.calls.filter(({ args }) => args[0] === 'merge-base' && args.at(-1) === last[1] && args.includes(shared[2])).length, 1);
+  });
 
   for (const order of [['C', 'Y'], ['Y', 'C']]) {
     test('a later task that is also reached through another one is judged alike in any order of registration: ' + order.join(', '), async () => {
@@ -3007,7 +3025,7 @@ describe('integrate', { concurrency }, () => {
       const unread = await oidOf(worker, 'HEAD');
       await commitOther(worker, 'last.txt', `${kept}\n`);
       const back = await hideObject(project, unread);
-      const stopped = await afterCrash(() => integrate(project, finishRequest(made)));
+      const stopped = await integrate(project, finishRequest(made));
       back();
       await git(worker, 'reset', '-q', '--hard', before);
       assert.deepEqual([recordOf(ctx, made.resultId).attempt.verdict, await tipOf(ctx)], [kept ? 'passed' : 'dropped', tip], show(stopped));
@@ -3109,7 +3127,7 @@ describe('integrate', { concurrency }, () => {
     // 옮길 것이 없는 후보다. 통과를 기록한 뒤 끊기고 묶음까지 멈췄어도, 이미 옮긴 것으로 보지 않고 실패를 기록한다.
     await crashAt(ctx, requestFile(finishRequest(third)), 'verdict-recorded');
     await git(project, 'update-ref', 'refs/heads/main', await plumbCommit(project, ctx.baseOid, {}, [], 'another history'));
-    const refused = await afterCrash(() => integrate(project, finishRequest(third, 'failed')));
+    const refused = await integrate(project, finishRequest(third, 'failed'));
     assert.deepEqual([refused.exit, refused.result.status, stateOf(refused, 'D'), refused.result.batches.flatMap(item => codes(item.reasons))],
       [1, 'held', ['held', 'validation-failed'], ['base-changed']], show(refused));
     await git(project, 'update-ref', 'refs/heads/main', d);

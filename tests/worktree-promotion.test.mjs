@@ -152,8 +152,8 @@ function isolatedEnv(globalConfig) {
 }
 
 /** 실행 파일을 부르고 끝날 때까지 다른 시나리오에 차례를 넘긴다. 종료값은 판단하지 않는다. */
-const exec = (file, args, { cwd = fx.base, input } = {}) => new Promise((resolve, reject) => {
-  const child = execFile(file, args, { cwd, env: fx.env, encoding: 'utf8', windowsHide: true, maxBuffer: 1 << 26, timeout: 300000 }, (error, stdout, stderr) => {
+const exec = (file, args, { cwd = fx.base, env = fx.env, input } = {}) => new Promise((resolve, reject) => {
+  const child = execFile(file, args, { cwd, env, encoding: 'utf8', windowsHide: true, maxBuffer: 1 << 26, timeout: 300000 }, (error, stdout, stderr) => {
     if (error?.killed) return reject(new Error(`time limit: ${args.join(' ')}`));
     if (error && typeof error.code !== 'number' && !error.signal) return reject(error);
     resolve({ code: error ? error.code ?? null : 0, stdout, stderr });
@@ -418,18 +418,22 @@ async function runStep(ctx, request, { command = 'promote', ...options } = {}) {
   assert.equal(out.stderr, '', out.stderr);
   return out.stdout === '' ? null : JSON.parse(out.stdout);
 }
-/** 강제 종료한 요청 뒤에 이어 부른다. 그 PID를 다른 프로세스가 곧바로 다시 쓰면 소유자 종료를 확인할 수 없어 잠시 뒤 다시 부른다. */
-async function afterCrash(call) {
-  for (const until = performance.now() + 60000; ;) {
-    const out = await call();
-    if (out?.result.status !== 'busy' || codes(out.result.reasons)[0] !== 'running' || performance.now() > until) return out;
-    await new Promise(resolve => setTimeout(resolve, 100));
+/**
+ * 강제 종료한 실행이 남긴 잠금과 이양 기록의 프로세스 번호를 어느 프로세스도 쓰지 않는 번호로 바꾼다. 끝난 프로세스의 번호를 다른 프로그램이 다시
+ * 쓰면 도우미는 소유자가 살아 있다고 보고 이어받지 않는다(worktrees.mjs의 ownerState). 시험이 확인하는 것은 소유자가 끝난 뒤다.
+ */
+function endOwner(project) {
+  const control = path.join(project, '.memory', 'worktrees');
+  for (const name of fs.readdirSync(control).filter(name => name === 'writer.lock' || name.startsWith('takeover-'))) {
+    const file = path.join(control, name), record = JSON.parse(read(file));
+    put(file, JSON.stringify({ ...record, pid: 2 ** 31 - 4 }, null, 2) + '\n');
   }
 }
 /** 요청이 step에 처음 닿을 때 강제 종료한다. */
 async function crashAt(ctx, request, step, command) {
-  const out = await afterCrash(() => runStep(ctx, request, { step, command }));
+  const out = await runStep(ctx, request, { step, command });
   assert.equal(out, null, `not killed at ${step}: ${JSON.stringify(out)}`);
+  endOwner(ctx.project);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -558,7 +562,7 @@ describe('promote', { concurrency }, () => {
 
     // 갱신하기 전에 끊긴 뒤 병합 후보가 저장소에서 사라졌으면, 옮기지 않은 것으로 정하고 멈춘다.
     await crashAt(ctx, applyRequest(promotion, approve(promotion)), 'applying');
-    const gone = await hiding(objectOf(ctx, candidateOid), () => afterCrash(() => promote(ctx, applyRequest(promotion, approve(promotion)))));
+    const gone = await hiding(objectOf(ctx, candidateOid), () => promote(ctx, applyRequest(promotion, approve(promotion))));
     assert.deepEqual([...outcome(gone), gone.result.promotion.state], [1, 'held', 'candidate-changed', 'verified'], show(gone));
 
     // 배정한 공간이 기준 브랜치를 열었거나, 대소문자만 다른 이름으로 열려 있거나, 기준 브랜치가 다른 브랜치를 가리키기만 하면 옮기지 않는다.
@@ -728,7 +732,7 @@ describe('promote', { concurrency }, () => {
     const sent = async () => [await git(remote, 'for-each-ref'), await oidOf(project, 'origin/main')];
     const pushed = await sent(), calls = [];
     const traced = async request => {
-      const out = await afterCrash(() => runStep(ctx, request));
+      const out = await runStep(ctx, request);
       calls.push(...out.calls);
       return out;
     };
@@ -818,7 +822,7 @@ describe('promote', { concurrency }, () => {
     await complete(ctx, 'B');
     const opened = await integrateStart(ctx);
     const turn = async () => {
-      const out = await afterCrash(() => promote(ctx, startRequest(ctx))), [busy] = out.result.reasons;
+      const out = await promote(ctx, startRequest(ctx)), [busy] = out.result.reasons;
       assert.deepEqual([...outcome(out), busy.keys.map(nameOf), busy.values.includes(opened.result.candidate.attempt)], [1, 'held', 'attempt-active', ['B'], true]);
     };
     await turn();
@@ -833,7 +837,7 @@ describe('promote', { concurrency }, () => {
     await git(ctx.pathOf('C'), 'merge', '-q', '-s', 'ort', 'main');
     await complete(ctx, 'C');
     await crashAt(ctx, request, 'journal-prepared');
-    const waiting = await afterCrash(() => integrateStart(ctx));
+    const waiting = await integrateStart(ctx);
     const [{ reasons: [active] }] = waiting.result.batches;
     assert.deepEqual([waiting.result.status, active.code, active.keys], ['waiting', 'attempt-active', []], show(waiting));
     assert.ok(active.values.includes(request.attempt));
@@ -1018,7 +1022,7 @@ describe('promote', { concurrency }, () => {
     put(identity, own);
     await crashAt(ctx, applyRequest(candidate, approve(await tableOf(ctx, candidate))), 'applying');
     await moveBranch(ctx.baseOid);
-    const doubted = await afterCrash(() => promote(ctx, finishRequest(candidate, [{ ...check, result: 'undecided', reason: '실행 환경을 확인하지 못했다' }])));
+    const doubted = await promote(ctx, finishRequest(candidate, [{ ...check, result: 'undecided', reason: '실행 환경을 확인하지 못했다' }]));
     assert.deepEqual([...outcome(doubted), doubted.result.promotion.state], [1, 'held', 'validation-undecided', 'closed'], 'recorded although the batch is held');
     await moveBranch(ctx.tip);
 
@@ -1118,6 +1122,107 @@ describe('promote', { concurrency }, () => {
     assert.deepEqual(mergesOf(await documented('log', `${merged}^1`, octopus)), [[octopus, 3, 'three', []]]);
   });
 
+  test('a work branch whose last commit is unknown stops only what may have left a commit behind', async () => {
+    const ctx = await setup(['A', 'B']), { project } = ctx, space = ctx.pathOf('B');
+    await complete(ctx, 'A');
+    // B의 첫 커밋은 새 커밋으로 대체돼 브랜치에서 빠졌다. A의 커밋은 모두 통합됐다.
+    const old = await complete(ctx, 'B');
+    await git(space, 'reset', '-q', '--hard', ctx.baseOid);
+    await complete(ctx, 'B');
+    await integrateAll(ctx);
+    // 마지막 커밋을 읽지 못해도 후보는 읽을 수 있게 브랜치에 받지 않은 커밋을 더한다.
+    const tips = { A: await emptyCommit(ctx.pathOf('A')), B: await emptyCommit(space) };
+    const refs = path.join(project, '.git', 'refs', 'heads'), packed = path.join(project, '.git', 'packed-refs');
+    const branches = Object.entries(tips).map(([name, tip]) => ({ tip, branch: ctx.spaceOf(name).branch }));
+    const loose = ({ branch }) => path.join(refs, ...branch.split('/'));
+    /** 두 Task의 작업 브랜치를 모두 그 상태로 만들고 되돌리는 함수를 돌려준다. */
+    const broken = {
+      unreadable: () => {
+        const files = branches.map(({ tip }) => objectOf(ctx, tip));
+        for (const file of files) fs.renameSync(file, `${file}-away`);
+        return () => { for (const file of files) fs.renameSync(`${file}-away`, file); };
+      },
+      gone: () => {
+        for (const item of branches) fs.rmSync(loose(item));
+        return () => { for (const item of branches) put(loose(item), `${item.tip}\n`); };
+      },
+      // Git이 대소문자만 다른 이름으로 옮겨 적었다.
+      renamed: () => {
+        assert.equal(fs.existsSync(packed), false);
+        const back = broken.gone(), lines = branches.map(({ tip, branch }) => `${tip} refs/heads/${branch.toUpperCase()}\n`);
+        put(packed, '# pack-refs with: peeled fully-peeled \n' + lines.join(''));
+        return () => { fs.rmSync(packed); back(); };
+      },
+    };
+    /** 두 브랜치가 그 상태인 동안 요청이 B와 그 브랜치만 알리고 멈춘다. 커밋이 모두 들어 있는 A는 막지 않는다. */
+    const stops = async (state, request, left) => {
+      const back = broken[state](), out = await promote(ctx, request);
+      back();
+      const code = state === 'gone' ? 'commit-changed' : 'git-error';
+      assert.deepEqual([...outcome(out), out.result.reasons.map(({ keys, values }) => [keys.map(nameOf), values]), out.result.promotion?.state ?? null],
+        [1, 'held', code, [[['B'], [ctx.spaceOf('B').branch]]], left], `${state}: ${show(out)}`);
+    };
+    for (const state of Object.keys(broken)) await stops(state, startRequest(ctx), null);
+    // 없는 브랜치는 시도를 닫고, 읽지 못했을 뿐이면 열어 둔다.
+    const lost = await candidateOf(ctx);
+    await stops('gone', finishRequest(lost, lost.checks), 'closed');
+    const candidate = await candidateOf(ctx), finishing = finishRequest(candidate, candidate.checks);
+    for (const state of ['unreadable', 'renamed']) await stops(state, finishing, 'open');
+    assert.deepEqual(outcome(await promote(ctx, finishing)), [0, 'verified']);
+    for (const state of Object.keys(broken)) await stops(state, applyRequest(candidate), 'verified');
+    // 빠졌던 커밋을 사용자가 기준 브랜치에 넣으면 빠질 커밋이 없으므로, 브랜치가 없어도 새로 시작한다.
+    await git(project, 'merge', '-q', '-s', 'ours', '-m', 'keep', old);
+    broken.gone();
+    await candidateOf(ctx);
+  });
+
+  test('the documented command shows hidden characters in subjects, file names and branch names', async () => {
+    const ctx = await setup(['A', 'B']), { project } = ctx, git0 = (...args) => git(project, ...args);
+    const [space, turn] = [0x200b, 0x202e].map(code => String.fromCodePoint(code)), topic = `to${space}pic`;
+    await git0('switch', '-q', '-c', topic);
+    put(path.join(project, '설정.txt'), 'one\n');
+    await git0('add', '설정.txt');
+    await git0('commit', '-q', '-m', '설정을 더한다');
+    await git0('switch', '-q', 'main');
+    await git0('merge', '-q', '-s', 'ort', '--no-ff', '--no-commit', topic);
+    put(path.join(project, `on${space}ly.txt`), 'only\n');
+    await git0('add', '--', `on${space}ly.txt`);
+    await git0('commit', '-q', '-m', `Merge ${topic} 제${turn}목`);
+    await git0('branch', '가지');
+    const merged = await oidOf(project, 'main'), guide = read(path.join(references, 'worktrees.md')).split('\n');
+    const [script, ...others] = guide.filter(line => line.startsWith('node -e "')).map(line => /^node -e "([^"]*)" -- <인자>$/.exec(line)?.[1]);
+    assert.ok(script && !others.length, 'documented once');
+    const lines = [...guide.filter(line => line.startsWith('git --no-replace-objects -c core.quotePath=false ')).map(line => line.slice(4)),
+      /`(for-each-ref [^`]*)`/.exec(guide.join('\n'))[1]];
+    assert.equal(lines.length, 3);
+    // Windows에서 루트의 git.exe를 실행하지 않는다. 그 이름의 파일은 실행 파일이 아니므로 실행하면 실패한다.
+    const env = Object.fromEntries(Object.entries(fx.env).filter(([name]) => !/^NoDefaultCurrentDirectoryInExePath$/i.test(name))), planted = path.join(project, 'git.exe');
+    put(planted, 'not a program');
+    /** 정본의 방법으로 나온 줄들이다. */
+    const found = async line => {
+      const args = [...line.matchAll(/(?:"[^"]*"|[^\s"])+/g)].map(([text]) => text.replaceAll('"', '').replace('<baseOid>', ctx.baseOid).replace('<candidateOid>', merged));
+      const out = await exec(process.execPath, ['-e', script, '--', ...args], { cwd: project, env });
+      assert.deepEqual([out.code, out.stderr], [0, '']);
+      return out.stdout.split('\n').filter(Boolean);
+    };
+    const git1 = path.join(project, '.git'), files = () => fs.readdirSync(git1, { recursive: true }).map(String).sort(), before = files();
+    const [log, diff, branches] = [await found(lines[0]), await found(lines[1]), await found(lines[2])];
+    fs.rmSync(planted);
+    // 한글만 든 이름과 제목은 나오지 않는다. 임시 객체는 남지 않는다.
+    assert.deepEqual([log.map(line => line.replace(/^[0-9a-f ]{122} /, '')), diff, branches],
+      [['Merge to<U+200B>pic 제<U+202E>목', 'A\ton<U+200B>ly.txt'], ['A\ton<U+200B>ly.txt'], ['refs/heads/to<U+200B>pic']]);
+    assert.deepEqual(files(), before);
+    // 도우미가 거절하는 숨은 문자와 같다.
+    const own = /const hiddenText = (\/.*\/u);/.exec(read(helperSource))[1], pattern = /replace\(\/(.*?)\/gu,/.exec(script)[1];
+    const differ = [];
+    for (let code = 0; code <= 0x10ffff; code++) {
+      const text = String.fromCodePoint(code);
+      if (new RegExp(own.slice(1, -2), 'u').test(text) !== new RegExp(pattern, 'u').test(text)) differ.push(code);
+    }
+    // 탭은 이름과 상태를 나누고, 줄바꿈은 줄을 나눈다.
+    assert.deepEqual(differ, [9]);
+  });
+
   test('a base name that was assigned before hidden characters were refused still integrates and is promoted', async () => {
     // 이 검사가 없던 도우미다. 옆의 모듈과 함께 둔다.
     const folder = path.join(fx.base, 'older'), helper = path.join(folder, 'worktrees.mjs');
@@ -1175,7 +1280,7 @@ describe('promote', { concurrency }, () => {
 
     // 옮기기 전에 끊겼다. reflog에는 앞 시도가 옮긴 기록만 있으므로 옮기지 않은 것이다.
     await crashAt(ctx, request, 'applying');
-    const ready = await afterCrash(() => promote(ctx, applyRequest(second)));
+    const ready = await promote(ctx, applyRequest(second));
     assert.deepEqual([...outcome(ready), recordOf(ctx, second.attempt).state], [0, 'ready', 'verified'], show(ready));
     assert.deepEqual(await movesOf(ctx), [`${first.candidateOid} promote: ${first.attempt}: Fast-forward`]);
 
@@ -1183,7 +1288,7 @@ describe('promote', { concurrency }, () => {
     await git(project, 'config', 'core.logAllRefUpdates', 'false');
     fs.rmSync(path.join(project, '.git', 'logs', 'refs', 'heads', 'main'));
     await crashAt(ctx, request, 'base-updated');
-    const settled = await afterCrash(() => promote(ctx, request));
+    const settled = await promote(ctx, request);
     assert.deepEqual([...outcome(settled), recordOf(ctx, second.attempt).applied.oid], [0, 'promoted', second.candidateOid], show(settled));
     assert.equal(fs.existsSync(path.join(project, '.git', 'logs', 'refs', 'heads', 'main')), false);
   });

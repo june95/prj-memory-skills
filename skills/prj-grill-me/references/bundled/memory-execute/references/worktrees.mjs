@@ -6982,9 +6982,21 @@ function changedPaths(cwd, from, to, ...only) {
 }
 const changedOnce = (env, from, to) => remember(factsOf(env), `changed ${from} ${to}`, () => changedPaths(env.project, from, to));
 
-/** 커밋이 다른 커밋에 들어 있는지다. 저장소에 없는 커밋(다시 만든 이력의 옛 커밋 등)은 들어 있지 않은 것으로 본다. */
-const holdsCommit = (env, commit, other) => remember(factsOf(env), `in ${commit} ${other}`, () =>
-  commitOf(env.project, commit) === commit && containsCommit(env.project, commit, other));
+/**
+ * 커밋이 다른 커밋에 들어 있는지다. 저장소에 없는 커밋(다시 만든 이력의 옛 커밋 등)은 들어 있지 않은 것으로 본다. 읽지 못한 것도 적어 두고 같은 오류를
+ * 다시 던진다. 확인받은 커밋마다 같은 이력을 물으므로(rangeHolds), 다시 읽으면 시간 제한에 걸리는 읽기를 그 수만큼 되풀이한다.
+ */
+function holdsCommit(env, commit, other) {
+  const found = remember(factsOf(env), `in ${commit} ${other}`, () => {
+    try { return commitOf(env.project, commit) === commit && containsCommit(env.project, commit, other); }
+    catch (caught) {
+      if (!resultFailure(caught)) throw caught;
+      return caught;
+    }
+  });
+  if (found instanceof Stop) throw found;
+  return found;
+}
 
 /** 이 묶음에서 그 Task를 맡은 worker·root 공간과 배정 항목이다. 없으면 null이다. */
 function batchTask(env, key) {
@@ -7131,20 +7143,28 @@ function branchMissing(project, branch) {
   }
 }
 
+/** 공간의 작업 브랜치가 가리키는 커밋이다. 브랜치가 없거나 읽지 못하면 null이다. */
+const branchTip = (env, { branch }) => remember(readsOf(env), `branch ${branch}`, () => commitOf(env.project, headsRef + branch));
+/**
+ * 작업 브랜치의 마지막 커밋을 알 수 없는(branchTip이 null) 사유를 더하고, 브랜치가 없음을 확인했는지 답한다. 없는 것과 읽지 못하는 것은 푸는 방법이
+ * 다르다.
+ */
+function tipHolds(env, { branch }, reasons) {
+  const missing = remember(readsOf(env), `missing ${branch}`, () => branchMissing(env.project, branch));
+  reasons.add(missing ? 'commit-changed' : 'git-error', { values: [branch] });
+  return missing;
+}
+
 /** 심사 1·2다. 통합할 것이 없으면 true를 돌려준다. 걸리면 사유를 더한다. 커밋 없는 완료면 item.target을 앞 완료의 커밋으로 바꾼다. */
 function sourceHolds(env, item, reasons) {
   const received = receivedResult(env, item.key);
   if (received.code) { reasons.add(received.code); return false; }
   const source = integrationSource(env, item.space);
   if (sameTask(source.session, item.key)) { reasons.add('session-active'); return false; }
-  const { branch } = item.space, tip = remember(readsOf(env), `branch ${branch}`, () => commitOf(env.project, `refs/heads/${branch}`));
+  const { branch } = item.space, tip = branchTip(env, item.space);
   if (!received.value.integrationRequired) {
-    // 브랜치에서 남은 커밋을 확인할 수 없으면 통합할 것이 없다고 보지 않는다. 브랜치가 없는 것과 읽지 못하는 것은 푸는 방법이 다르다.
-    if (tip === null) {
-      const missing = remember(readsOf(env), `missing ${branch}`, () => branchMissing(env.project, branch));
-      reasons.add(missing ? 'commit-changed' : 'git-error', { values: [branch] });
-      if (!missing) return false;
-    }
+    // 브랜치에서 남은 커밋을 확인할 수 없으면 통합할 것이 없다고 보지 않는다.
+    if (tip === null && !tipHolds(env, item.space, reasons)) return false;
     try { item.target = earlierCommit(env, item, tip, reasons); }
     catch (caught) {
       if (!resultFailure(caught)) throw caught;
@@ -7246,7 +7266,8 @@ function predecessorHolds(env, item, reasons, first = item.key, later = false) {
     const reached = evidence && (evidence.commit === null || [item.target, env.tip].some(commit => holdsCommit(env, evidence.commit, commit)));
     if (!reached) reasons.add('after-missing', { keys: [key] });
   };
-  // Git이 선행 하나의 이력을 읽지 못해도 나머지를 본다. 그래야 계약에 적은 순서와 관계없이 답이 같다.
+  // Git이 선행 하나의 이력을 읽지 못해도 나머지를 본다. 선행은 계약에 적은 순서가 아니라 키의 순서로 온다. 여기서 멈추면 어느 사유를 알릴지가 Task의
+  // 이름으로 갈린다.
   for (const key of keys) checkResult(() => look(key), env, item, reasons);
 }
 
@@ -7427,9 +7448,9 @@ function alongHolds(env, item, reasons) {
       item.waits.push(key);
       continue;
     }
-    // 심사 4는 계약을 읽을 수 있을 때만 본다(designHolds가 확인한다).
+    // 심사 4는 계약을 읽을 수 있을 때만 본다(designHolds가 확인한다). 심사 3은 Git을 읽지 않고, 심사 4는 읽지 못한 선행의 사유를 스스로 더한다.
     for (const holds of [designHolds, predecessorHolds]) {
-      if (found.state() === 'ready') checkResult(() => holds(env, item, found, key, later), env, item, found);
+      if (found.state() === 'ready') holds(env, item, found, key, later);
     }
     for (const reason of found.list()) reasons.add(reason.code, reason);
   }
@@ -8650,10 +8671,12 @@ function includedHolds(env, { key }, reasons) {
   if (source.code) return reasons.add(source.code, { keys: [key] });
   if (sameTask(source.session, key)) return reasons.add('session-active', { keys: [key] });
   if (!['integrated', 'not-required'].includes(latest.state)) return waitHolds(env, key, reasons);
-  // 받은 커밋 가운데 작업 브랜치에 남은 것은 후보나 기준 브랜치에 있어야 한다. 새 커밋으로 대체돼 브랜치에서 빠진 것은 보지 않는다.
-  const tip = commitOf(env.project, headsRef + space.branch);
+  // 받은 커밋 가운데 작업 브랜치에 남은 것은 후보나 기준 브랜치에 있어야 한다. 새 커밋으로 대체돼 브랜치에서 빠진 것은 보지 않는다. 브랜치의 마지막
+  // 커밋을 알 수 없으면 어느 쪽인지 가를 수 없으므로, 두 곳에 없는 커밋이 있으면 멈춘다.
+  const tip = branchTip(env, space), own = ownCommits(env, key);
+  if (tip === null && !own.every(commit => isInside(env, commit))) return void tipHolds(env, space, reasons);
   const left = tip === null ? new Set() : commitsBeyond(env, tip, env.tip, env.base);
-  const missing = ownCommits(env, key).filter(commit => left.has(commit));
+  const missing = own.filter(commit => left.has(commit));
   if (missing.length) return reasons.add('commit-missing', { keys: [key], values: missing });
   const found = integrationReasons(), item = { key, target: env.tip, committed: true, ...judgedParts() };
   designHolds(env, item, found);
