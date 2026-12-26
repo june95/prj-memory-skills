@@ -2208,11 +2208,14 @@ const effectiveCounter = () => {
   };
 };
 
-/** 제안 요청의 형식을 확인한다. 구조가 틀리면 요청 전체가 invalid이고, Task의 경로·이름 형식만 틀리면 그 Task를 보류한다. */
+/**
+ * 제안 요청의 형식을 확인한다. 구조가 틀리면 요청 전체가 invalid이고, Task의 경로·이름 형식만 틀리면 그 Task를 보류한다.
+ * 기준 브랜치 이름은 승인표에 나오므로 작업 브랜치처럼 숨은 문자를 받지 않는다. 등록부를 읽을 때는 보지 않아, 이미 배정한 묶음은 그대로 쓴다.
+ */
 function checkProposeRequest(request) {
   const { batchId, base, generated, tasks, placement } = request;
-  if (!isId(batchId) || !branchName(base) || !Array.isArray(tasks) || tasks.length < 1 || tasks.length > maxEntries ||
-      placement !== undefined && placement !== 'separate') throw invalid('request');
+  if (!isId(batchId) || !branchName(base) || hiddenText.test(base) || !Array.isArray(tasks) || tasks.length < 1 ||
+      tasks.length > maxEntries || placement !== undefined && placement !== 'separate') throw invalid('request');
   const rules = checkGenerated(generated);
   let total = 0;
   const counted = effectiveCounter();
@@ -7659,7 +7662,7 @@ const reasonOf = (code, { keys = [], paths = [], values = [] } = {}) => ({ code,
 const pathLimit = 1024;
 /**
  * 기록과 출력에 두는 사유다. 경로와 값은 글자 순으로 100개까지 두고, 더 있으면 values 끝에 `+<나머지 수>`를 둔다. 1,024자가 넘는 경로는 잘라
- * `…`를 붙인다. 긴 경로 때문에 통합 기록이 판독 한도를 넘지 않게 한다.
+ * `…`를 붙인다. 긴 경로 때문에 통합 기록이 판독 한도를 넘지 않게 한다. 이미 줄인 사유를 다시 줄이면 그 수가 달라지므로 새로 심사한 사유에만 쓴다.
  */
 function cappedReason({ code, keys, paths, values }) {
   const left = [sortedTexts(paths), sortedTexts(values)];
@@ -7668,6 +7671,9 @@ function cappedReason({ code, keys, paths, values }) {
   return { code, keys: keys.map(taskKeyOf), paths: left[0].slice(0, 100).map(short),
     values: [...left[1].slice(0, 100), ...rest ? [`+${rest}`] : []] };
 }
+
+/** 알릴 사유다. 새로 심사한 것은 줄이고, 기록에서 온 것(kept)은 기록 그대로다. 받은 쪽이 사유를 더해도 기록이 바뀌지 않게 목록을 새로 만든다. */
+const shownReasons = ({ kept, reasons }) => kept ? [...reasons] : reasons.map(cappedReason);
 
 /** 묶음 하나만 멈추는 사유다. */
 class BatchHold extends Error {
@@ -8083,9 +8089,9 @@ function recordRow(ctx, work, row) {
     confirmed: confirmedOf(row.confirmed), updatedAt: '' });
 }
 
-/** 출력의 결과 행이다. 통과했지만 차례를 기다리는 결과는 queued다. */
-const resultRow = (batchId, { key, workspaceId, resultId, state, reasons }) => ({ key: taskKeyOf(key), batchId, workspaceId, resultId,
-  state: state === 'ready' ? 'queued' : state, reasons: reasons.map(cappedReason) });
+/** 출력의 결과 행이다. 통과했지만 차례를 기다리는 결과는 queued다. 통합 기록으로 만드는 행은 kept를 true로 부른다. */
+const resultRow = (batchId, { key, workspaceId, resultId, state, reasons, kept }) => ({ key: taskKeyOf(key), batchId, workspaceId, resultId,
+  state: state === 'ready' ? 'queued' : state, reasons: shownReasons({ kept, reasons }) });
 
 /**
  * 병합이 시간 제한에 걸려 보류한 결과를 먼저 기록한다. 아래에서 멈춰도 다음 요청이 오래 걸린 대조를 되풀이하지 않는다. 요청이 고른 Task가 아니어도
@@ -8112,7 +8118,7 @@ function showTimeouts({ judges, records }, results) {
   for (const { env, key, resultId, state, reason } of judges.flatMap(env => env.timeouts.map(item => ({ env, ...item })))) {
     let row = results.find(item => item.resultId === resultId);
     if (!row) {
-      results.push(row = resultRow(env.batch.batchId, { state, reasons: [], ...records.get(resultId), key, resultId,
+      results.push(row = resultRow(env.batch.batchId, { state, reasons: [], ...records.get(resultId), key, resultId, kept: true,
         workspaceId: batchTask(env, key).space.workspaceId }));
     }
     const found = cappedReason(reason);
@@ -8156,7 +8162,7 @@ function startBatch(ctx, request, batchId, rows) {
   const passed = unfinishedAttempt(ctx, batchId, 'passed');
   if (passed) settleAttempt(ctx, work, passed);
   if (open?.attempt.id === attempt) {
-    rows.push(resultRow(batchId, { ...open, key: open.task, workspaceId: all.find(item => sameTask(item.key, open.task)).workspaceId }));
+    rows.push(resultRow(batchId, { ...open, key: open.task, workspaceId: all.find(item => sameTask(item.key, open.task)).workspaceId, kept: true }));
     return resumeCandidate(ctx, work, open);
   }
   if (open && open.attempt.id !== replaces) {
@@ -8338,7 +8344,7 @@ function finishIntegration(ctx, request, output) {
       catch (caught) { holdBatch(caught); }
     }
   }
-  output.results.push(resultRow(record.batchId, { ...record, key: record.task, workspaceId: item.workspaceId }));
+  output.results.push(resultRow(record.batchId, { ...record, key: record.task, workspaceId: item.workspaceId, kept: true }));
   return isOpen(record) ? 'waiting' : record.state === 'integrated' ? 'integrated' : 'held';
 }
 
@@ -8702,7 +8708,7 @@ function promotionTasks(env, results) {
     const latest = openResult(env, key), record = env.records.get(latest.resultId);
     const reached = latest.state === 'integrated' && holdsCommit(env, record.targetOid, env.base);
     return { key, workspaceId: space.workspaceId, resultId: latest.resultId, state: reached ? 'promoted' : integrationState(env, latest),
-      criteria: [], reasons: (latest.state === null ? record?.reasons ?? [] : latest.reasons).map(cappedReason) };
+      criteria: [], reasons: shownReasons(latest.state === null ? { kept: true, reasons: record?.reasons ?? [] } : latest) };
   });
 }
 
@@ -9022,9 +9028,10 @@ function branchHolders(commonDir, ref) {
 }
 
 /**
- * 기준 브랜치를 후보로 옮긴다. 연 작업 트리가 있으면 거기서 빨리 감기 병합을 해 파일도 함께 옮긴다. 옮기는 순간의 값이 옛 위치가 아니거나 사용자
- * 파일(무시되는 파일 포함)을 덮어야 하면 Git이 거부한다. Git이 스스로 실패로 끝났을 때만 false다. 그때는 브랜치를 옮기지 않은 것이다. 옮겼는지는
- * settlePromotion이 실제 브랜치로 정한다.
+ * 기준 브랜치를 후보로 옮긴다. 연 작업 트리가 없으면 update-ref가 옮기는 순간의 값을 옛 위치와 비교해 다르면 거부한다. 있으면 거기서 빨리 감기
+ * 병합을 해 파일도 함께 옮긴다. 병합은 옛 위치를 비교하지 않는다. 기준 브랜치가 그사이 후보와 갈라졌거나 사용자 파일(무시되는 파일 포함)을 덮어야
+ * 하면 거부한다. 후보가 바꾸지 않는 파일의 사용자 변경은 그대로 두고 옮긴다. Git이 스스로 실패로 끝났을 때만 false다. 그때는 브랜치를 옮기지 않은
+ * 것이다. 옮겼는지는 settlePromotion이 실제 브랜치로 정한다.
  * 병합 전략은 -s로 정하고(pull.twohead를 쓰지 않는다) 브랜치의 mergeOptions 설정은 덮는다. 둘 가운데 하나에라도 ours·subtree 전략이 있으면
  * --ff-only여도 Git이 후보와 다른 병합 커밋을 만든다. 병합 뒤의 자동 정리(gc)도 띄우지 않는다. 루트의 쓰기 잠금을 쥔 채 오래 걸리거나 Git이 뒤에 남을
  * 수 있다.

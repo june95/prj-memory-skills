@@ -1017,7 +1017,7 @@ test('request format and usage are checked before anything is read or written', 
   assert.deepEqual(state(project), before);
 });
 
-test('hidden characters are refused in worker and integration paths, branches and evidence; ZWJ and ZWNJ are kept and the root path is only compared', () => {
+test('hidden characters are refused in worker and integration paths, branches, the base and evidence; ZWJ and ZWNJ are kept and the root path is only compared', () => {
   // 이름에 ZWJ·ZWNJ가 든 프로젝트다. 루트와 기본 worker·integration 경로가 모두 이 문자를 품는다.
   const project = newProject(`repo${++fx.counter}-\u200d\u200c`);
   const request = plan(project, ['A', 'B']);
@@ -1031,6 +1031,7 @@ test('hidden characters are refused in worker and integration paths, branches an
       ['worker path', variant(value => { value.spaces[0].path = path.join(value.spaces[0].path, `a${ch}b`); })],
       ['integration path', variant(value => { value.spaces.at(-1).path = path.join(value.spaces.at(-1).path, `a${ch}b`); })],
       ['branch', variant(value => { value.spaces[1].branch = `${value.spaces[1].branch}${ch}x`; })],
+      ['base', variant(value => { value.proposal.base = `ma${ch}in`; })],
       ['evidence', approve(variant(() => {}), '0'.repeat(64), `승인${ch}함`)],
       ['cleanup evidence', variant(value => { Object.assign(value.spaces[0], { disposable: true, autoRemove: true,
         cleanupApproval: { evidence: `정리${ch}동의`, checkedAt: '2026-12-17T17:20:00+09:00' } }); })],
@@ -1044,6 +1045,8 @@ test('hidden characters are refused in worker and integration paths, branches an
   for (const ch of ['\u200d', '\u200c']) {
     expectBlocked(runAssign(project, approve(request, '0'.repeat(64), `승인${ch}함`)), 'approval-mismatch');
     assert.equal(runAssign(project, variant(value => { value.spaces[1].branch = `${value.spaces[1].branch}${ch}x`; })).result.status, 'ready');
+    // 기준 브랜치 이름은 형식을 지나 저장소에서 찾는다.
+    assert.equal(runAssign(project, variant(value => { value.proposal.base = `ma${ch}in`; })).result.reason, 'base-unavailable');
   }
   assert.deepEqual(state(project), before);
   // 루트가 참여하는 배정을 예약한다. 세 공간의 경로가 모두 ZWJ·ZWNJ를 품는다.

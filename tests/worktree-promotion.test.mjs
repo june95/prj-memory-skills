@@ -152,12 +152,13 @@ function isolatedEnv(globalConfig) {
 }
 
 /** 실행 파일을 부르고 끝날 때까지 다른 시나리오에 차례를 넘긴다. 종료값은 판단하지 않는다. */
-const exec = (file, args, { cwd = fx.base } = {}) => new Promise((resolve, reject) => {
-  execFile(file, args, { cwd, env: fx.env, encoding: 'utf8', windowsHide: true, maxBuffer: 1 << 26, timeout: 300000 }, (error, stdout, stderr) => {
+const exec = (file, args, { cwd = fx.base, input } = {}) => new Promise((resolve, reject) => {
+  const child = execFile(file, args, { cwd, env: fx.env, encoding: 'utf8', windowsHide: true, maxBuffer: 1 << 26, timeout: 300000 }, (error, stdout, stderr) => {
     if (error?.killed) return reject(new Error(`time limit: ${args.join(' ')}`));
     if (error && typeof error.code !== 'number' && !error.signal) return reject(error);
     resolve({ code: error ? error.code ?? null : 0, stdout, stderr });
   });
+  if (input !== undefined) child.stdin.end(input);
 });
 async function git(cwd, ...args) {
   const out = await exec('git', args, { cwd });
@@ -170,8 +171,8 @@ const contains = async (cwd, commit, revision) => (await exec('git', ['merge-bas
 const branchOf = async cwd => (await exec('git', ['symbolic-ref', '-q', '--short', 'HEAD'], { cwd })).stdout.trim() || null;
 
 /** 도우미를 실행 파일로 부른다. 출력은 JSON 한 줄이어야 한다. */
-async function cli(args) {
-  const out = await exec(process.execPath, [helperSource, ...args]);
+async function cli(args, helper = helperSource) {
+  const out = await exec(process.execPath, [helper, ...args]);
   const lines = out.stdout.split('\n');
   assert.equal(lines.length, 2, `one JSON line: ${out.stdout}${out.stderr}`);
   return { exit: out.code, result: JSON.parse(lines[0]) };
@@ -203,11 +204,14 @@ async function newProject(base = 'main') {
   return dir;
 }
 
-/** 묶음 하나를 제안 → 승인한 배정 → 준비까지 한다. root면 첫 공간을 루트가 맡아, 기준 브랜치를 연 작업 트리가 없다. assigned는 배정의 승인이다. */
-async function setup(tasks, { root = false, base = 'main' } = {}) {
-  const project = await newProject(base), rootId = id(), batchId = id();
-  const proposal = { batchId, base, generated: [], tasks: tasks.map(declare) };
-  const out = await cli(['propose', project, requestFile({ version: 1, ...proposal })]);
+/**
+ * 묶음 하나를 제안 → 승인한 배정 → 준비까지 한다. root면 첫 공간을 루트가 맡아, 기준 브랜치를 연 작업 트리가 없다. on은 묶음을 더할 앞의 문맥이고,
+ * placement를 주면 명시 분리 요청이다. prepare가 false면 예약까지만 한다. helper는 제안과 배정에 쓸 도우미다. assigned는 배정의 승인이다.
+ */
+async function setup(tasks, { root = false, base = 'main', on, placement, prepare = true, helper } = {}) {
+  const project = on?.project ?? await newProject(base), rootId = on?.rootId ?? id(), batchId = id();
+  const proposal = { batchId, base, generated: [], tasks: tasks.map(declare), ...placement && { placement } };
+  const out = await cli(['propose', project, requestFile({ version: 1, ...proposal })], helper);
   assert.equal(out.result.status, 'proposed', show(out));
   const spaces = out.result.streams.filter(stream => stream.state === 'candidate').map(stream => ({
     role: 'worker', path: stream.space.path, branch: stream.space.branch,
@@ -219,16 +223,19 @@ async function setup(tasks, { root = false, base = 'main' } = {}) {
     branch: `prj/integration/${batchId}`, tasks: [], disposable: false, autoRemove: false, cleanupApproval: null };
   const request = { version: 1, operationId: id(), rootId, proposal, baseOid: out.result.base.oid, proposalHash: out.result.proposalHash,
     spaces: [...spaces, integration], approval: null };
-  const checked = await cli(['assign', project, requestFile(request)]);
+  const checked = await cli(['assign', project, requestFile(request)], helper);
   assert.equal(checked.result.status, 'ready', show(checked));
   const { fingerprint } = checked.result;
   const assigned = { evidence: '사용자: 전체 표와 지문을 보고 승인함', fingerprint, checkedAt: '2026-12-18T09:00:00+09:00' };
-  const reserved = await cli(['assign', project, requestFile({ ...request, approval: assigned })]);
+  const reserved = await cli(['assign', project, requestFile({ ...request, approval: assigned })], helper);
   assert.equal(reserved.result.status, 'reserved', show(reserved));
-  const prepared = await cli(['provision', project, requestFile({ version: 1, operationId: id(), batchId, fingerprint })]);
-  assert.equal(prepared.result.status, 'prepared', show(prepared));
+  if (prepare) {
+    const prepared = await cli(['provision', project, requestFile({ version: 1, operationId: id(), batchId, fingerprint })]);
+    assert.equal(prepared.result.status, 'prepared', show(prepared));
+  }
   const spaceOf = name => spaces.find(space => space.tasks.some(task => task.key.taskId === T[name].key.taskId));
-  return { project, base, batchId, baseOid: out.result.base.oid, assigned, integration, spaceOf, pathOf: name => spaceOf(name).path, done: new Map() };
+  return { project, base, rootId, batchId, baseOid: out.result.base.oid, request: { ...request, approval: assigned },
+    assigned, integration, spaceOf, pathOf: name => spaceOf(name).path, done: new Map() };
 }
 
 /** 자기 파일을 고쳐 커밋하고 커밋 ID를 돌려준다. 파일은 커밋마다 길어진다. 이미 index에 있는 파일도 함께 들어간다. */
@@ -246,6 +253,15 @@ async function laterCommit(ctx, name) {
 }
 const refLock = ({ project }) => path.join(project, '.git', 'refs', 'heads', 'main.lock');
 const objectOf = (ctx, oid) => path.join(ctx.project, '.git', 'objects', oid.slice(0, 2), oid.slice(2));
+/** 브랜치에 Task를 적지 않은 빈 커밋을 count개 더하고 그 ID들을 글자 순으로 돌려준다. */
+async function manyCommits(space, count) {
+  const branch = await branchOf(space), before = await oidOf(space, 'HEAD');
+  const lines = Array.from({ length: count }, (_, n) => [`commit refs/heads/${branch}`, `committer many <many@example.invalid> ${1767350000 + n} +0000`,
+    'data 11', 'chore: many', ...n ? [] : [`from ${before}`], ''].join('\n'));
+  const out = await exec('git', ['fast-import', '--quiet'], { cwd: space, input: lines.join('') });
+  assert.equal(out.code, 0, out.stderr);
+  return (await git(space, 'rev-list', `${before}..HEAD`)).trim().split('\n').sort();
+}
 const emptyCommit = async space => { await git(space, 'commit', '-q', '--allow-empty', '-m', 'chore: later'); return oidOf(space, 'HEAD'); };
 /** target을 다른 이름으로 감춘 동안 run을 한다. */
 async function hiding(target, run) {
@@ -354,7 +370,7 @@ async function verified(ctx, fields, send = promote) {
 async function applied(ctx, promotion) {
   const out = await promote(ctx, applyRequest(promotion, approve(promotion)));
   assert.deepEqual(outcome(out), [0, 'promoted'], show(out));
-  assert.equal(await oidOf(ctx.project, 'main'), promotion.candidateOid);
+  assert.equal(await oidOf(ctx.project, ctx.base), promotion.candidateOid);
   return out;
 }
 
@@ -926,10 +942,17 @@ describe('promote', { concurrency }, () => {
     const candidate = await candidateOf(ctx), before = await snapshot(ctx), kept = read(recordFile(ctx, candidate.attempt));
     assert.deepEqual(candidate.results.map(({ key: task, commits }) => [nameOf(task), commits]), [['A', [ctx.commits.A]]]);
     const [check] = candidate.checks, start = startRequest(ctx), apply = applyRequest(candidate);
+    const controlFiles = () => fs.readdirSync(path.join(project, '.memory', 'worktrees'), { recursive: true }).sort(), files = controlFiles();
     for (const request of [{ ...start, version: 2 }, { ...start, replaces: start.attempt }, { ...start, task: null }, { ...apply, approval: { evidence: 'x' } },
       { ...apply, rootWork: null }, finishRequest(candidate, []), finishRequest(candidate, [check, check]), finishRequest(candidate, [{ ...check, result: 'failed' }]),
-      finishRequest(candidate, [{ ...check, reason: '통과했다' }]), finishRequest(candidate, [{ ...check, task: T.E.key }])]) {
+      finishRequest(candidate, [{ ...check, reason: '통과했다' }]), finishRequest(candidate, [{ ...check, task: T.E.key }]),
+      // 이유를 붙여도 정한 네 값이 아닌 결과, 승인표에서 다르게 읽힐 criteria와 이유, 폴더를 벗어나거나 형식이 다른 ID다.
+      finishRequest(candidate, [{ ...check, result: 'skipped', reason: '실행하지 않았다' }]), finishRequest(candidate, [{ ...check, criteria: 'AC1\u200b' }]),
+      ...['excluded', 'undecided'].map(result => finishRequest(candidate, [{ ...check, result, reason: '제외\u200b' }])),
+      ...['../escaped', candidate.attempt.toUpperCase()].flatMap(attempt => [{ ...start, attempt }, { ...start, replaces: attempt }, { ...apply, attempt },
+        { ...finishRequest(candidate, candidate.checks), attempt }]), { ...start, batchId: ctx.batchId.toUpperCase() }, { ...start, batchId: '../escaped' }]) {
       stopped(await promote(ctx, request), 1, 'invalid', 'request');
+      assert.deepEqual(controlFiles(), files, 'no file is made');
     }
     stopped(await promote(ctx, { ...start, batchId: id() }), 1, 'blocked', 'batch-not-found');
     stopped(await promote(ctx, { ...apply, attempt: id() }), 1, 'blocked', 'attempt-unknown');
@@ -944,13 +967,23 @@ describe('promote', { concurrency }, () => {
     // 읽을 수 없는 반영 기록이 있으면 통합도 멈춘다. 고치거나 덮지 않는다.
     const stored = JSON.parse(kept), twin = { ...stored, attempt: id() };
     for (const [attempt, value] of [[candidate.attempt, { ...stored, note: '' }], [candidate.attempt, { ...stored, state: 'verified' }],
-      [candidate.attempt, { ...stored, baseRef: 'refs/heads/release' }], [twin.attempt, twin]]) {
+      [candidate.attempt, { ...stored, baseRef: 'refs/heads/release' }], [twin.attempt, twin],
+      // 파일 이름이 다른 시도의 것이거나, 근거가 다른 시도의 글이다.
+      [twin.attempt, { ...stored, state: 'closed' }], [twin.attempt, { ...twin, state: 'closed', checks: candidate.checks, verifiedAt: stored.startedAt,
+        evidence: { path: `worktrees/promotions/evidence/${candidate.attempt}.md`, sha256: '0'.repeat(64) } }]]) {
       const text = JSON.stringify(value), file = recordFile(ctx, attempt);
       put(file, text);
       stopped(await promote(ctx, start), 1, 'blocked', 'promotion-unreadable');
       assert.deepEqual([(await integrateStart(ctx)).result.reasons.map(reason => reason.code), read(file)], [['promotion-unreadable'], text]);
       if (attempt === candidate.attempt) put(file, kept);
       else fs.rmSync(file);
+    }
+    for (const name of ['note.txt', `${'A'.repeat(32)}.json`]) {
+      const file = path.join(path.dirname(recordFile(ctx, candidate.attempt)), name);
+      put(file, kept);
+      stopped(await promote(ctx, start), 1, 'blocked', 'promotion-unreadable');
+      assert.equal(read(file), kept);
+      fs.rmSync(file);
     }
     // 다른 묶음의 끝나지 않은 시도는 이 묶음의 반영을 막지 않는다. 그 ID로는 시작하지 못한다. 이름순으로 앞선 그 기록은 끝까지 남겨 둔다.
     const foreignAttempt = '0'.repeat(32);
@@ -1027,5 +1060,172 @@ describe('promote', { concurrency }, () => {
     assert.equal((await integrateFinish(ctx, merged.result.candidate)).result.status, 'integrated', show(asked) + show(merged));
     const [{ commits }] = (await candidateOf(ctx)).results;
     assert.deepEqual([b1, keep, b3].filter(commit => !commits.includes(commit)), []);
+  });
+
+  test('what was only in a merge commit of the base comes back without a reason, and the documented commands show it whatever the commit is called', async () => {
+    const ctx = await setup(['A', 'B']), { project } = ctx, git0 = (...args) => git(project, ...args), at = name => path.join(project, name);
+    const title = 'Merge verified integration into main', [safe, old] = ['one\ntwo\nthree\n', 'one\ntwo\nold\nthree\n'];
+    const save = async text => { put(at('설정.txt'), text); await git0('add', '설정.txt'); await git0('commit', '-q', '-m', 'feat: settings'); };
+    // 기준 브랜치의 옛 줄을 topic이 지운다. 이 파일은 병합하면서 어느 쪽을 골랐는지에 따라 달라진다.
+    await save(old);
+    await git0('switch', '-q', '-c', 'topic');
+    await save(safe);
+    await git0('switch', '-q', 'main');
+    // 사용자가 병합하면서 파일을 하나 더하고, 하나 지우고, 하나는 옛 줄이 있는 쪽을 골랐다. 제목은 도우미가 만든 병합과 같다.
+    await git0('merge', '-q', '-s', 'ort', '--no-ff', '--no-commit', 'topic');
+    put(at('only.txt'), 'only in the merge\n');
+    await git0('add', 'only.txt');
+    await git0('rm', '-q', 'README.md');
+    await git0('checkout', '-q', 'HEAD', '--', '설정.txt');
+    await git0('commit', '-q', '-m', title);
+    const merged = await oidOf(project, 'main');
+    await git(ctx.pathOf('A'), 'merge', '-q', '--no-ff', '-s', 'ort', '-m', 'chore: take main', 'main');
+    await complete(ctx, 'A');
+    await integrateAll(ctx);
+    // 작업 브랜치가 그 병합을 받은 뒤 사용자가 셋을 모두 되돌려 병합 커밋을 고쳤다.
+    await git0('rm', '-q', 'only.txt');
+    await git0('checkout', '-q', 'HEAD~1', '--', 'README.md');
+    await git0('checkout', '-q', 'topic', '--', '설정.txt');
+    await git0('commit', '-q', '--amend', '-m', 'Merge topic');
+    assert.equal(await git0('show', 'main:설정.txt'), safe);
+
+    const { baseOid, candidateOid } = await verified(ctx), guide = read(path.join(references, 'worktrees.md'));
+    assert.deepEqual([baseOid, await git0('show', `${candidateOid}:설정.txt`)], [await oidOf(project, 'main'), old]);
+    /** 정본에 적힌 명령을 그대로 실행하고 줄들을 돌려준다. */
+    const documented = async (command, from = baseOid, to = candidateOid) => {
+      const [line, ...more] = guide.split('\n').filter(text => text.startsWith(`git --no-replace-objects -c core.quotePath=false ${command} `));
+      assert.ok(line && !more.length, `documented: ${command}`);
+      const [, ...args] = [...line.matchAll(/(?:"[^"]*"|[^\s"])+/g)].map(([text]) => text.replaceAll('"', '').replace('<baseOid>', from).replace('<candidateOid>', to));
+      return (await git0(...args)).split('\n').filter(Boolean).map(text => text.replaceAll('\t', ' '));
+    };
+    /** 병합 커밋마다 [ID, 부모의 수, 제목, 파일들]이다. */
+    const mergesOf = lines => {
+      const starts = lines.flatMap((line, index) => /^[0-9a-f]{40} /.test(line) ? [index] : []);
+      return starts.map((start, index) => {
+        const [, oid, parents, subject] = /^(\w{40})((?: [0-9a-f]{40})+) (.*)$/.exec(lines[start]);
+        return [oid, parents.trim().split(' ').length, subject, lines.slice(start + 1, starts[index + 1]).filter(line => /^[A-Z] /.test(line))];
+      });
+    };
+    // 도우미가 만든 병합과 작업 브랜치에서 그대로 한 병합에는 파일이 없다. 사용자가 고친 병합에만 있고, 제목은 도우미의 것과 같다.
+    const merges = mergesOf(await documented('log')), titled = merges.filter(([, , subject]) => subject === title);
+    assert.deepEqual(new Map(titled.map(([oid, , , files]) => [oid, files])), new Map([[candidateOid, []], [merged, ['D README.md', 'A only.txt', 'M 설정.txt']]]));
+    assert.ok(merges.some(([, , subject]) => subject === 'chore: take main'), 'an ordinary merge is listed too');
+    assert.deepEqual(merges.filter(([oid, , , files]) => files.length && oid !== merged), []);
+    assert.deepEqual(await documented('diff'), ['D README.md', 'A only.txt', 'A src/a.js', 'M 설정.txt']);
+    // 부모가 셋인 병합은 파일이 나오지 않는다. 부모의 수로만 알 수 있다.
+    const parents = [`${merged}^1`, `${merged}^2`, `${merged}~2`].flatMap(parent => ['-p', parent]);
+    const octopus = (await git0('commit-tree', `${merged}^{tree}`, ...parents, '-m', 'three')).trim();
+    assert.deepEqual(mergesOf(await documented('log', `${merged}^1`, octopus)), [[octopus, 3, 'three', []]]);
+  });
+
+  test('a base name that was assigned before hidden characters were refused still integrates and is promoted', async () => {
+    // 이 검사가 없던 도우미다. 옆의 모듈과 함께 둔다.
+    const folder = path.join(fx.base, 'older'), helper = path.join(folder, 'worktrees.mjs');
+    put(helper, swap(read(helperSource), '!branchName(base) || hiddenText.test(base) ||', '!branchName(base) ||'));
+    fs.copyFileSync(path.join(references, 'append-history.mjs'), path.join(folder, 'append-history.mjs'));
+    const ctx = await integrated(['A'], { rest: ['B'], base: 'ma\u200bin', helper });
+    await applied(ctx, await verified(ctx));
+    const again = await cli(['assign', ctx.project, requestFile(ctx.request)]);
+    assert.deepEqual([again.exit, again.result.status, again.result.reason], [1, 'invalid', 'request'], show(again));
+    assert.equal((await cli(['assign', ctx.project, requestFile(ctx.request)], helper)).result.status, 'reserved');
+  });
+
+  test('the reasons of a task that is left out are reported as integration stored them', async () => {
+    const ctx = await setup(['A', 'B']);
+    await complete(ctx, 'A');
+    await integrateAll(ctx);
+    const more = await manyCommits(ctx.pathOf('B'), 123);
+    await complete(ctx, 'B');
+    const { resultId, reasons } = (await integrateStart(ctx)).result.results.find(row => nameOf(row.key) === 'B');
+    assert.deepEqual(reasons.map(({ code, values }) => [code, values]), [['unapproved-commit', [...more.slice(0, 100), '+23']]]);
+    const file = path.join(ctx.project, '.memory', 'worktrees', 'integrations', `${resultId}.json`), stored = JSON.parse(read(file));
+    // 뒤의 것은 다시 심사하지 않는 보류의 기록이다. 경로가 100개를 넘은 사유도 함께 있다.
+    const paths = Array.from({ length: 100 }, (_, n) => `src/${String(n).padStart(3, '0')}.js`);
+    const kept = [...stored.reasons, { code: 'conflict', keys: [], paths, values: [ctx.baseOid, '+23'] }, { code: 'validation-failed', keys: [], paths: [], values: [] }];
+    let replaces = null;
+    for (const expected of [stored.reasons, kept]) {
+      put(file, JSON.stringify({ ...stored, reasons: expected }));
+      const bytes = read(file), out = await promote(ctx, startRequest(ctx, { replaces }));
+      assert.deepEqual(outcome(out), [0, 'candidate'], show(out));
+      const left = out.result.tasks.find(task => nameOf(task.key) === 'B');
+      assert.deepEqual([left.state, left.reasons, read(file)], ['held', expected, bytes]);
+      replaces = out.result.promotion.attempt;
+    }
+  });
+
+  test('a later attempt is settled by its own traces, and a change made just before the update is not stashed away', async () => {
+    const ctx = await integrated(['A'], { rest: ['B'] }), { project } = ctx, own = path.join(project, 'src', 'a.js');
+    const first = await verified(ctx);
+    await applied(ctx, first);
+    await complete(ctx, 'A');
+    await integrateAll(ctx);
+    const second = await verified(ctx), request = applyRequest(second, approve(second));
+
+    // 확인한 뒤 옮기기 전에 사용자가 후보가 바꿀 파일을 고쳤다. 사용자 설정이 켜져 있어도 그 변경을 stash로 치우지 않는다.
+    await git(project, 'config', 'merge.autoStash', 'true');
+    const mine = path.join(fx.requests, 'mine'), space = ctx.pathOf('B');
+    put(mine, 'mine\n');
+    await git(space, 'update-index', '--add', '--cacheinfo', `100644,${(await git(space, 'hash-object', '-w', mine)).trim()},src/a.js`);
+    const tree = (await git(space, 'write-tree')).trim();
+    await git(space, 'reset', '-q');
+    const late = await runStep(ctx, request, { step: 'applying', git: ['-C', project, 'checkout', tree, '--', 'src/a.js'] });
+    assert.deepEqual([...outcome(late), late.result.promotion.state], [1, 'held', 'update-failed', 'verified'], show(late));
+    assert.deepEqual([await oidOf(project, 'main'), read(own), await git(project, 'stash', 'list')], [first.candidateOid, 'mine\n', '']);
+    await git(project, 'reset', '-q', '--hard');
+
+    // 옮기기 전에 끊겼다. reflog에는 앞 시도가 옮긴 기록만 있으므로 옮기지 않은 것이다.
+    await crashAt(ctx, request, 'applying');
+    const ready = await afterCrash(() => promote(ctx, applyRequest(second)));
+    assert.deepEqual([...outcome(ready), recordOf(ctx, second.attempt).state], [0, 'ready', 'verified'], show(ready));
+    assert.deepEqual(await movesOf(ctx), [`${first.candidateOid} promote: ${first.attempt}: Fast-forward`]);
+
+    // reflog를 남기지 않는 저장소에서 옮긴 뒤 끊겼다. 기준 브랜치에 후보가 있으므로 반영한 것이다.
+    await git(project, 'config', 'core.logAllRefUpdates', 'false');
+    fs.rmSync(path.join(project, '.git', 'logs', 'refs', 'heads', 'main'));
+    await crashAt(ctx, request, 'base-updated');
+    const settled = await afterCrash(() => promote(ctx, request));
+    assert.deepEqual([...outcome(settled), recordOf(ctx, second.attempt).applied.oid], [0, 'promoted', second.candidateOid], show(settled));
+    assert.equal(fs.existsSync(path.join(project, '.git', 'logs', 'refs', 'heads', 'main')), false);
+  });
+
+  test('integration that stops after taking over an attempt leaves that attempt open for the next batch', async () => {
+    const ctx = await setup(['A', 'B']);
+    await complete(ctx, 'A');
+    await integrateAll(ctx);
+    const attempt = await candidateOf(ctx), bytes = read(recordFile(ctx, attempt.attempt));
+    await complete(ctx, 'B');
+    const other = await setup(['D'], { on: ctx, placement: 'separate' });
+    await complete(other, 'D');
+    // 검증하던 공간에 파일이 남아 첫 묶음이 멈추고, 다음 묶음이 후보를 기록한다.
+    put(path.join(attempt.path, 'left.txt'), 'left\n');
+    const out = await integrateStart(ctx, { replaces: attempt.attempt });
+    assert.deepEqual([out.result.status, nameOf(out.result.candidate?.key), out.result.batches.map(({ batchId, reasons }) => [batchId, codes(reasons)])],
+      ['candidate', 'D', [[ctx.batchId, ['space-changed']]]], show(out));
+    assert.equal(read(recordFile(ctx, attempt.attempt)), bytes);
+  });
+
+  test('a worktree whose files are somewhere else is not used to move the base, and a root that is only reserved for another batch is', async () => {
+    const ctx = await integrated(['A'], { rest: ['B'] }), { project } = ctx, promotion = await verified(ctx);
+    await git(project, 'switch', '-q', '-c', 'mine');
+    const place = path.join(fx.base, `open${++fx.counter}`), elsewhere = `${place}-files`;
+    await git(project, 'worktree', 'add', '-q', place, 'main');
+    // 그 작업 트리의 파일이 같은 내용의 다른 폴더에 있다. 거기서 병합하면 승인표에 없는 폴더가 바뀐다.
+    fs.mkdirSync(elsewhere);
+    for (const name of ['.gitignore', 'README.md']) fs.copyFileSync(path.join(place, name), path.join(elsewhere, name));
+    await git(project, 'config', 'extensions.worktreeConfig', 'true');
+    await git(place, 'config', '--worktree', 'core.worktree', elsewhere);
+    assert.equal(await git(place, 'status', '--porcelain'), '');
+    const out = await promote(ctx, applyRequest(promotion));
+    assert.deepEqual([...outcome(out), out.result.reasons[0].paths], [1, 'held', 'base-in-use', [place]], show(out));
+    await git(place, 'config', '--worktree', '--unset', 'core.worktree');
+    await git(project, 'worktree', 'remove', place);
+
+    // 다른 묶음에 예약만 한 루트는 아직 기준 브랜치를 열고 있다. 배정한 공간이지만 거기서 옮긴다.
+    await git(project, 'switch', '-q', 'main');
+    await setup(['D', 'E'], { on: ctx, root: true, prepare: false });
+    const table = await tableOf(ctx, promotion);
+    assert.equal(table.basePath, project);
+    await applied(ctx, table);
+    assert.deepEqual([await branchOf(project), await git(project, 'status', '--porcelain')], ['main', '']);
   });
 });

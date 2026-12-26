@@ -946,11 +946,15 @@ test('request format, usage, base and git checks stop without analysing', () => 
     // 생성 규칙을 더한 실효 쓰기도 요청 전체로 8192개까지다(9 × 1021).
     { ...good, generated: fanOut, tasks: Array.from({ length: 9 }, () => candidate(A, { writes: ['refs/x.md'] })) },
   ];
-  for (const value of invalidRequests) {
+  // 승인표에서 다른 브랜치로 읽힐 숨은 문자가 든 기준 브랜치 이름이다. 그 이름의 브랜치가 있어도 받지 않는다.
+  const shownAs = ch => `ma${ch}in`, hidden = ['\u202e', '\u2066', '\u200b', '\ufeff', '\u00ad', '\u0085', '\u2028', '\u2029'].map(shownAs);
+  for (const name of [...hidden, shownAs('\u200d'), shownAs('\u200c')]) fx.git(fx.plain, 'branch', name);
+  for (const value of [...invalidRequests, ...hidden.map(name => ({ ...good, base: name }))]) {
     const out = propose(['propose', fx.plain, requestFile(value)]);
     assert.deepEqual([out.exit, out.result.status, out.result.reason], [1, 'invalid', 'request'], JSON.stringify(value));
     assert.deepEqual(out.result.streams, []);
   }
+  for (const ch of ['\u200d', '\u200c']) assert.equal(runPropose(fx.plain, [candidate(A)], { base: shownAs(ch) }).result.base.ref, `refs/heads/${shownAs(ch)}`);
   // 상한과 같은 크기는 받아들인다(같은 키는 보류될 뿐 분석한다).
   const atLimit = propose(['propose', fx.plain, requestFile({ ...good,
     generated: Array.from({ length: 3 }, () => ({ inputs: many('g'), outputs: ['skills/'] })).concat([{ inputs: many('h').slice(0, 252), outputs: ['out/'] }]),

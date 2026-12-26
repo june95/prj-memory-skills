@@ -302,6 +302,16 @@ async function commitTask(space, name, extra = {}, body) {
   return oidOf(space, 'HEAD');
 }
 
+/** 브랜치에 빈 커밋을 count개 더하고 그 ID들을 글자 순으로 돌려준다. message는 커밋 메시지다. */
+async function manyCommits(space, count, message) {
+  const branch = await branchOf(space), before = await oidOf(space, 'HEAD'), size = Buffer.byteLength(message);
+  const lines = Array.from({ length: count }, (_, n) => [`commit refs/heads/${branch}`, `committer many <many@example.invalid> ${1767350000 + n} +0000`,
+    `data ${size}`, message, ...n ? [] : [`from ${before}`], ''].join('\n'));
+  const out = await exec('git', ['fast-import', '--quiet'], { cwd: space, input: lines.join('') });
+  assert.equal(out.code, 0, out.stderr);
+  return (await git(space, 'rev-list', `${before}..HEAD`)).trim().split('\n').sort();
+}
+
 /** 다른 사람의 커밋이다. Task trailer가 없다. */
 async function commitOther(space, file, text, message = 'chore: other') {
   put(path.join(space, ...file.split('/')), text);
@@ -3275,5 +3285,28 @@ describe('integrate', { concurrency }, () => {
     stoppedBy(await integrate(ctx.pathOf('A'), finishRequest(first)), 2, 'error', 'unreadable-control');
     put(registry, assigned);
     await accept(ctx, first);
+  });
+
+  test('a stored reason with more than a hundred values or paths is reported as it was stored', async () => {
+    const ctx = await setup({ tasks: ['A', 'B'] }), { project } = ctx;
+    await complete(ctx, 'A');
+    await record(ctx, 'A', null);
+    const candidate = candidateOf(await start(ctx, { task: 'A' }), 'A');
+    // 검증하는 동안 작업 브랜치에 그 Task의 커밋이 123개 더 생겼다.
+    const more = await manyCommits(ctx.pathOf('A'), 123, `feat: more\n\n${trailersOf('A')}\n`);
+    const closed = await integrate(project, finishRequest(candidate)), stored = recordOf(ctx, candidate.resultId);
+    assert.equal(closed.result.status, 'held', show(closed));
+    assert.deepEqual(stored.reasons.map(({ code, values }) => [code, values]), [['unapproved-commit', [...more.slice(0, 100), '+23']]]);
+    assert.deepEqual(rowOf(closed, 'A').reasons, stored.reasons, 'the reasons of the closed attempt');
+    // 새로 심사한 사유는 지금처럼 줄여 기록하고 같은 것을 알린다.
+    const judged = await start(ctx, { task: 'A' });
+    assert.deepEqual([rowOf(judged, 'A').reasons, recordOf(ctx, candidate.resultId).reasons], [stored.reasons, stored.reasons], show(judged));
+
+    // 다시 심사하지 않는 보류도 기록에 있는 사유를 그대로 알린다. 경로가 100개를 넘었으면 values에 다른 값과 남은 수가 함께 있다.
+    const file = path.join(integrationsFolder(ctx), `${candidate.resultId}.json`), paths = Array.from({ length: 100 }, (_, n) => `src/${String(n).padStart(3, '0')}.js`);
+    const reasons = [...stored.reasons, { code: 'conflict', keys: [], paths, values: [ctx.baseOid, '+23'] }, { code: 'validation-failed', keys: [], paths: [], values: [] }];
+    put(file, JSON.stringify({ ...stored, reasons }));
+    const bytes = read(file), kept = await start(ctx);
+    assert.deepEqual([rowOf(kept, 'A').state, rowOf(kept, 'A').reasons, read(file)], ['held', reasons, bytes], show(kept));
   });
 });
