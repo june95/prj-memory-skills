@@ -5419,19 +5419,63 @@ const secretPatterns = [
   // JWT(eyJ…10자 이상.…10자 이상.)다. eyJ마다 이름 글자의 끝까지 훑으면 길이의 제곱이 걸리므로, 첫 .에서 찾고 그 앞을 한 번 본다.
   // 둘째 조각 뒤에 .이 와야 하므로 10자 이상을 {10}과 *로 나눈다.
   /\.(?<=(?<![A-Za-z0-9])(?=eyJ[A-Za-z0-9_-]{10})eyJ[A-Za-z0-9_-]*\.)[A-Za-z0-9_-]{10}[A-Za-z0-9_-]*\./,
-  // URL 자격 증명(스킴://이름:값@)이다. 낱말마다 스킴 글자의 끝까지 훑지 않도록, ://에서 찾고 그 앞의 스킴을 한 번 본다.
-  /:\/\/(?<=\b[a-z][a-z0-9+.-]*:\/\/)[^\s/:@"'<>]+:[^\s/@"'<>]+@/i,
-  /\bAuthorization\s*:\s*(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8}/i,
+  // URL 자격 증명(스킴://이름:값@)이다. 이름은 비어도 되고(redis 등) %XX 바로 뒤에 와도 된다. 낱말마다 스킴 글자의 끝까지 훑지 않도록, ://에서 찾고 그 앞의 스킴을 한 번 본다.
+  /:\/\/(?<=(?:\b|%(?:25)*[0-7][0-9a-f])[a-z][a-z0-9+.-]*:\/\/)[^\s/:@"'<>]*:[^\s/@"'<>]+@/i,
+  // 이름과 값은 :·=로 이어지고 따옴표와 이름 뒤의 ]가 붙어도 된다(JSON, 객체, headers["…"] =). 쉼표로 이으면 둘 다 따옴표가 있어야 한다.
+  // 인자(setHeader)나 통신 기록(HAR)의 name·value 칸이다. 따옴표 없는 쉼표는 문장이다.
+  /\bAuthorization(?:["'`]?\]?\s*[:=]\s*["'`]?|["'`]\s*,\s*(?:["']value["']\s*:\s*)?["'`])(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8}/i,
   new RegExp(`(?:password|passwd|secret|api[_-]?key|private[_-]?key|credential)${secretSuffix}${secretAssign}${secretValue}`, 'i'),
   new RegExp(`token${secretSuffix}${secretAssign}${tokenCount}${secretValue}`, 'i'),
 ];
+// 글자를 다른 글자로 적은 표기다. escapes는 색 코드(CSI, ESC를 글자로 적은 것 포함)와 JSON·JS 이스케이프, percents는 ASCII의 %XX다.
+const escaped = /((?:\x1b|\\u001[bB]|\\x1[bB]|\\033)\[[0-?]*[ -/]*[@-~])|\\(?:u([0-9A-Fa-f]{4})|x([0-9A-Fa-f]{2})|([nrtbf"'/\\]))/g;
+const wrappedText = { escaped, all: new RegExp(escaped.source + '|%([0-7][0-9A-Fa-f])', 'g') };
+const escapedLetters = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f' };
 /**
- * 비밀 검사에 쓸 글이다. UTF-8로 읽히지 않으면(BOM 있는 UTF-16·CP949 캡처 등) latin1로 푼다.
- * 어느 쪽이든 NUL을 지운다. 그래서 UTF-8로도 읽히는 BOM 없는 UTF-16의 ASCII 값도 이어진 글로 본다.
+ * 표기를 한 겹 푼 글이다. 이스케이프는 원래 글자로 바꾸고 NUL은 지운다. kind가 all이면 %XX도 함께 푼다. 길어지지 않는다.
+ * 색 코드는 낱말과 값의 글자 사이에 있으면 공백으로 바꾸고, 아니면 지운다. 앞 낱말에 붙은 토큰은 떨어지고, 따옴표 안쪽의 값은 따옴표에 붙는다.
+ * 한도(32 MiB)의 글에는 표기가 천만 개를 넘는다. replace는 그 결과를 모두 배열로 모아 메모리를 GB 단위로 쓰므로 버퍼에 이어 쓴다.
  */
-const secretText = (bytes, text) => (text ?? bytes.toString('latin1')).replaceAll('\0', '');
+function unwrapped(text, kind) {
+  if (text.search(wrappedText[kind]) < 0) return text;
+  const out = Buffer.allocUnsafe(text.length * 2);
+  let size = 0, from = 0;
+  for (const found of text.matchAll(wrappedText[kind])) {
+    const [all, color, unicode, byte, letter, percent] = found, hex = unicode ?? byte ?? percent;
+    size += out.write(text.slice(from, found.index), size, 'utf16le');
+    from = found.index + all.length;
+    let code = 0;
+    if (hex) code = parseInt(hex, 16);
+    else if (letter) code = (escapedLetters[letter] ?? letter).charCodeAt(0);
+    else if (color && /[\w+/~.-]/.test(text[from] ?? '') && /\w/.test(out.toString('utf16le', Math.max(0, size - 2), size))) code = 32;
+    if (code) size = out.writeUInt16LE(code, size);
+  }
+  size += out.write(text.slice(from), size, 'utf16le');
+  return out.toString('utf16le', 0, size);
+}
+// 로그의 JSON 안에 JSON 글이 든 경우까지 본다.
+const secretLayers = 2;
+/**
+ * 글에 비밀 형태 값이 있는지다. 원문을 먼저 보고, 표기를 푼 글도 두 겹까지 본다. 토큰 바로 앞이나 이름과 값 사이에 표기가 끼면 원문에서는 걸리지 않는다.
+ * 겹마다 모두 푼 글과 이스케이프만 푼 글을 따로 본다. 값에 %2F가 든 주소는 %XX를 풀면 값 안의 /로 끊긴다. 두 글이 같으면 한 번만 본다.
+ * NUL을 지우고 본다. 그래서 UTF-8로도 읽히는 BOM 없는 UTF-16의 ASCII 값도 이어진 글로 본다.
+ */
+function hasSecret(text) {
+  const secret = shown => secretPatterns.some(pattern => pattern.test(shown));
+  let all = text.replaceAll('\0', ''), partly = all;
+  if (secret(all)) return true;
+  for (let layer = 0; layer < secretLayers; layer++) {
+    const before = [all, partly], same = all === partly && !/%[0-7][0-9A-Fa-f]/.test(all);
+    all = unwrapped(all, 'all');
+    partly = same ? all : unwrapped(partly, 'escaped');
+    if (all !== before[0] && secret(all)) return true;
+    if (partly !== all && partly !== before[1] && secret(partly)) return true;
+    if (all === before[0] && partly === before[1]) return false;
+  }
+  return false;
+}
 /** history 기록 하나(제목 줄부터의 줄 배열)에 근거 목록과 같은 비밀 형태 값이 있는지다. 결과 기록 순서 8과 수집 순서 8이 쓴다. */
-const historySecret = lines => secretPatterns.some(pattern => pattern.test(secretText(null, lines.join('\n'))));
+const historySecret = lines => hasSecret(lines.join('\n'));
 const recordChecker = path.join(path.dirname(fileURLToPath(import.meta.url)), 'check-task-record.mjs');
 const resultExit = status => ['recorded', 'exists', 'listed'].includes(status) ? 0 : status === 'error' ? 2 : 1;
 const newCache = () => ({ phases: new Map(), tasks: new Map(), docs: new Map() });
@@ -5821,8 +5865,8 @@ function evidenceList(task) {
     if (!found.bytes) return false;
     files.set(relative, { path: relative, purpose, bytes: found.bytes.length, sha256: digest(found.bytes) });
     const text = sourceText(found.bytes);
-    const scanned = secretText(found.bytes, text);
-    if (secretPatterns.some(pattern => pattern.test(scanned))) issue('secret', relative);
+    // UTF-8로 읽히지 않으면(BOM 있는 UTF-16·CP949 캡처 등) latin1로 푼다.
+    if (hasSecret(text ?? found.bytes.toString('latin1'))) issue('secret', relative);
     // 기록 md는 UTF-8로 읽히고 NUL이 없어야 한다. BOM 없는 UTF-16은 UTF-8로 읽혀도 NUL이 끼어 인용을 찾을 수 없다.
     if (['task', 'report'].includes(purpose)) {
       if (text === null || text.includes('\0')) issue('unreadable', relative);
@@ -7758,7 +7802,7 @@ function readVerification(file) {
   try { text = strictText.decode(bytes); }
   catch { throw bad('encoding'); }
   if (text.startsWith('\uFEFF')) throw bad('encoding');
-  if (secretPatterns.some(pattern => pattern.test(secretText(null, text)))) throw bad('secret');
+  if (hasSecret(text)) throw bad('secret');
   return { bytes, text };
 }
 

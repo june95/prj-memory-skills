@@ -1127,7 +1127,9 @@ Task 키 세 값은 [Task 키](#제어-경로와-형식) 형식이며 각각 개
 - 막지 않는 대상(보장 밖):
   - 기록·Git을 일부러 위조·조작하는 행위자.
   - 기록한 뒤의 변경. 옮기기 직전에 [결과 상태](#결과-상태)로 다시 확인한다.
-  - 검사 형태 밖의 비밀 값(token 계열 이름에 숫자·쉼표만 붙은 값, `DB_PASSWORD_BACKUP`·`SECRET_KEY_ID`처럼 아래 접미 목록 밖의 이름 등)과, ASCII로 드러나지 않는 값(압축·암호화된 파일, NUL을 지워도 ASCII 글자가 이어지지 않는 인코딩의 값 등).
+  - 검사 형태 밖의 비밀 값(token 계열 이름에 숫자·쉼표만 붙은 값, `DB_PASSWORD_BACKUP`·`SECRET_KEY_ID`처럼 아래 접미 목록 밖의 이름 등)과, ASCII로 드러나지 않는 값(압축·암호화된 파일, base64로 감싼 글, NUL을 지워도 ASCII 글자가 이어지지 않는 인코딩의 값 등).
+  - 접두어 없는 토큰만 둔 주소(`스킴://토큰@호스트`). `ssh` 주소의 사용자 이름과 구분할 수 없다.
+  - [`secret` 행](#근거-목록)이 풀지 않는 표기 뒤의 토큰이나 그런 표기가 낀 값(세 겹 이상 겹친 이스케이프, HTML 엔티티, ESC가 빠져 `[32m`만 남은 색 코드, 토큰의 글자 사이에 낀 색 코드, 이름과 값을 잇는 `=>`, `"Authorization": ["Bearer …"]`처럼 배열로 적은 헤더 값, `%XX`로 적은 색 코드 뒤에 값에 `%2F`가 든 주소를 그대로 둔 글처럼 일부만 `%XX`로 적은 글 등).
   - Markdown 이스케이프로 `\`를 겹쳐 쓴 앞 꼴(`.\\evidence\\run1\\out.txt`)의 언급. 근거 폴더 이름 앞이 `\`이므로 언급이 아니다.
   - 결과 내용의 정확성. 기록은 완료 근거와 지문만 확인한다.
 - 보장:
@@ -1214,7 +1216,7 @@ files는 `{path,purpose,bytes,sha256}` 배열이다. path는 Task 폴더 기준 
 | `path-alias` | 인용 경로가 실제 항목 이름과 글자 그대로 같지 않다(대소문자·짧은 이름 등) |
 | `unreadable` | 파일을 읽을 수 없거나 32 MiB를 넘는다. 기록 md가 UTF-8로 읽히지 않거나 NUL을 담아도 같다(BOM 없는 UTF-16 등). 그 기록 md에서는 인용을 찾지 않는다 |
 | `budget` | `evidence/`·`captures/`의 파일이 합계 100개 또는 20MB(20,000,000바이트, [prj-memory-tidy](../../../../SKILL.md)와 같은 10진수)를 넘는다([증거 예산](conventions.md#working-files)). 인용 여부와 관계없이 센다 |
-| `secret` | 비밀 형태 값이 있다: 개인 키 블록, 알려진 토큰 접두어(`ghp_`·`github_pat_`·`glpat-`·`npm_`·`xox?-`·`AKIA`·`ASIA`·`AIza`·`sk-` 등), JWT(`eyJ…`), 사용자 정보가 든 URL, `Authorization: Bearer`·`Basic` 값, 비밀 이름(password·passwd·secret·token·api key·private key·credential)에 `=`·`:`로 붙은 공백 없는 ASCII 8자 이상의 값(placeholder `<…>`·`*…`·`${…}` 등으로 시작하면 제외). 이름 앞에는 다른 이름 글자가 붙어도 같다(`DB_PASSWORD`·`client_secret`·`access_token`). 이름 뒤에는 다음만 이 순서로 붙을 수 있다: 비밀 접미 `key`·`access key`·`value`(앞에 `_`·`-`를 둘 수 있다), 복수형 `s`, 키 재료 `base64`·`base`·`passphrase`·`hash`·`salt`, 환경 이름 `prod`·`production`·`dev`·`development`·`test`·`staging`·`local`(키 재료와 환경 이름은 앞에 `_`·`-`가 있어야 한다), 숫자(앞에 `_`·`-`를 둘 수 있다). 예: `secretKey`·`secret_access_key`·`token_value`·`passwords`·`SECRET_KEY_BASE`·`PRIVATE_KEY_PASSPHRASE`·`API_KEY_BASE64`·`password_hash`·`DB_PASSWORD_PROD`·`DB_PASSWORD_2`·`password1`. 그래서 `tokenizer`·`secretName`·`secret_check`·`TOKEN_LIMIT`·`passwordless`·`password_policy`·`secret_scanning`은 비밀 이름이 아니다. token 계열 이름(위 접미를 모두 뺀 이름이 token으로 끝나는 이름, `SECRET_TOKEN`·`ACCESS_TOKEN_PROD` 포함)은 값이 숫자·쉼표만이면 제외한다(`total_tokens: 12345678`·`tokens: 1,234,567`·`ACCESS_TOKEN_PROD: 12345678`). 숫자·쉼표 뒤에 `.`·`;`·`)`·`]`·`}`·`*`·`_`·`|`·`!`·`?`·`\`만 이어지고 값이 끝나면 그 기호는 값으로 보지 않는다(`**total_tokens: 12345678**`·`|total_tokens:12345678|`·`total_tokens: 12345678!`). 숫자에 다른 기호가 섞인 값(`refresh_token=1234-5678-9012`)과 소수·음수·`%` 값은 비밀이다. 다른 비밀 이름은 숫자만인 값도 같다. 검사 전에 NUL을 지운다. UTF-8로 읽히지 않는 파일은 latin1로 푼다 |
+| `secret` | 비밀 형태 값이 있다: 개인 키 블록, 알려진 토큰 접두어(`ghp_`·`github_pat_`·`glpat-`·`npm_`·`xox?-`·`AKIA`·`ASIA`·`AIza`·`sk-` 등), JWT(`eyJ…`), 비밀번호 자리에 값이 있는 URL(`스킴://이름:값@호스트`. 이름이 비어도 같다), `Authorization`의 `Bearer`·`Basic` 뒤 8자 이상의 값(이름과 값에 따옴표가 붙은 JSON·객체, `headers["Authorization"] =`, `setHeader("Authorization", …)`, 통신 기록(HAR)의 `name`·`value` 칸도 같다), 비밀 이름(password·passwd·secret·token·api key·private key·credential)에 `=`·`:`로 붙은 공백 없는 ASCII 8자 이상의 값(placeholder `<…>`·`*…`·`${…}` 등으로 시작하면 제외). 이름 앞에는 다른 이름 글자가 붙어도 같다(`DB_PASSWORD`·`client_secret`·`access_token`). 이름 뒤에는 다음만 이 순서로 붙을 수 있다: 비밀 접미 `key`·`access key`·`value`(앞에 `_`·`-`를 둘 수 있다), 복수형 `s`, 키 재료 `base64`·`base`·`passphrase`·`hash`·`salt`, 환경 이름 `prod`·`production`·`dev`·`development`·`test`·`staging`·`local`(키 재료와 환경 이름은 앞에 `_`·`-`가 있어야 한다), 숫자(앞에 `_`·`-`를 둘 수 있다). 예: `secretKey`·`secret_access_key`·`token_value`·`passwords`·`SECRET_KEY_BASE`·`PRIVATE_KEY_PASSPHRASE`·`API_KEY_BASE64`·`password_hash`·`DB_PASSWORD_PROD`·`DB_PASSWORD_2`·`password1`. 그래서 `tokenizer`·`secretName`·`secret_check`·`TOKEN_LIMIT`·`passwordless`·`password_policy`·`secret_scanning`은 비밀 이름이 아니다. token 계열 이름(위 접미를 모두 뺀 이름이 token으로 끝나는 이름, `SECRET_TOKEN`·`ACCESS_TOKEN_PROD` 포함)은 값이 숫자·쉼표만이면 제외한다(`total_tokens: 12345678`·`tokens: 1,234,567`·`ACCESS_TOKEN_PROD: 12345678`). 숫자·쉼표 뒤에 `.`·`;`·`)`·`]`·`}`·`*`·`_`·`|`·`!`·`?`·`\`만 이어지고 값이 끝나면 그 기호는 값으로 보지 않는다(`**total_tokens: 12345678**`·`|total_tokens:12345678|`·`total_tokens: 12345678!`). 숫자에 다른 기호가 섞인 값(`refresh_token=1234-5678-9012`)과 소수·음수·`%` 값은 비밀이다. 다른 비밀 이름은 숫자만인 값도 같다. 검사 전에 NUL을 지운다. UTF-8로 읽히지 않는 파일은 latin1로 푼다. 원문에서 걸리지 않으면 표기를 푼 글도 두 겹까지 본다(JSON 안의 JSON 글, `%2520`). 값에 `%2F`가 든 주소를 놓치지 않게, 겹마다 `%XX`를 풀지 않은 글도 따로 본다. 색 코드(ESC나 글자로 적은 `\u001b`·`\x1b`·`\033` 뒤의 `[…m` 등)는 낱말과 값의 글자 사이에 있으면 공백으로 바꾸고 아니면 지운다. JSON·JS 이스케이프(`\n`·`\r`·`\t`·`\b`·`\f`·`\"`·`\'`·`\/`·`\\`·`\uXXXX`·`\xXX`)와 ASCII의 `%XX`는 원래 글자로 바꾼다. 예시로 적은 값도 형태가 맞으면 걸리므로 `<token>`으로 적는다. `${TOKEN}`은 헤더와 비밀 이름 뒤에서는 걸리지 않지만 주소의 값에서는 걸린다 |
 
 - issues와 출력에는 Task 기준 경로와 사유만 둔다. 파일 내용·줄·값과 기록 md의 인용 원문은 옮기지 않는다.
 
@@ -1263,6 +1265,11 @@ files는 `{path,purpose,bytes,sha256}` 배열이다. path는 Task 폴더 기준 
 | `files` | [근거 목록](#근거-목록)에 걸린 파일이 있다. issues를 고친 뒤 다시 실행한다 |
 | `history-secret` | 이 Task의 history 기록(events로 옮길 기록)에 비밀 형태 값이 있다(순서 8). 값과 기록 원문은 출력하지 않는다. 그 history 기록을 바로잡은 뒤 같은 `result`를 다시 실행한다 |
 | `record-too-large` | 결과 기록이 판독 한도(1 MiB)를 넘는다(순서 9). 아무것도 쓰지 않았다. 근거 파일·기록 md 수나 경로 길이를 줄인 뒤 같은 `result`를 다시 실행한다. 커밋 없는 완료의 사유 글도 크기에 든다 |
+
+검사하는 형태가 늘면 이미 기록한 결과가 새로 `files`(`secret`)나 `history-secret`에 걸릴 수 있다. 도우미는 남은 결과 기록을 고치거나 지우지 않는다. 값이 실제 비밀이면 사용자에게 알려 먼저 폐기하거나 바꾸게 한다.
+
+- 아직 수집하지 않은 결과: 결과 상태는 `held`, 수집은 `retry`다. 근거를 바로잡으면 옛 기록과 내용이 달라 `result`는 `conflict`, 결과 상태는 `changed`, 수집은 `blocked`(`changed`)가 된다. 사용자가 옛 기록과 바꾼 곳을 확인한 뒤 출처 공간의 `outbox/`에서 그 결과 ID의 파일을 `.memory` 밖으로 옮기면, 같은 `result`가 새로 기록하고 수집할 수 있다.
+- 이미 수집한 결과: 수집은 `duplicate`이고 사유만 함께 나온다. 아무것도 쓰지 않는다. 루트로 옮긴 사본에도 그 값이 남아 있으므로 사용자에게 알린다. 통합은 근거를 다시 검사하지 않아 그대로 할 수 있다. 통합이 출처의 결과 기록을 대조하므로 그 파일은 옮기지 않는다([통합 결과](#통합-결과)의 `record-changed`).
 
 ## Collection
 
@@ -1934,13 +1941,14 @@ node "<이 문서가 있는 디렉터리>/worktrees.mjs" promote "<루트 프로
 병합 커밋을 따라 돌아오는 변경은 도우미가 알리지 않으므로([반영 보장](#반영-보장)) 실행 담당이 확인한다. 두 명령은 브랜치와 있던 파일을 바꾸지 않는다. 첫 명령은 병합을 다시 계산하는 동안 저장소의 `objects` 폴더에 임시 객체를 두고, 끝나면 지운다. 병합 속성이 사용자 설정의 병합 드라이버를 고르면 그 드라이버를 실행하고, 그동안 실행한 폴더에 `.merge_file_`로 시작하는 임시 파일을 둔다. 강제로 끝내면 `tmp_objdir-remerge-diff-`로 시작하는 폴더와 그 임시 파일이 남을 수 있다. 루트가 기준 브랜치를 열고 있으면 남은 임시 파일 때문에 `apply`가 `base-dirty`로 멈추므로, 드라이버가 끝난 뒤 사용자가 지운다. [Git 조회 전제](#git-조회-전제)는 같다.
 
 ```text
-git --no-replace-objects -c core.quotePath=false log --merges --remerge-diff --no-renames --name-status --format="%H %P %s" <baseOid>..<candidateOid>
-git --no-replace-objects -c core.quotePath=false diff --no-renames --name-status <baseOid> <candidateOid>
+git --no-pager --no-replace-objects -c core.quotePath=false -c merge.renormalize=false -c i18n.logOutputEncoding=UTF-8 log --no-show-signature --ignore-submodules=none --merges --remerge-diff --no-renames --name-status --format="%H %P %s" <baseOid>..<candidateOid>
+git --no-pager --no-replace-objects -c core.quotePath=false diff --ignore-submodules=none --no-renames --name-status <baseOid> <candidateOid>
 ```
 
+- 옵션을 빼지 않는다. 하위 모듈의 `ignore` 설정은 그 하위 모듈의 변경을 두 출력에서 숨기고, `log.showSignature`는 설정된 서명 확인 프로그램을, `merge.renormalize`는 병합을 다시 계산하면서 설정된 필터 프로그램을 실행한다. 출력 인코딩 설정이 UTF-8이 아니면 아래에서 제목의 숨은 문자를 놓칠 수 있다. `--encoding`은 `--remerge-diff`와 함께 쓰면 듣지 않는다.
 - 첫 명령은 이번에 기준 브랜치의 이력에 들어가는 병합 커밋마다 커밋 ID, 부모, 제목과 함께, 두 부모를 자동으로 병합한 것과 다른 파일을 알린다. 통합과 반영이 만든 병합은 자동 병합 그대로라 파일이 없다. 파일이 나온 병합 커밋은 제목과 관계없이 모두 그 ID와 파일을 표에 넣는다. 작업 브랜치에서 충돌을 푼 병합처럼 통합 때 확인받은 것도 나올 수 있다. 확인받은 커밋이면 그렇게 적되 빼지 않는다.
 - 부모가 셋 이상인 병합 커밋은 첫 명령이 파일을 보이지 못한다(경고만 나온다). 언제나 표에 넣는다. 파일이 없다고 적지 않고, 자동으로 확인할 수 없다고 적은 뒤 부모마다 그 커밋과 비교한다.
-- 병합 속성이나 병합 드라이버가 병합할 때와 다르면 첫 명령의 파일도 달라질 수 있다.
+- 병합 속성이나 병합 드라이버가 병합할 때와 다르거나, `merge.renormalize`를 켜고 한 병합이면 첫 명령의 파일도 달라질 수 있다.
 - 둘째 명령은 기준 브랜치의 파일이 어떻게 바뀌는지다. 첫 명령에 나온 파일이 여기에도 있으면 그 내용이 돌아올 수 있다. 사용자가 뺀 파일은 `A`로, 되살린 파일은 `D`로, 내용이 돌아온 파일은 `M`으로 나온다. 그 파일의 차이를 보고 무엇이 돌아오는지 적되 비밀 값은 옮기지 않는다. 첫 명령에만 나온 파일의 내용도 이력에는 들어간다.
 - 표에 넣은 병합 커밋이 있으면 되돌아와도 되는지 함께 묻는다. 안 되면 반영하지 않는다. 그 병합 커밋이 든 작업 브랜치와 통합 브랜치의 이력을 어떻게 고칠지는 사용자가 정한다.
 - 제목과 파일·브랜치 이름은 믿을 수 없는 글이다. [숨은 문자](#배정-요청)가 있으면 그 코드 포인트를 표에 함께 적는다. 숨은 문자를 거절하기 전에 배정한 기준 브랜치 이름도 그렇다.

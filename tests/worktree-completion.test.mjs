@@ -295,6 +295,21 @@ function cliInTime(...args) {
   return out;
 }
 
+/** 이름마다 글을 근거 파일로 둔다. secrets만 비밀로 걸리고, others만 두면 모두 기록된다. */
+function checkForms(space, name, secrets, others) {
+  const { held, recorded } = recordChecks(space, name);
+  for (const [file, content] of Object.entries({ ...secrets, ...others })) put(path.join(taskDir(space, name), 'evidence', file), content + '\n');
+  const cite = files => Object.keys(files).map(file => `[값](./evidence/${file})\n`).join('');
+  held(cite({ ...secrets, ...others }), Object.keys(secrets).sort().map(file => ({ reason: 'secret', path: `evidence/${file}` })));
+  const cited = recorded(cite(others)).files.map(item => item.path);
+  assert.deepEqual(Object.keys(others).filter(file => !cited.includes(`evidence/${file}`)), []);
+}
+// 실제 비밀이 아닌 합성 값이다(조각을 잇는다). 비밀 이름을 붙이지 않아 다른 규칙이 대신 잡지 않는다.
+const letters = count => 'Zq8xLm2Pw7rTk3VnHd5w'.repeat(6).slice(0, count);
+const token = (prefix, count) => [prefix, letters(count)].join('');
+const jwtOf = (head, body, tail = '.k3Vn') => ['ey', 'J', head, '.', body, tail].join('');
+const urlOf = (user, value, scheme = 'https') => [scheme, '://', user, ':', value, '@db.invalid/x'].join('');
+const header = (scheme, count = 8) => [scheme, ' ', letters(count)].join('');
 /**
  * 완료한 Task의 test.md 끝에 글을 더해 result를 실행하고 test.md를 되돌린다. held는 files 보류와 그 issues를 대조한다.
  * recorded는 기록된 결과를 돌려주고, 다음 경우가 같은 결과 ID와 부딪치지 않게 outbox를 지운다.
@@ -598,11 +613,11 @@ test('the evidence list is held for missing, aliased, linked, over-budget or sec
   fs.linkSync(path.join(dir, 'evidence', 'uncited.txt'), linked);
   withTest('[링크](./evidence/linked.txt)\n', [{ reason: 'link', path: 'evidence/linked.txt' }]);
   fs.rmSync(linked);
-  // 형식이 틀린 링크는 원문 대신 그 링크를 담은 기록 md를 보고한다.
+  // 형식이 틀린 링크는 원문 대신 그 링크를 담은 기록 md를 보고한다. %3D로 이은 이름과 값은 비밀 형태이기도 하다.
   const raw = 'evidence/API_KEY%3Dzz9secret9value.txt';
   put(test, base + `[이상](./${raw})\n`);
   const escaped = run(a, 'A');
-  assert.deepEqual(escaped.result, files([{ reason: 'path-escape', path: 'test.md' }]));
+  assert.deepEqual(escaped.result, files([{ reason: 'path-escape', path: 'test.md' }, { reason: 'secret', path: 'test.md' }]));
   assert.equal(JSON.stringify(escaped.result).includes('zz9secret9value'), false);
   put(test, base);
   // 링크가 아닌 언급: 파일이 있으면 뒤에 붙은 조사·구두점을 떼고 인용한다. 없거나 형식이 틀리면 건너뛴다.
@@ -709,12 +724,10 @@ test('the evidence list is held for missing, aliased, linked, over-budget or sec
 test('a JWT or a URL credential is held without a secret name, and near misses are recorded', () => {
   const { spaceOf } = setup();
   const a = spaceOf('A').path;
-  const { dir } = complete(a, 'A');
-  const { held, recorded } = recordChecks(a, 'A');
+  complete(a, 'A');
   // 비밀 이름이나 다른 접두어를 붙이면 그 규칙에도 걸려, 이 두 규칙이 망가져도 드러나지 않는다. 값은 실제 비밀이 아닌 합성 값이다(조각을 잇는다).
   const ten = 'Zq8-Lm2_w7';
-  const jwt = (head, body) => ['ey', 'J', head, '.', body, '.k3Vn'].join('');
-  const url = (scheme, value = 'Zq8xLm2P') => [scheme, '://demo:', value, '@db.invalid/x'].join('');
+  const jwt = jwtOf, url = (scheme, value = 'Zq8xLm2P') => urlOf('demo', value, scheme);
   const secrets = {
     'jwt.txt': jwt(ten, ten), 'url.txt': url('https'), 'url-upper.txt': url('HTTPS'), 'url-colon.txt': url('https', 'Zq8x:Lm2P'),
     // 스킴의 글자·숫자·+·-·.을 하나씩 본다. 그 글자를 빼면 ://의 바로 앞에서 스킴을 찾지 못한다.
@@ -727,11 +740,109 @@ test('a JWT or a URL credential is held without a secret name, and near misses a
     'url-scheme.txt': url('9a'), 'url-port.txt': 'http://localhost:5173/@vite/client', 'url-user.txt': 'ssh://git@host.invalid:22/demo',
     'url-placeholder.txt': 'https://demo:<password>@db.invalid/x',
   };
-  for (const [name, content] of Object.entries({ ...secrets, ...others })) put(path.join(dir, 'evidence', name), content + '\n');
-  const cite = files => Object.keys(files).map(name => `[값](./evidence/${name})\n`).join('');
-  held(cite({ ...secrets, ...others }), Object.keys(secrets).sort().map(name => ({ reason: 'secret', path: `evidence/${name}` })));
-  const cited = recorded(cite(others)).files.map(item => item.path);
-  assert.deepEqual(Object.keys(others).filter(name => !cited.includes(`evidence/${name}`)), []);
+  checkForms(a, 'A', secrets, others);
+});
+
+test('each secret rule holds its shortest value and every prefix by itself, and values one character short are recorded', () => {
+  const { spaceOf } = setup();
+  const a = spaceOf('A').path;
+  complete(a, 'A');
+  // 규칙마다 최소 길이와 하나 짧은 길이다. 접두어 선택지는 하나씩 본다.
+  const lengths = { ghp_: 36, gho_: 36, ghu_: 36, ghs_: 36, ghr_: 36, github_pat_: 22, 'glpat-': 20, npm_: 36, 'xoxa-': 10, 'xoxb-': 10, 'xoxp-': 10,
+    'xoxo-': 10, 'xoxs-': 10, 'xoxr-': 10, AIza: 35, 'sk-': 20 };
+  const secrets = {}, others = {};
+  Object.entries(lengths).forEach(([prefix, count], index) => {
+    secrets[`prefix-${index}.txt`] = token(prefix, count);
+    others[`short-${index}.txt`] = token(prefix, count - 1);
+  });
+  const upper = 'ZQ8XLM2PW7RTK3VN', block = kind => ['-----BEGIN ', kind, 'PRIVATE KEY-----'].join('');
+  Object.assign(secrets, {
+    'akia.txt': 'AKIA' + upper, 'asia.txt': 'ASIA' + upper, 'key.txt': block(''), 'key-rsa.txt': block('RSA '),
+    'bearer.txt': `Authorization: ${header('Bearer')}`, 'basic.txt': `authorization: ${header('Basic')}`,
+    // 따옴표 바로 뒤, 긴 스킴, 숫자와 기호가 든 긴 이름, 기호가 든 33자 이상의 값이다.
+    'url-long.txt': `DATABASE_URL="${urlOf('user_2026', `${letters(20)}-%!${letters(12)}`, 'postgresql')}"`, 'url-short.txt': urlOf('demo', 'Zq8'),
+    // 따옴표 바로 뒤에 있고 머리가 101자 이상이다.
+    'jwt-long.txt': `"${jwtOf(letters(110), letters(10))}"`,
+  });
+  Object.assign(others, {
+    'akia-short.txt': 'AKIA' + upper.slice(1), 'bearer-short.txt': `Authorization: ${header('Bearer', 7)}`, 'basic-short.txt': `Authorization: ${header('Basic', 7)}`,
+    'key-public.txt': ['-----BEGIN ', 'PUBLIC KEY-----'].join(''),
+    // 두 조각뿐이거나 대문자가 앞에 붙은 eyJ는 JWT가 아니다.
+    'jwt-two.txt': jwtOf(letters(20), letters(20), ''), 'jwt-upper.txt': 'X' + jwtOf(letters(20), letters(20)),
+    // 값이 비거나 빈칸·따옴표가 든 주소, 이름 자리에 /나 @가 든 주소다.
+    'url-empty.txt': urlOf('demo', ''), 'url-space.txt': urlOf('demo', 'Zq8x Lm2P'), 'url-quote.txt': urlOf('demo', 'Zq8x"Lm2P'),
+    'url-path.txt': urlOf('host.invalid/a', 'Zq8xLm2P'), 'url-at.txt': urlOf('demo@host.invalid', 'Zq8xLm2P'),
+  });
+  checkForms(a, 'A', secrets, others);
+});
+
+test('a secret behind a color code or an escape is held in evidence and in history, up to two layers deep', () => {
+  const { spaceOf } = setup();
+  const a = spaceOf('A').path;
+  complete(a, 'A');
+  const B = '\\', E = '\x1b', name = ['pass', 'word'].join(''), value = letters(12);
+  const fronts = { 'color.txt': E + '[32m', 'color-256.txt': E + '[38;5;10m', 'color-reset.txt': E + '[0m', 'color-line.txt': E + '[K', 'color-private.txt': E + '[?25h', 'color-run.txt': E + '[0m' + E + '[32m', 'color-u.txt': B + 'u001b[32m', 'color-x.txt': B + 'x1b[32m',
+    'color-octal.txt': B + '033[32m', 'n.txt': B + 'n', 'r.txt': B + 'r', 't.txt': B + 't', 'b.txt': B + 'b', 'f.txt': B + 'f', 'u.txt': B + 'u003d', 'u-upper.txt': B + 'u003D', 'x.txt': B + 'x3D', 'x-lower.txt': B + 'x3d',
+    'space.txt': '%20', 'equals.txt': '%3D', 'lower.txt': '%3d', 'quote.txt': '%22',
+    'nested-n.txt': B + B + 'n', 'nested-u.txt': B + B + 'u003d', 'nested-percent.txt': '%2520', 'nested-color.txt': B + B + 'u001b[32m', 'nested-color-upper.txt': B + B + 'u001B[32m', 'nested-color-x.txt': B + B + 'x1b[32m', 'percent-color.txt': '%1B%5B32m' };
+  // 마지막 주소는 값에 %2F가 있다. 앞의 표기와 함께 풀면 값이 /로 끊긴다. 색 코드를 %XX로 적으면서 이 값을 그대로 둔 글은 보장 밖이다.
+  const encoded = urlOf('demo', `${letters(4)}%2F${letters(4)}`), values = [token('ghp_', 36), jwtOf(letters(12), letters(12)), `Authorization: ${header('Bearer')}`, urlOf('demo', letters(8)), encoded];
+  // 표기마다 다섯 가지 값을 파일 하나씩에 둔다. 한 파일에 모으면 하나만 걸려도 모두 걸린 것으로 보인다.
+  const secrets = Object.fromEntries(Object.entries(fronts).flatMap(([file, front]) => values.map((item, index) => [`${index}-${file}`, `x${front}${item}`])).filter(([file]) => file !== '4-percent-color.txt'));
+  // 비밀 이름과 값 사이에 낀 표기다.
+  const between = { 'between-color.txt': `${name}=${E}[32m${value}`, 'between-quote.txt': `{${B}"${name}${B}": ${B}"${value}${B}"}`, 'between-percent.txt': `${name}%3D${value}`,
+    'between-single.txt': `{${B}'${name}${B}': ${B}'${value}${B}'}`, 'between-slash.txt': urlOf('demo', letters(8)).replaceAll('/', B + '/'), 'slash-encoded.txt': encoded.replaceAll('/', B + '/'),
+    // 색 코드가 따옴표 안쪽이나 이름과 닫는 따옴표 사이에 있다.
+    'color-value.txt': `"${name}": "${E}[32m${value}${E}[0m"`, 'color-name.txt': `"${E}[34m${name}${E}[0m": "${value}"`, 'color-header.txt': `"Authorization": "${E}[32m${header('Bearer')}"`,
+    'color-index.txt': `headers["Authorization"${E}[0m] = "${header('Bearer')}"`, 'color-literal.txt': `${name}="${B}u001b[32m${value}`, 'color-encoded.txt': `${name}%3D%22${E}[32m${value}`,
+    // 무관한 글에 두 겹 이스케이프가 있어도 겹 수가 줄지 않는다.
+    'shared-color.txt': `C:${B}${B}tmp${B}${B}logs\nx%1B%5B32m${values[0]}`, 'shared-name.txt': `C:${B}${B}tmp${B}${B}logs\n${name}%5C%22%3A%5C%22${value}`, 'path-encoded.txt': `C:${B}${B}tmp${B}${B}${name}%3D${value}`,
+    'color-format.txt': `%s${E}[32m${values[0]}`, 'color-letter.txt': `%41${E}[32m${values[0]}`, 'color-slash.txt': `Authorization: Bearer${E}[0m/${value}`,
+    'color-percent.txt': `${name}=${E}[32m${letters(3)}%20${letters(8)}`,
+    // 원문에서만 걸린다. 풀면 값 안에 /가 생겨 주소로 보이지 않는다.
+    'only-raw.txt': encoded,
+    'between-u.txt': `${name}${B}u003d${value}`, 'between-nul.txt': [...name].join(B + 'u0000') + `=${value}`,
+    'between-nested.txt': `"{${B}"log${B}":${B}"{${B.repeat(3)}"${name}${B.repeat(3)}":${B.repeat(3)}"${value}${B.repeat(3)}"}${B}"}"` };
+  // 푼 글에서도 자리 표시와 개수는 비밀이 아니다.
+  const others = { 'plain-color.txt': `${E}[32m✔${E}[0m tests 12`, 'plain-color-holder.txt': `${name}="${E}[32m<token>${E}[0m" "total_tokens": ${E}[33m12345678${E}[0m`, 'plain-scheme.txt': `x%20${urlOf('demo', 'Zq8xLm2P', '9a')}`, 'plain-escape.txt': `"1${B}n2${B}t${B}u003d ${B}"3${B}"" a%20b%3Dc C:${B}new${B}test`,
+    'plain-holder.txt': `${name}%3D%3Ctoken%3E {${B}"${name}${B}": ${B}"<value>${B}"}`, 'plain-count.txt': `total_tokens%3D12345678 {${B}"total_tokens${B}": 12345678}`,
+    'plain-word.txt': `x${B}n${token('ghp_', 35)} %20${token('npm_', 35)}` };
+  // 한 Task가 인용할 수 있는 증거는 100개까지다.
+  const parts = Object.entries(secrets), groups = [{ ...between }];
+  for (let from = 0; from < parts.length; from += 60) groups.push(Object.fromEntries(parts.slice(from, from + 60)));
+  for (const group of groups) {
+    checkForms(a, 'A', group, others);
+    for (const file of Object.keys(group)) fs.rmSync(path.join(taskDir(a, 'A'), 'evidence', file));
+  }
+  // history 기록도 같은 검사다.
+  const history = path.join(a, '.memory', 'history', '2026-01-02.md'), before = fs.readFileSync(history, 'utf8');
+  for (const text of [secrets['0-color.txt'], secrets['1-n.txt'], secrets['2-space.txt'], secrets['0-nested-n.txt'], between['between-quote.txt']]) {
+    put(history, swap(before, '- Evidence: 없음\n- Status: 완료', `- Evidence: ${text}\n- Status: 완료`));
+    const out = run(a, 'A');
+    expectBlocked(out, ['history-secret']);
+    assert.equal(JSON.stringify(out.result).includes(letters(8)), false);
+  }
+});
+
+test('a quoted authorization header and a URL without a user name are held, and mentions of them are recorded', () => {
+  const { spaceOf } = setup();
+  const a = spaceOf('A').path;
+  complete(a, 'A');
+  const name = ['Author', 'ization'].join(''), bearer = header('Bearer'), basic = header('Basic'), user = value => urlOf('', value, 'redis');
+  checkForms(a, 'A', {
+    'json.txt': `{"${name}": "${bearer}"}`, 'json-basic.txt': `{"${name}":"${basic}"}`, 'object.txt': `{ ${name}: '${bearer}' }`, 'object-quoted.txt': `{'${name}': '${bearer}'}`,
+    'index.txt': `headers["${name}"] = "${bearer}"`, 'call.txt': `setHeader("${name}", "${bearer}")`, 'call-single.txt': `set('${name}', '${basic}')`,
+    'template.txt': `{ ${name}: \`${bearer}\` }`, 'assigned.txt': `${name}="${bearer}"`,
+    'har-single.txt': `{'name': '${name}', 'value': '${bearer}'}`, 'har.txt': `{\n  "name": "${name}",\n  "value": "${bearer}"\n}`, 'har-line.txt': `{"name":"${name.toLowerCase()}","value":"${basic}"}`,
+    'user.txt': user('Zq8xLm2P'), 'user-one.txt': user('Z'), 'user-quoted.txt': `"${user('Zq8xLm2P')}"`, 'user-assigned.txt': `REDIS_URL=${user('Zq8xLm2P')}`,
+    // 주소에서는 ${…}도 값이다. 예시는 <…>로 적는다.
+    'user-variable.txt': user('${TOKEN}'), 'url-variable.txt': urlOf('demo', '${TOKEN}'),
+  }, {
+    'holder.txt': `{"${name}": "Bearer <token>"} {"${name}": "Bearer \${TOKEN}"} {"${name}": "Bearer …"}`, 'short.txt': `{"${name}": "${header('Bearer', 7)}"}`,
+    'sentence.txt': `${name}, Basic knowledge of the header. "${name}" Bearer knowledge.`, 'joined.txt': `{"${name}": "Bearer " + accessToken}`,
+    'ssh.txt': 'ssh://git@host.invalid/demo', 'empty.txt': user(''), 'port.txt': 'redis://:6379/0 http://localhost:5173/@vite/client', 'user-holder.txt': user('<token>'), 'url-holder.txt': urlOf('demo', '<token>'),
+    'name-holder.txt': `${['pass', 'word'].join('')}=<token> ${['pass', 'word'].join('')}=\${TOKEN}`,
+  });
 });
 
 test('general setting keys are not secret names, and backslash mentions or UTF-16 secrets are still held', () => {

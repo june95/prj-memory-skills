@@ -151,6 +151,16 @@ function isolatedEnv(globalConfig) {
   return { ...env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: globalConfig };
 }
 
+/** 정본의 반영 승인에 적힌 명령들이다. log·diff는 두 확인 명령, refs는 브랜치 목록의 `git` 뒤 글이고 script는 숨은 문자를 찾는 글이다. */
+function documentedCommands() {
+  const guide = read(path.join(references, 'worktrees.md')), lines = guide.split('\n');
+  const checks = lines.filter(line => line.startsWith('git --no-pager ')).map(line => line.slice(4)), scripts = lines.filter(line => line.startsWith('node -e "'));
+  const [log, diff, ...others] = checks, refs = /`(for-each-ref [^`]*)`/.exec(guide)?.[1], script = /^node -e "([^"]*)" -- <인자>$/.exec(scripts[0])?.[1];
+  assert.ok(log?.includes(' log ') && diff?.includes(' diff ') && !others.length && refs && script && scripts.length === 1, 'documented commands');
+  return { log, diff, refs, script };
+}
+/** 정본에 적힌 명령 하나를 인자 배열로 나누고 두 커밋을 넣는다. */
+const argsOf = (line, from, to) => [...line.matchAll(/(?:"[^"]*"|[^\s"])+/g)].map(([text]) => text.replaceAll('"', '').replace('<baseOid>', from).replace('<candidateOid>', to));
 /** 실행 파일을 부르고 끝날 때까지 다른 시나리오에 차례를 넘긴다. 종료값은 판단하지 않는다. */
 const exec = (file, args, { cwd = fx.base, env = fx.env, input } = {}) => new Promise((resolve, reject) => {
   const child = execFile(file, args, { cwd, env, encoding: 'utf8', windowsHide: true, maxBuffer: 1 << 26, timeout: 300000 }, (error, stdout, stderr) => {
@@ -964,7 +974,10 @@ describe('promote', { concurrency }, () => {
     const secret = `password=${id()}`;
     for (const [request, value] of [[finishRequest(candidate, candidate.checks, evidenceFile(ctx.baseOid)), 'candidate'],
       [finishRequest(candidate, [{ ...check, result: 'excluded', reason: secret }]), 'secret'],
-      [applyRequest(candidate, { ...ctx.assigned, evidence: secret }), 'secret']]) {
+      [applyRequest(candidate, { ...ctx.assigned, evidence: secret }), 'secret'],
+      // 푼 글과 이름이 빈 주소도 같은 검사다.
+      [finishRequest(candidate, [{ ...check, result: 'excluded', reason: secret.replace('=', '%3D') }]), 'secret'],
+      [applyRequest(candidate, { ...ctx.assigned, evidence: ['redis:', '//:', id(), '@host'].join('') }), 'secret']]) {
       assert.deepEqual(stopped(await promote(ctx, request), 1, 'invalid', 'evidence').values, [value]);
     }
 
@@ -1093,14 +1106,11 @@ describe('promote', { concurrency }, () => {
     await git0('commit', '-q', '--amend', '-m', 'Merge topic');
     assert.equal(await git0('show', 'main:설정.txt'), safe);
 
-    const { baseOid, candidateOid } = await verified(ctx), guide = read(path.join(references, 'worktrees.md'));
+    const { baseOid, candidateOid } = await verified(ctx);
     assert.deepEqual([baseOid, await git0('show', `${candidateOid}:설정.txt`)], [await oidOf(project, 'main'), old]);
     /** 정본에 적힌 명령을 그대로 실행하고 줄들을 돌려준다. */
     const documented = async (command, from = baseOid, to = candidateOid) => {
-      const [line, ...more] = guide.split('\n').filter(text => text.startsWith(`git --no-replace-objects -c core.quotePath=false ${command} `));
-      assert.ok(line && !more.length, `documented: ${command}`);
-      const [, ...args] = [...line.matchAll(/(?:"[^"]*"|[^\s"])+/g)].map(([text]) => text.replaceAll('"', '').replace('<baseOid>', from).replace('<candidateOid>', to));
-      return (await git0(...args)).split('\n').filter(Boolean).map(text => text.replaceAll('\t', ' '));
+      return (await git0(...argsOf(documentedCommands()[command], from, to))).split('\n').filter(Boolean).map(text => text.replaceAll('\t', ' '));
     };
     /** 병합 커밋마다 [ID, 부모의 수, 제목, 파일들]이다. */
     const mergesOf = lines => {
@@ -1189,24 +1199,18 @@ describe('promote', { concurrency }, () => {
     await git0('add', '--', `on${space}ly.txt`);
     await git0('commit', '-q', '-m', `Merge ${topic} 제${turn}목`);
     await git0('branch', '가지');
-    const merged = await oidOf(project, 'main'), guide = read(path.join(references, 'worktrees.md')).split('\n');
-    const [script, ...others] = guide.filter(line => line.startsWith('node -e "')).map(line => /^node -e "([^"]*)" -- <인자>$/.exec(line)?.[1]);
-    assert.ok(script && !others.length, 'documented once');
-    const lines = [...guide.filter(line => line.startsWith('git --no-replace-objects -c core.quotePath=false ')).map(line => line.slice(4)),
-      /`(for-each-ref [^`]*)`/.exec(guide.join('\n'))[1]];
-    assert.equal(lines.length, 3);
+    const merged = await oidOf(project, 'main'), { log: logs, diff: changes, refs, script } = documentedCommands();
     // Windows에서 루트의 git.exe를 실행하지 않는다. 그 이름의 파일은 실행 파일이 아니므로 실행하면 실패한다.
     const env = Object.fromEntries(Object.entries(fx.env).filter(([name]) => !/^NoDefaultCurrentDirectoryInExePath$/i.test(name))), planted = path.join(project, 'git.exe');
     put(planted, 'not a program');
     /** 정본의 방법으로 나온 줄들이다. */
     const found = async line => {
-      const args = [...line.matchAll(/(?:"[^"]*"|[^\s"])+/g)].map(([text]) => text.replaceAll('"', '').replace('<baseOid>', ctx.baseOid).replace('<candidateOid>', merged));
-      const out = await exec(process.execPath, ['-e', script, '--', ...args], { cwd: project, env });
+      const out = await exec(process.execPath, ['-e', script, '--', ...argsOf(line, ctx.baseOid, merged)], { cwd: project, env });
       assert.deepEqual([out.code, out.stderr], [0, '']);
       return out.stdout.split('\n').filter(Boolean);
     };
     const git1 = path.join(project, '.git'), files = () => fs.readdirSync(git1, { recursive: true }).map(String).sort(), before = files();
-    const [log, diff, branches] = [await found(lines[0]), await found(lines[1]), await found(lines[2])];
+    const [log, diff, branches] = [await found(logs), await found(changes), await found(refs)];
     fs.rmSync(planted);
     // 한글만 든 이름과 제목은 나오지 않는다. 임시 객체는 남지 않는다.
     assert.deepEqual([log.map(line => line.replace(/^[0-9a-f ]{122} /, '')), diff, branches],
@@ -1221,6 +1225,51 @@ describe('promote', { concurrency }, () => {
     }
     // 탭은 이름과 상태를 나누고, 줄바꿈은 줄을 나눈다.
     assert.deepEqual(differ, [9]);
+  });
+
+  test('the documented commands show submodule changes and hidden characters whatever the settings are, and run no configured program', async () => {
+    const { project } = await setup(['A', 'B']), git0 = (...args) => git(project, ...args), sub = digit => `160000,${digit.repeat(40)},sub`;
+    // 하위 모듈의 변경을 숨기는 설정이다. 하위 모듈의 저장소는 없어도 된다.
+    put(path.join(project, '.gitmodules'), '[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n\tignore = all\n');
+    // 병합 때 양쪽이 바꾼 파일이고 필터 속성이 있다.
+    const lines = (...changed) => Array.from({ length: 30 }, (_, i) => changed.includes(i) ? `changed ${i}\n` : `${i}\n`).join('');
+    put(path.join(project, '.gitattributes'), 'kept.txt filter=mark\n');
+    put(path.join(project, 'kept.txt'), lines());
+    await git0('add', '.gitmodules', '.gitattributes', 'kept.txt');
+    await git0('update-index', '--add', '--cacheinfo', sub('1'));
+    await git0('commit', '-q', '-m', 'chore: add a submodule');
+    const from = await oidOf(project, 'main');
+    await git0('switch', '-q', '-c', 'topic');
+    put(path.join(project, 'topic.txt'), 'topic\n');
+    put(path.join(project, 'kept.txt'), lines(1));
+    await git0('add', 'topic.txt', 'kept.txt');
+    await git0('commit', '-q', '-m', 'feat: topic');
+    await git0('switch', '-q', 'main');
+    put(path.join(project, 'kept.txt'), lines(28));
+    await git0('add', 'kept.txt');
+    await git0('commit', '-q', '-m', 'feat: main');
+    await git0('merge', '-q', '-s', 'ort', '--no-ff', '--no-commit', 'topic');
+    await git0('update-index', '--cacheinfo', sub('2'));
+    await git0('commit', '-q', '-m', `Merge to${String.fromCodePoint(0xad)}pic`);
+    // 서명 머리가 있는 병합 커밋이다. 서명 확인 프로그램과 필터는 실행된 것만 남긴다.
+    const plain = await git0('cat-file', 'commit', 'main'), signed = path.join(fx.requests, `c${++fx.counter}.txt`), slashed = file => file.replaceAll('\\', '/');
+    const [ran, program, filtered, filter] = ['ran', 'sh', 'filtered', 'filter.sh'].map(end => `${signed}.${end}`);
+    put(signed, swap(plain, '\n\n', '\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n x\n -----END PGP SIGNATURE-----\n\n'));
+    const to = (await git0('hash-object', '-t', 'commit', '-w', signed)).trim();
+    put(program, `#!/bin/sh\necho ran > "${slashed(ran)}"\nexit 1\n`);
+    put(filter, `#!/bin/sh\necho ran > "${slashed(filtered)}"\ncat\n`);
+    for (const file of [program, filter]) fs.chmodSync(file, 0o755);
+    for (const [name, value] of [['gpg.program', slashed(program)], ['filter.mark.clean', `"${slashed(filter)}"`], ['filter.mark.smudge', `"${slashed(filter)}"`], ['merge.renormalize', 'true'], ['log.showSignature', 'true'], ['i18n.logOutputEncoding', 'ISO-8859-1']]) await git0('config', name, value);
+    // 옵션이 없으면 하위 모듈의 변경이 나오지 않고 서명 확인 프로그램과 필터가 돈다.
+    assert.equal((await git0('diff', '--no-renames', '--name-status', from, to)).trim(), 'M\tkept.txt\nA\ttopic.txt');
+    await git0('log', '-1', '--remerge-diff', '--format=%s', to);
+    assert.deepEqual([ran, filtered].map(file => fs.existsSync(file)), [true, true], 'both programs run by default');
+    for (const file of [ran, filtered]) fs.rmSync(file);
+    const { log, diff, script } = documentedCommands(), shown = async line => (await git0(...argsOf(line, from, to))).split('\n').filter(Boolean);
+    assert.deepEqual([(await shown(log)).slice(1), await shown(diff)], [['M\tsub'], ['M\tkept.txt', 'M\tsub', 'A\ttopic.txt']]);
+    const hidden = await exec(process.execPath, ['-e', script, '--', ...argsOf(log, from, to)], { cwd: project, env: fx.env });
+    assert.deepEqual([hidden.code, hidden.stderr, hidden.stdout.trimEnd().slice(123)], [0, '', 'Merge to<U+00AD>pic']);
+    assert.deepEqual([ran, filtered].map(file => fs.existsSync(file)), [false, false], 'no configured program');
   });
 
   test('a base name that was assigned before hidden characters were refused still integrates and is promoted', async () => {

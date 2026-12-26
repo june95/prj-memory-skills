@@ -932,7 +932,7 @@ describe('integrate', { concurrency }, () => {
     put(marked, Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), fs.readFileSync(evidenceFile(open))]));
     const broken = path.join(fx.requests, `e${++fx.counter}.md`);
     put(broken, Buffer.concat([fs.readFileSync(evidenceFile(open)), Buffer.from([0xff, 0x0a])]));
-    for (const [why, evidence] of [['candidate', bare], ['encoding', marked], ['encoding', broken], ['secret', evidenceFile(open, `- 값: ${secret}\n`)],
+    for (const [why, evidence] of [['candidate', bare], ['encoding', marked], ['encoding', broken], ['secret', evidenceFile(open, `- 값: ${secret}\n`)], ['secret', evidenceFile(open, `- 값: \\u001b[32m${secret}\n`)],
       ['size', evidenceFile(open, 'x'.repeat(256 * 1024))]]) {
       const out = await integrate(project, finishRequest(open, 'passed', { evidence }));
       stoppedBy(out, 1, 'invalid', 'evidence');
