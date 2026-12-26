@@ -347,8 +347,8 @@ function gitStat(file) {
 }
 
 /**
- * 링크를 따르지 않고 연 핸들이 lstat한 그 일반 파일인지 대조하며 읽는다. 판독은 상한 초과를 알아보는 1바이트를 더해
- * limit + 1 바이트까지만 한다. 여는 동안·읽는 동안의 교체, 크기·수정 시각·변경 시각의 변화와 상한 초과는 모두 error 사유의 판독 오류다.
+ * 링크를 따르지 않고 연 핸들이 lstat한 그 일반 파일인지 대조하며 읽는다. 판독은 파일이 커졌는지 확인할 1바이트를 더해
+ * 연 시점의 크기 + 1 바이트까지만 한다. 여는 동안·읽는 동안의 교체, 크기·수정 시각·변경 시각의 변화와 상한 초과는 모두 error 사유의 판독 오류다.
  * 변경 시각은 같은 크기로 덮어쓴 뒤 수정 시각을 되돌린 판독 중 변경을 잡는다. Windows에서는 변경 시각도 파일 API로 되돌릴 수 있어
  * 세 값을 모두 되돌린 덮어쓰기는 검출하지 못한다.
  */
@@ -358,15 +358,15 @@ function readHandle(file, before, limit, error) {
   catch (caught) { throw becauseOf(caught, fail(error)); }
   try {
     const opened = fs.fstatSync(fd, { bigint: true });
-    if (!opened.isFile() || !sameFile(opened, before)) throw fail(error);
-    const buffer = Buffer.alloc(limit + 1);
+    if (!opened.isFile() || !sameFile(opened, before) || opened.size > limit) throw fail(error);
+    const buffer = Buffer.alloc(Number(opened.size) + 1);
     let size = 0;
     while (size < buffer.length) {
       const count = fs.readSync(fd, buffer, size, buffer.length - size, null);
       if (!count) break;
       size += count;
     }
-    if (size > limit) throw fail(error);
+    if (size === buffer.length) throw fail(error);
     const read = fs.fstatSync(fd, { bigint: true });
     if (!sameFile(read, opened) || read.size !== BigInt(size)) throw fail(error);
     return Buffer.from(buffer.subarray(0, size));
@@ -2346,7 +2346,15 @@ function markdownDoc(text) {
     const match = whole ? raw.match(/^ {0,3}(#{1,6})(?:[ \t]+|$)(.*)$/) : null;
     if (match) headings.push({ index, level: match[1].length, title: match[2].replace(/[ \t]#+[ \t]*$/, '').trim() });
   });
-  return fence || comment ? null : { lines, headings, plain, opens, tails };
+  if (fence || comment) return null;
+  // 같은 단계나 상위 제목을 만나면 그 앞에서 열린 절을 닫는다. 제목마다 한 번만 넣고 뺀다.
+  const sections = [];
+  for (const heading of headings) {
+    while (sections.length && sections.at(-1).level >= heading.level) sections.pop().end = heading.index;
+    heading.end = lines.length;
+    sections.push(heading);
+  }
+  return { lines, headings, plain, opens, tails };
 }
 
 /** 절의 본문 줄 가운데 펜스·주석 밖의 것이다. 줄 안에서 닫힌 주석 뒤의 글도 넣는다. 펜스 안의 줄은 읽지 않는다. */
@@ -2357,8 +2365,7 @@ const plainBody = (doc, heading) => sectionLines(doc, heading).slice(1).flatMap(
 
 /** 제목 줄부터 같거나 높은 단계의 다음 제목 전까지다. 끝의 빈 줄은 뺀다. */
 function sectionLines(doc, heading) {
-  const next = doc.headings.find(other => other.index > heading.index && other.level <= heading.level);
-  let end = next ? next.index : doc.lines.length;
+  let end = heading.end;
   while (end > heading.index + 1 && /^[ \t]*$/.test(doc.lines[end - 1])) end--;
   return doc.lines.slice(heading.index, end);
 }
@@ -2771,11 +2778,13 @@ function predecessorsOf(memory, task, cache) {
   return { missing, list };
 }
 
+const docAnchors = new WeakMap();
 /** GitHub 방식 제목 앵커다. 같은 앵커가 겹치면 -1, -2를 붙인다(Task 기록 검사와 같은 규칙). */
-function headingAnchors(headings) {
+function headingAnchors(doc) {
+  if (docAnchors.has(doc)) return docAnchors.get(doc);
   const anchors = new Map();
   const next = new Map();
-  for (const heading of headings) {
+  for (const heading of doc.headings) {
     const base = heading.title.toLowerCase().replace(/[^\p{L}\p{N}\p{M}_\-\s]/gu, '').replace(/\s/g, '-');
     let anchor = base;
     while (anchors.has(anchor)) {
@@ -2785,6 +2794,7 @@ function headingAnchors(headings) {
     }
     anchors.set(anchor, heading);
   }
+  docAnchors.set(doc, anchors);
   return anchors;
 }
 
@@ -2882,7 +2892,7 @@ function contractHashOf(memory, task, after, cache) {
     const ref = path.relative(decisionsFolder, target.file).split(path.sep).join('/') + '#' + target.anchor;
     if (decisions.has(ref)) continue;
     const source = sourceDoc(target.file, cache);
-    const heading = source && headingAnchors(source.headings).get(target.anchor);
+    const heading = source && headingAnchors(source).get(target.anchor);
     if (!heading) return { missing: `decision:${shown(ref)}` };
     decisions.set(ref, sectionLines(source, heading).join('\n'));
   }
@@ -5536,9 +5546,9 @@ function currentPointsTo(memory, taskFile) {
 /**
  * 이 Task의 history 기록이다. 제목이 Task 기록이고 기록 안의 링크가 이 task.md를 가리키는 것만 둔다.
  * 지문은 제목 줄부터 다음 기록 제목 전까지(끝의 빈 줄 제외, 줄 끝 LF)의 UTF-8 바이트다. 읽을 수 없으면 history-unreadable이다.
- * blocks를 넘기면 고른 기록마다 그 줄 배열을 더한다(비밀 형태 검사용).
+ * 기록 객체에 원문 줄을 대응시킨다. 비밀 검사와 수집 계획에서 같은 원문을 쓰며, 정렬해도 짝이 유지된다.
  */
-function taskEvents(memory, key, taskFile, blocks = null) {
+function taskEvents(memory, key, taskFile, blocks) {
   const folder = path.join(memory, 'history');
   const titles = new Set(taskEventKindsInOrder.map(kind => `task-${kind}-${key.planId}-${key.taskId}`));
   const events = [];
@@ -5546,8 +5556,9 @@ function taskEvents(memory, key, taskFile, blocks = null) {
     for (const block of historyBlocks(text)) {
       if (!titles.has(block.title)) continue;
       if (!linkTargets(block.lines.slice(1), folder).some(target => !target.broken && samePath(target.file, taskFile))) continue;
-      events.push({ record: block.record, date: name.slice(0, 10), title: block.title, sha256: blockDigest(block.lines) });
-      blocks?.push(block.lines);
+      const event = { record: block.record, date: name.slice(0, 10), title: block.title, sha256: blockDigest(block.lines) };
+      events.push(event);
+      blocks.set(event, block.lines);
     }
   }
   return events.sort((a, b) => a.record - b.record || (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
@@ -5953,7 +5964,7 @@ function evidenceList(task) {
 
 /**
  * 기록 순서 4~8과 9의 크기 확인이다. 아무것도 쓰지 않는다. 1~4의 사유는 Outcome으로 던지고, 5부터는 reasons에 모은다.
- * 사유가 없으면 record(기록 객체)·bytes(기록할 바이트)·resultId를 돌려준다. 크기 사유(record-too-large)에는 resultId도 함께 둔다.
+ * 사유가 없으면 record(기록 객체)·bytes(기록할 바이트)·resultId와 수집용 blocks를 돌려준다. 크기 사유(record-too-large)에는 resultId도 함께 둔다.
  */
 function buildResult(env, key, seen = {}) {
   const cache = newCache();
@@ -5980,7 +5991,7 @@ function buildResult(env, key, seen = {}) {
   if (!recordCheckPasses(taskFile)) reasons.add('record-check');
   try { if (lstat(path.join(task.dir, 'work', 'commit-intent.json'))) reasons.add('intent-open'); }
   catch { reasons.add('intent-open'); }
-  const blocks = [];
+  const blocks = new Map();
   const events = taskEvents(env.memory, key, taskFile, blocks);
   if (events.filter(event => event.title === `task-done-${key.planId}-${key.taskId}`).length !== 1) reasons.add('history-missing');
   if (currentPointsTo(env.memory, taskFile)) reasons.add('pointer-pending');
@@ -6002,7 +6013,7 @@ function buildResult(env, key, seen = {}) {
   if (listing.issues.length) reasons.add('files');
 
   // 8. events로 옮길 history 기록의 비밀 형태 검사다(수집 순서 8과 같은 검사). 수집이 루트로 옮기므로 기록 전에 막는다.
-  if (blocks.some(historySecret)) reasons.add('history-secret');
+  if ([...blocks.values()].some(historySecret)) reasons.add('history-secret');
   if (reasons.size) return { reasons: resultReasonOrder.filter(code => reasons.has(code)), issues: listing.issues };
 
   // 9. 결과 ID와 기록.
@@ -6015,7 +6026,7 @@ function buildResult(env, key, seen = {}) {
   const bytes = Buffer.from(JSON.stringify(record, null, 2) + '\n', 'utf8');
   // 결과 기록의 판독 한도(readOutbox)를 넘으면 쓰지 않는다. 쓴 뒤 읽지 못하면 이 공간의 결과 기록·상태 확인·수집이 모두 outbox-unreadable로 멈추기 때문이다.
   if (bytes.length > recordLimit) return { reasons: ['record-too-large'], issues: [], resultId };
-  return { reasons: [], issues: [], resultId, record, bytes };
+  return { reasons: [], issues: [], resultId, record, bytes, blocks };
 }
 
 /** 제어 폴더 `outbox/`의 기록들이다. 없으면 빈 배열, 읽을 수 없거나 형식이 다르면 outbox-unreadable이다. */
@@ -6480,7 +6491,7 @@ const itemText = item => item.length === 1 ? item[0].trim() : item.map(line => l
  * (어느 절을 옮기거나 남길지 정할 수 없다), UTF-8로 읽을 수 없거나, 출처 구조를 읽을 수 없거나, 출처에 Change Log 절이 없는데
  * 덧붙일 항목이 있거나, 합친 내용을 읽을 수 없거나 절이 출처와 달라진다(sameSections).
  */
-function mergeChangeLog(source, root) {
+function mergeChangeLog(source, root, matchesContract) {
   const logOf = doc => {
     const heading = doc.headings.find(item => item.level === 2 && item.title === 'Change Log');
     return heading ? { heading, lines: sectionLines(doc, heading) } : null;
@@ -6505,7 +6516,8 @@ function mergeChangeLog(source, root) {
   // 빈 절이면 제목 다음에 빈 줄을 하나 둔다.
   const added = log.lines.length === 1 ? ['', ...missing] : missing;
   const merged = Buffer.from([...lines.slice(0, at), ...added, ...lines.slice(at)].join(source.includes('\r\n') ? '\r\n' : '\n'), 'utf8');
-  return sameSections(doc, merged, at, added.length) ? merged : null;
+  const next = parseTask(sourceText(merged));
+  return next && sameSections(doc, next.doc, at, added.length) && matchesContract(next) ? merged : null;
 }
 
 /**
@@ -6514,10 +6526,9 @@ function mergeChangeLog(source, root) {
  * doc은 출처의 구조, at은 덧붙인 자리, count는 덧붙인 줄 수다. 덧붙인 줄의 뒤는 빈 줄을 빼면 다음 절의 제목이거나 파일의 끝이다. 그래서 절의
  * 제목(`#`·`##`)이 출처의 것 그대로면 절 밖의 펜스와 주석도 그대로다.
  */
-function sameSections(doc, merged, at, count) {
-  const next = parseTask(sourceText(merged));
+function sameSections(doc, next, at, count) {
   const titles = (headings, place) => headings.filter(item => item.level <= 2).map(item => `${place(item.index)} ${item.level} ${item.title}`).join('\n');
-  return next !== null && titles(next.doc.headings, index => index) === titles(doc.headings, index => index < at ? index : index + count);
+  return titles(next.headings, index => index) === titles(doc.headings, index => index < at ? index : index + count);
 }
 
 // 수집이 출처 것으로 두는 task.md의 실행 상태 절이다. Workflow의 Stage·Applicability 칸은 계약 지문이 대조한다.
@@ -6613,7 +6624,11 @@ function planCollect(ctx, item, space, env, built, prior, registry) {
       const before = current ? digest(current) : null;
       let next = bytes;
       if (file.path === 'task.md') {
-        next = mergeChangeLog(bytes, current);
+        // 제목이 그대로여도 덧붙인 참조 정의가 선행 Task를 바꿀 수 있다. 루트의 경로와 문서로 다시 푼다.
+        next = mergeChangeLog(bytes, current, merged => {
+          const value = contractValue(memory, { ...merged, dir: rootTask.dir }, cache);
+          return value && hashOf(value) === record.contractHash;
+        });
         if (!next) throw local();
         const known = before === digest(next) || seed.get(relative) === before || earlier.get(file.path)?.has(before);
         if (!known && !(rootTask.status === 'pending' && keepsRootText(current, next))) throw local();
@@ -6626,7 +6641,7 @@ function planCollect(ctx, item, space, env, built, prior, registry) {
       if (before !== afterDigest) targets.push({ path: relative, before, after: afterDigest, bytes: next });
       files.push({ path: file.path, source: file.sha256, sha256: afterDigest });
     }
-    events = planEvents(ctx, item, env, record, prior, targets, checks);
+    events = planEvents(ctx, item, env, built, prior, targets, checks);
   }
   planProgress(ctx, item, rootTask, status, targets);
   const receipt = { version: 1, resultId: built.resultId, rootId: record.rootId, batchId: record.batchId, workspaceId: record.workspaceId,
@@ -6646,7 +6661,8 @@ function planCollect(ctx, item, space, env, built, prior, registry) {
  * 결과의 events마다 루트의 대응 기록을 정한다. 같은 출처를 이미 옮긴 기록(이전 수신 기록이나 `- Collected From:` 줄)은 다시 쓰고,
  * 나머지는 출처 기록을 읽어 루트 history의 오늘 파일에 새 번호로 덧붙일 대상을 targets에 더한다.
  */
-function planEvents(ctx, item, env, record, prior, targets, checks) {
+function planEvents(ctx, item, env, { record, blocks }, prior, targets, checks) {
+  const transfer = [];
   const earlier = new Map();
   for (const receipt of prior) {
     for (const event of receipt.events) earlier.set(`${event.date} ${event.record} ${event.sha256}`, event.rootRecord);
@@ -6660,13 +6676,14 @@ function planEvents(ctx, item, env, record, prior, targets, checks) {
     const entry = { date: event.date, record: event.record, sha256: event.sha256, rootRecord: known };
     events.push(entry);
     if (known !== null) continue;
-    const block = sourceEvent(env.memory, event);
+    const block = blocks.get(event);
     // 근거 파일과 같은 비밀 형태 검사다. 걸린 기록은 루트로 옮기지 않는다. 결과 기록과 수집 순서 6이 먼저 막으므로 이중 확인이다.
     if (historySecret(block)) throw holdOn('blocked', 'history-secret');
-    checks.push(() => sourceEvent(env.memory, event));
+    transfer.push(event);
     bodies.push({ entry, text: [`title: ${event.title}`, ...block.slice(1), line, ''].join('\n') });
   }
   if (!bodies.length) return events;
+  checks.push(() => verifySourceEvents(env.memory, transfer));
   let plan;
   try { plan = planAppendAll(ctx.memory, bodies.map(body => body.text), ctx.now); }
   catch { throw holdOn('blocked', 'history-unreadable'); }
@@ -6704,19 +6721,19 @@ function collectedRecords(memory) {
   return found;
 }
 
-/**
- * 출처 history에서 events 항목 하나의 기록 줄이다(제목 줄부터, 끝의 빈 줄 제외).
- * 읽을 수 없으면 history-unreadable, 그 기록을 찾지 못하거나 지문이 다르면 source-changed다.
- */
-function sourceEvent(memory, event) {
-  const changed = () => holdOn('retry', 'source-changed');
-  if (!dateText.test(event.date)) throw changed();
-  const file = historyTexts(memory, () => holdOn('blocked', 'history-unreadable')).find(item => item.name === `${event.date}.md`);
-  if (!file) throw changed();
-  const found = historyBlocks(file.text).find(block => block.record === event.record && block.title === event.title &&
-    blockDigest(block.lines) === event.sha256);
-  if (!found) throw changed();
-  return found.lines;
+/** 쓰기 직전에 출처를 새로 한 번 읽어 옮길 기록을 모두 대조한다. 같은 날짜와 번호라도 제목과 지문까지 맞아야 한다. */
+function verifySourceEvents(memory, events) {
+  const key = (date, record, title, sha256) => JSON.stringify([date, record, title, sha256]);
+  const missing = new Set(events.map(event => key(event.date, event.record, event.title, event.sha256)));
+  const dates = new Set(events.map(event => event.date));
+  for (const { name, text } of historyTexts(memory, () => holdOn('blocked', 'history-unreadable'))) {
+    const date = name.slice(0, 10);
+    if (!dates.has(date)) continue;
+    for (const block of historyBlocks(text)) {
+      missing.delete(key(date, block.record, block.title, blockDigest(block.lines)));
+    }
+  }
+  if (missing.size) throw holdOn('retry', 'source-changed');
 }
 
 /** 표 줄에서 index번째 칸(0부터)의 글을 바꾼다. 이스케이프한 `\|`는 칸을 나누지 않는다. 그 칸이 없으면 null이다. */

@@ -1299,8 +1299,6 @@ test('a root record that differs outside the change log is held without writing,
   collected('C', sourceC, 'the entry of the root moved to another file');
   // 같은 경로에 루트가 쓴 보고와 증거가 있다. 출처에 없는 이름으로 옮기고 Change Log에 링크를 적는다(그래서 Status도 pending으로 바꾼다).
   const report = '# 루트에서 쓴 테스트 보고\n';
-  put(at(project, 'C', 'test.md'), report);
-  put(at(project, 'C', 'evidence/summary.json'), '{}\n');
   complete(pathOf('C'), 'C', { record: false });
   // 출처에 Change Log 절이 없으면 합치기 전에 Task 기록 검사가 막는다.
   const done = read(pathOf('C'), 'C');
@@ -1310,16 +1308,20 @@ test('a root record that differs outside the change log is held without writing,
   held('C', 'the source record without a change log', ['retry', ['record-check']]);
   fs.writeFileSync(at(pathOf('C'), 'C'), done);
   assert.equal(result(['result', pathOf('C'), ...keyArgs('C')]).result.status, 'recorded');
-  held('C', 'a report and an evidence file written at the root');
   const linked = '- 루트에서 쓴 [보고](./test-root.md)와 [증거](./evidence/summary-root.json)\n', files = [['test-root.md', report], ['test.md', null], ['evidence/summary-root.json', '{}\n'], ['evidence/summary.json', null]];
-  fix('C', ['task.md', read(project, 'C') + linked]);
+  // 다른 파일이 먼저 막지 않도록 상태와 옛 제목을 각각 따로 확인한다.
+  const withTitle = read(project, 'C') + linked, withoutTitle = swap(withTitle, odd, '');
+  fix('C', ['task.md', withoutTitle]);
   held('C', 'links added to a received copy');
-  // 새 출처에는 `# 머리글`이 없으므로 앞 완료에서 온 그 제목도 지운다.
-  refused('C', 'the title of the earlier source left in the copy', pended(read(project, 'C')));
-  fix('C', ['task.md', swap(read(project, 'C'), odd, '')]);
+  refused('C', 'the title of the earlier source left in the copy', pended(withTitle));
+  fix('C', ['task.md', pended(withoutTitle)]);
+  put(at(project, 'C', 'test.md'), report);
+  put(at(project, 'C', 'evidence/summary.json'), '{}\n');
+  held('C', 'a report and an evidence file written at the root');
+  fix('C', ...files.slice(0, 2));
   // task.md를 먼저 모두 고치면, 같은 경로의 파일을 다 옮길 때까지 멈춘다. 고치다 만 사본을 받지 않는다.
   held('C', 'the root files not moved yet');
-  fix('C', ...files);
+  fix('C', ...files.slice(2));
   collected('C', done + linked, 'the root files under other names');
   assert.deepEqual(['notes-root.md', 'test-root.md', 'test.md'].map(file => read(project, 'C', file)), [added, report, read(pathOf('C'), 'C', 'test.md')]);
 
@@ -1429,6 +1431,193 @@ test('a task record that would pass the read limit once the root change log is m
   assert.equal(fs.statSync(rootC).size, limit);
   assert(fs.readFileSync(rootC, 'utf8').endsWith(short + tail));
   assertCollected(project, 'C', c);
+});
+
+test('collection reads each source history file once to plan and once before writing, for one or ten events', () => {
+  const { project, pathOf } = setup({ tasks: ['A', 'B'] });
+  const observed = [];
+  for (const [name, count] of [['A', 1], ['B', 10]]) {
+    const source = pathOf(name), folder = path.join(source, '.memory', 'history');
+    // 날짜 순서와 번호 순서가 달라도 같은 날의 여러 기록을 빠짐없이 옮긴다.
+    for (let day = 3; day <= 22; day++) {
+      const key = '2026-01-' + pad(day);
+      put(path.join(folder, key + '.md'), '# ' + key + '\n\n' + (day === 3 && count > 1 ? historyRecord(1, 'revision', name) : ''));
+    }
+    const history = Array.from({ length: Math.max(0, count - 2) }, (_, i) => historyRecord(count - i - 1, 'revision', name));
+    complete(source, name, { history: [...history, historyRecord(count, 'done', name)].join('\n') });
+    const files = fs.readdirSync(folder).sort();
+    const reads = [[], []];
+    let phase = 0;
+    const open = fs.openSync;
+    let out;
+    try {
+      fs.openSync = (target, ...args) => {
+        if (typeof target === 'string' && path.dirname(target) === folder) reads[phase].push(path.basename(target));
+        return open(target, ...args);
+      };
+      out = collectOne(project, name, { onStep(step) { if (step === 'journal-preparing') phase = 1; } });
+    } finally { fs.openSync = open; }
+    assert.equal(out.result.status, 'collected');
+    assert.equal(receiptOf(project, name).events.length, count);
+    observed.push(reads.map(group => group.length));
+    for (const group of reads) assert.deepEqual([...new Set(group)].sort(), files);
+  }
+  assert.deepEqual(observed, [[21, 21], [21, 21]]);
+});
+
+test('a change to the last history event before writing stops the transfer', () => {
+  const { project, pathOf } = setup({ tasks: ['A', 'B'] });
+  const a = pathOf('A');
+  complete(a, 'A', { history: historyRecord(1, 'revision', 'A') + '\n' + historyRecord(2, 'done', 'A') });
+  const file = path.join(a, '.memory', 'history', '2026-01-02.md');
+  const before = snapshot(project);
+  const out = collectOne(project, 'A', { onStep(step) {
+    if (step === 'journal-preparing') put(file, swap(fs.readFileSync(file, 'utf8'), 'done 기록', '고친 기록'));
+  } });
+  assert.deepEqual([out.result.status, out.result.reasons], ['retry', ['source-changed']]);
+  assert.deepEqual(snapshot(project), before);
+  assert.deepEqual(receiptsOf(project), []);
+});
+
+for (const kind of ['headings', 'decision anchors']) {
+  test('contract for many ' + kind + ' avoids repeated scans', t => {
+    const project = newProject(), file = path.join(taskDir(project, 'A'), 'task.md');
+    let text = fs.readFileSync(file, 'utf8');
+    if (kind === 'headings') {
+      const room = 2 * 1024 * 1024 - Buffer.byteLength(text);
+      put(file, text + '## Goal\n'.repeat(Math.floor(room / 8)) + ' '.repeat(room % 8));
+      assert.equal(fs.statSync(file).size, 2 * 1024 * 1024);
+    } else {
+      put(path.join(project, '.memory', 'decisions', 'many.md'),
+        Array.from({ length: 20000 }, (_, i) => '## Part ' + i + '\n').join(''));
+      const links = Array.from({ length: 2000 }, (_, i) => '[결정](../../../../decisions/many.md#part-' + (i * 10) + ')').join('\n');
+      put(file, swap(text, '## Decision Summary\n', '## Decision Summary\n' + links + '\n'));
+    }
+    const request = requestFile({ version: 1, batchId: id(), base: 'main', generated: [], tasks: ['A', 'B'].map(declare) });
+    // 부하에 따른 편차를 고려해 회귀에서는 반복 탐색만 막는다. 개별 실행 시간은 단조 시계로 별도 확인한다.
+    const start = process.hrtime.bigint();
+    const out = spawnSync(process.execPath, [helperSource, 'propose', project, request],
+      { cwd: fx.base, env: fx.env, encoding: 'utf8', windowsHide: true, timeout: 30000 });
+    t.diagnostic(kind + ' propose ms: ' + Number(process.hrtime.bigint() - start) / 1e6);
+    assert.ifError(out.error);
+    const response = JSON.parse(out.stdout);
+    assert.equal(response.status, 'proposed', out.stdout);
+    assert.match(response.streams.flatMap(stream => stream.tasks).find(task => sameKey(task.key, T.A.key)).contractHash, /^[0-9a-f]{64}$/);
+  });
+}
+
+for (const label of ['later section', 'case-insensitive reference']) {
+  test('a root reference that shadows a dependency in a ' + label + ' is held until moved out', () => {
+    const at = (space, name) => path.join(taskDir(space, name), 'task.md');
+    const needsBoth = label === 'case-insensitive reference';
+    const dependency = text => swap(text, '- []', '- [선행][link]' + (needsBoth ? '\n- [T02][needed]' : ''));
+    const needed = needsBoth ? '[needed]: ../T02-beta/task.md\n' : '';
+    const beta = '[link]: ../T02-beta/task.md\n', gamma = (label === 'later section' ? '[link]' : '[LINK]') + ': ../T03-gamma/task.md\n';
+    const { project, pathOf } = setup({ tasks: ['A', 'D'], prepare(dir) {
+      put(at(dir, 'B'), taskDoc('B'));
+      const root = dependency(taskDoc('A', { status: 'pending' }));
+      put(at(dir, 'A'), swap(root, '## Progress\n', '## Progress\n\n' + beta) + gamma + needed);
+    } });
+    const source = pathOf('A');
+    complete(source, 'A', { record: false });
+    const text = dependency(fs.readFileSync(at(source, 'A'), 'utf8'));
+    const done = text + (label === 'later section' ? '## 참고\n\n' : '# 참고\n\n') + beta + needed;
+    put(at(source, 'A'), done);
+    const made = result(['result', source, ...keyArgs('A')]).result;
+    assert.equal(made.status, 'recorded', JSON.stringify(made));
+    // 루트와 출처의 첫 정의는 모두 B다. 합친 뒤에만 평문 정의 C가 출처의 정의보다 먼저 읽힌다.
+    const before = snapshot(project, { control: true, dirs: true });
+    const held = cli('collect', project, ...keyArgs('A'));
+    assert.deepEqual([held.exit, held.result.status, held.result.reasons], [1, 'blocked', ['local-change']]);
+    assert.deepEqual(snapshot(project, { control: true, dirs: true }), before);
+    const rootFile = at(project, 'A');
+    put(path.join(taskDir(project, 'A'), 'notes-root.md'), gamma);
+    const original = fs.readFileSync(rootFile, 'utf8');
+    if (needsBoth) {
+      // 옛 안내처럼 모두 치우면 루트에서 T02를 풀 수 없다. 이 선행에 필요한 정의를 남긴다.
+      put(rootFile, swap(original, gamma + needed, ''));
+      const allMoved = collectOne(project, 'A').result;
+      assert.deepEqual([allMoved.status, allMoved.reasons], ['blocked', ['root-task-unreadable']]);
+    }
+    put(rootFile, swap(original, gamma, ''));
+    assert.equal(collectOne(project, 'A').result.status, 'collected');
+    assert.equal(fs.readFileSync(rootFile, 'utf8'), needsBoth ? swap(done, '# 참고\n', needed + '# 참고\n') : done);
+    assert.equal(fs.readFileSync(path.join(taskDir(project, 'A'), 'notes-root.md'), 'utf8'), gamma);
+  });
+}
+
+test('the recovery guide keeps both acceptance criteria and blocks a restored copy with a newer revision', () => {
+  const guide = fs.readFileSync(path.join(references, 'worktrees.md'), 'utf8').split('### 루트에서 바뀐 기록')[1].split('## Integration')[0];
+  const { project, pathOf } = setup({ tasks: ['A', 'B'] });
+  const at = name => path.join(taskDir(project, name), 'task.md');
+  const root = fs.readFileSync(at('A'), 'utf8');
+  const split = text => swap(text, '- [ ] AC2.', '## 확인 메모\n\n- [ ] AC2.');
+  complete(pathOf('A'), 'A');
+  put(at('A'), root + '\n## 루트 메모\n');
+  assert.deepEqual(collectOne(project, 'A').result.reasons, ['local-change']);
+  const { dir } = complete(pathOf('A'), 'A', { record: false });
+  const file = path.join(dir, 'task.md');
+  put(file, split(fs.readFileSync(file, 'utf8')));
+  assert.equal(result(['result', pathOf('A'), ...keyArgs('A')]).result.status, 'recorded');
+  // 출처에만 있는 제목을 따라 넣으면 두 번째 완료 조건이 계약에서 빠진 채 수집된다.
+  put(at('A'), root);
+  assert.deepEqual(collectOne(project, 'A').result.reasons, ['contract-changed']);
+  assert.equal(fs.readFileSync(at('A'), 'utf8'), root);
+  complete(pathOf('A'), 'A');
+  assert.equal(collectOne(project, 'A').result.status, 'collected');
+  const copy = fs.readFileSync(at('A'), 'utf8');
+  put(at('C'), swap(fs.readFileSync(at('C'), 'utf8'), '- []', '- [선행](../T01-alpha/task.md)'));
+  const offer = () => propose(['propose', project, requestFile({ version: 1, batchId: id(), base: 'main',
+    generated: [], placement: 'separate', tasks: [declare('C')] })]).result;
+  put(at('A'), swap(copy, '## Status: done', '## Status: pending'));
+  const raised = swap(copy, '- Blueprint Revision: 1', '- Blueprint Revision: 2');
+  // 옛 완료 상태까지 복구하면 C가 후보가 된다. 새 Revision의 결과가 올 때까지 blocked로 둔다.
+  put(at('A'), raised);
+  assert.equal(offer().streams[0].state, 'candidate');
+  put(at('A'), swap(raised, '## Status: done', '## Status: blocked'));
+  assert.deepEqual(offer().held[0].reasons, ['after-pending']);
+  assert.match(guide, /출처에만 있는 제목과 절은 넣지 않는다/);
+  assert.match(guide, /계약 절 가운데에는 어떤 제목도 넣지 않는다/);
+  assert.match(guide, /복사해 둔 Status가 .done.인데 .*Revision.*.blocked.로 둔다/);
+  assert.match(guide, /되돌린 뒤 Phase와 Plan 집계를 다시 센다/);
+  assert.match(guide, /루트의 선행을 정하는 참조 정의는 남긴다/);
+});
+
+test('bounded reads use the opened size plus one and reject a growing or changed file', async () => {
+  const { inspect } = await import(helperUrl);
+  const { readHistoryBody } = await import(pathToFileURL(path.join(references, 'append-history.mjs')).href);
+  const project = newProject(), control = path.join(project, '.memory', 'worktrees', 'registry.json');
+  const body = requestFile({ message: '가' });
+  const sizes = [], small = '{"value":"값"}';
+  for (const [file, read] of [[body, () => readHistoryBody(body)], [control, () => inspect(['inspect', project]).result.reason]]) {
+    // 작은 파일의 첫 읽기에서 실제 버퍼를 보고, 같은 자리에서 파일을 늘리거나 수정 시각을 바꾼다.
+    const probe = change => {
+      put(file, small);
+      return actingOnce('readSync', () => calledFrom(file === body ? 'readLimited' : 'readHandle'), () => change(file), read);
+    };
+    const original = fs.readSync;
+    try {
+      fs.readSync = (fd, buffer, ...args) => {
+        if (calledFrom(file === body ? 'readLimited' : 'readHandle') && args[0] === 0) sizes.push(buffer.length);
+        return original(fd, buffer, ...args);
+      };
+      probe(() => {});
+    } finally { fs.readSync = original; }
+    const grow = file => fs.truncateSync(file, 1024 * 1024 + 1);
+    const change = file => fs.utimesSync(file, 1, 1);
+    if (file === body) {
+      assert.throws(() => probe(grow), { code: 'too-large' });
+      assert.throws(read, { code: 'too-large' });
+      assert.throws(() => probe(change), error => error.issues?.[0].code === 'changed-during-write');
+      assert.throws(() => probe(file => fs.appendFileSync(file, 'xy')), error => error.issues?.[0].code === 'changed-during-write');
+    } else {
+      assert.equal(probe(grow), 'unreadable-control');
+      assert.equal(read(), 'unreadable-control');
+      assert.equal(probe(change), 'unreadable-control');
+      assert.equal(probe(file => fs.appendFileSync(file, 'xy')), 'unreadable-control');
+    }
+  }
+  assert.deepEqual(sizes, Array(2).fill(Buffer.byteLength(small) + 1));
 });
 
 test('task records whose very long lines end in a line separator are read in time that grows with their length', () => {

@@ -180,15 +180,23 @@ function readLimited(file, limit) {
     throw fsError(error);
   }
   try {
-    if (!fs.fstatSync(fd).isFile()) throw new InputError('not-regular-file');
-    const bytes = Buffer.alloc(limit + 1);
+    const opened = fs.fstatSync(fd, { bigint: true });
+    if (!opened.isFile()) throw new InputError('not-regular-file');
+    if (opened.size > limit) throw new InputError('too-large');
+    // 읽는 동안 늘어난 파일의 앞부분만 받아들이지 않도록 한 바이트 더 읽는다.
+    const bytes = Buffer.alloc(Number(opened.size) + 1);
     let size = 0;
     while (size < bytes.length) {
       const count = fs.readSync(fd, bytes, size, bytes.length - size, null);
       if (!count) break;
       size += count;
     }
-    if (size > limit) throw new InputError('too-large');
+    const read = fs.fstatSync(fd, { bigint: true });
+    if (size > limit || read.size > limit) throw new InputError('too-large');
+    if (BigInt(size) !== opened.size || read.size !== opened.size || read.dev !== opened.dev || read.ino !== opened.ino ||
+        read.mtimeNs !== opened.mtimeNs || read.ctimeNs !== opened.ctimeNs) {
+      throw new RecordIssues([{ code: 'changed-during-write' }]);
+    }
     return Buffer.from(bytes.subarray(0, size));
   } catch (error) {
     throw fsError(error);

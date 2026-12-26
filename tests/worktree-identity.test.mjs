@@ -1100,10 +1100,12 @@ test('Git admin records changed while being read are Git read errors and oversiz
         try { assert.deepEqual(inspectInterfered(space, admin, mode), gitError, mode + ' ' + space); }
         finally { fs.writeFileSync(admin, original); }
       }
-      // 연 뒤 상한보다 훨씬 커져도 상한 초과를 알아보는 1바이트를 더한 4097바이트까지만 읽는다.
+      // 연 뒤 크게 늘어나도 열었을 때의 크기에 한 바이트만 더 읽어 변경을 알아낸다.
       try {
         assert.deepEqual(inspectInterfered(space, admin, 'grow-big', { INTERFERE_REPORT: report }), gitError, 'grow-big ' + space);
-        assert.equal(Number(fs.readFileSync(report, 'utf8')), 4097);
+        const bytes = Number(fs.readFileSync(report, 'utf8'));
+        assert.equal(bytes, original.length + 1);
+        assert(bytes <= 4097);
       } finally {
         fs.writeFileSync(admin, original);
         fs.rmSync(report, { force: true });
