@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "generator": "scripts/build-skills.mjs",
   "sourceSnapshot": {
-    "packaging/grill-us.json": "c6452fd0c0ca5d7b3579f8c54fc19dce42bab36e8f6baf47f935667d87301972",
+    "packaging/grill-us.json": "3568d67a61ebaad7c49ae4833e321e20a67a5ee4b72f1ea4a333ada7fc635c3d",
     ".agents/skills/backend-implementation/SKILL.md": "40ebcc9d65f35342e17705d6111089668fbf186a81297018dd54f819012cd3f1",
     ".agents/skills/frontend-implementation/SKILL.md": "35c103fb579595719afff9b78aac48a43a6061c1084341fce6e059956b9c1fa9",
     ".agents/skills/grill-me/SKILL.md": "c05d24024cabbe53376c1eefd1451f25efe94ce9c3445805244483ae881c55f3",
@@ -23,7 +23,7 @@
     ".agents/skills/memory-execute/references/scenarios.md": "0c846e9080c42792b23139ee13e380b2ff5c7ef7329569fa41ac6c4563e4dc03",
     ".agents/skills/memory-execute/references/templates.md": "9656bef4a6523426faae9089c82b5c547a917fa129a0414120f476c010ac5360",
     ".agents/skills/memory-execute/references/testing.md": "4fb590933519abb05771a1447b0d660f176bba17986486d72de4cf3a5116a822",
-    ".agents/skills/memory-execute/references/validation-scope.md": "a3a1f82b606556f5a76ee25a276388e5aaab4948ba18797cc6d55282901e2f00",
+    ".agents/skills/memory-execute/references/validation-scope.md": "6cdf59a97d56df6362ffe978da17334e9541085d68866dcb0736d2ddd815ec6b",
     ".agents/skills/memory-execute/references/working-files.mjs": "73f15ae45f79bfe5c512e390303993ba9b3c53fc407631c3745ead476da8fb9f",
     ".agents/skills/memory-execute/references/worktrees.md": "cd4543303d5cd2fbd84b16af73ce731a7fd621c1992ca946f86581f26cfff00a",
     ".agents/skills/memory-execute/references/worktrees.mjs": "fb5e3ff96f11442cbb74c1a9b7d5f678cf404f1ebeb35920a2c22fc48d8c7267",
@@ -52,6 +52,13 @@
     ".agents/skills/release-tester/references/run.md": "3919f82078aae2819a5ec02261e91f83199a2b33977dbc64e6d168357c0351fa",
     ".agents/skills/release-tester/references/settings.md": "8730277549699f4eb8a5dafc0ee5dae7046937ffb197558c5c6e9b3a1e18223a",
     ".agents/skills/release-tester/references/setup.md": "df7eb67bbac74b796ec2c38852d5e2b0f87d1a6d40300d1d1989fbd7402fe3a1",
+    ".agents/skills/skill-audit/SKILL.md": "4c7ee58ebca1408467201770c2ba91ff186476212165ffcdabbfd8dd1777e6c1",
+    ".agents/skills/skill-audit/references/audit-core.mjs": "da1b9478dff92c5f70c9e08c9fa957b0bb825bad7bccf035c5ad197c320093cf",
+    ".agents/skills/skill-audit/references/audit-github.mjs": "1dbbd3e9a03740c8ef5f53a668d6192f38e9333ecc54badbab238a5b7efbb4f3",
+    ".agents/skills/skill-audit/references/audit-installed.mjs": "8d7dd948e2e756f0fd931ecf1d661c3e4878bd161dcab790d2aaa71cfa907117",
+    ".agents/skills/skill-audit/references/audit-rules.mjs": "ea4645d0a0c365779f94ca72d2875db2ea93fd7cec6e05fe380588377604b08e",
+    ".agents/skills/skill-audit/references/audit-windows.mjs": "f28ceeb426ecc065651d7d7160941456bb00b0ac3bd41115276318f454e712b8",
+    ".agents/skills/skill-audit/references/run-audit.mjs": "c405a366eb8549984fec634fa1b22d80a14000dc0ca75e632797da9204c41478",
     ".agents/skills/tester/SKILL.md": "9fe77b7aa34e72dfb4196d042c8f6749ce755ff49e42057b5687be3edfadf21c",
     ".agents/skills/visualize/SKILL.md": "792a16b3622faa60facec17e56b442e77200956399b92d61072f12102ef3679b",
     ".agents/skills/visualize/references/animations.md": "ff55dc58fbad105d8c06d742c354e8fca0cac3e13abf15e718d493365a7b7877",
@@ -1946,6 +1953,34 @@
     {
       "path": "prj-release-tester/SKILL.md",
       "sha256": "038108258717640047631879ac74a2de926894241bd9133beee3b613fe5a2392"
+    },
+    {
+      "path": "prj-skill-audit/references/audit-core.mjs",
+      "sha256": "da1b9478dff92c5f70c9e08c9fa957b0bb825bad7bccf035c5ad197c320093cf"
+    },
+    {
+      "path": "prj-skill-audit/references/audit-github.mjs",
+      "sha256": "1dbbd3e9a03740c8ef5f53a668d6192f38e9333ecc54badbab238a5b7efbb4f3"
+    },
+    {
+      "path": "prj-skill-audit/references/audit-installed.mjs",
+      "sha256": "8d7dd948e2e756f0fd931ecf1d661c3e4878bd161dcab790d2aaa71cfa907117"
+    },
+    {
+      "path": "prj-skill-audit/references/audit-rules.mjs",
+      "sha256": "ea4645d0a0c365779f94ca72d2875db2ea93fd7cec6e05fe380588377604b08e"
+    },
+    {
+      "path": "prj-skill-audit/references/audit-windows.mjs",
+      "sha256": "f28ceeb426ecc065651d7d7160941456bb00b0ac3bd41115276318f454e712b8"
+    },
+    {
+      "path": "prj-skill-audit/references/run-audit.mjs",
+      "sha256": "c405a366eb8549984fec634fa1b22d80a14000dc0ca75e632797da9204c41478"
+    },
+    {
+      "path": "prj-skill-audit/SKILL.md",
+      "sha256": "fcb9bf5cfbe2832d7a77866c28c2ccd01216feb808cfa40b2a23e1673c239e2c"
     },
     {
       "path": "prj-tester/SKILL.md",

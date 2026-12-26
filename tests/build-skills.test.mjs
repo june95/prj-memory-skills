@@ -13,7 +13,7 @@ import { RULESET } from '../.agents/skills/skill-audit/references/audit-rules.mj
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const moduleFile = path.join(repository, 'scripts/build-skills.mjs');
-const names = ['grill-me', 'memory-intake', 'memory-plan', 'memory-execute', 'memory-review', 'memory-explain', 'memory-tidy', 'memory-wiki', 'page-capture', 'visualize', 'frontend-implementation', 'backend-implementation', 'tester', 'release-tester'];
+const names = ['grill-me', 'memory-intake', 'memory-plan', 'memory-execute', 'memory-review', 'memory-explain', 'memory-tidy', 'memory-wiki', 'page-capture', 'visualize', 'frontend-implementation', 'backend-implementation', 'tester', 'release-tester', 'skill-audit'];
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const metadata = root => JSON.parse(fs.readFileSync(path.join(root, 'packaging/grill-us.json'), 'utf8'));
 const outputAt = root => path.join(root, 'dist/grill-us-skills');
@@ -2863,7 +2863,7 @@ function runTool(root, module, args, preloads = []) {
   return { ...result, moves: fs.existsSync(log) ? read(log).split('\n').length - 1 : 0 };
 }
 
-/** 14개 이름만 갖춘 작은 원본. 판정 조합을 빠르게 확인하며 현재 전체 원본은 첫 시험과 결정성 시험이 검사한다. */
+/** 15개 이름만 갖춘 작은 원본. 판정 조합을 빠르게 확인하며 현재 전체 원본은 첫 시험과 결정성 시험이 검사한다. */
 function compactFixture(t) {
   const root = fixture(t);
   for (const name of names) compactSkill(root, name);

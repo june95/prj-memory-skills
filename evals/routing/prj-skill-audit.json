@@ -1,0 +1,45 @@
+{
+  "skill": "prj-skill-audit",
+  "trigger": {
+    "positive": [
+      {
+        "prompt": "Check this local skill folder for malware before I install it."
+      },
+      {
+        "prompt": "Audit a public GitHub repository of agent skills at a pinned commit before installing anything from it."
+      },
+      {
+        "prompt": "Scan the skills already installed in this project and report where they came from."
+      },
+      {
+        "prompt": "Check my globally installed skills and look for Windows execution traces."
+      }
+    ],
+    "negative": [
+      {
+        "prompt": "Compare the installed skill versions with the published files and development inputs.",
+        "owner": "prj-memory-explain"
+      },
+      {
+        "prompt": "Review the changes in this code diff and list bugs.",
+        "owner": "prj-memory-review"
+      }
+    ]
+  },
+  "measure": {
+    "positive": [
+      {
+        "prompt": "이 로컬 스킬 폴더를 설치하기 전에 악성 코드가 있는지 검사해 줘."
+      },
+      {
+        "prompt": "전역에 설치한 스킬을 점검하고 Windows 실행 흔적도 확인해 줘."
+      }
+    ],
+    "negative": [
+      {
+        "prompt": "설치된 스킬 버전이 공개본과 같은지 비교해 줘.",
+        "owner": "prj-memory-explain"
+      }
+    ]
+  }
+}

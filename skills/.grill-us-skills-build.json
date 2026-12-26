@@ -486,6 +486,13 @@
     "prj-release-tester/references/cases.md": "c96dbe73f758c3b3f5fa102f6eac169f8cf50b2a5d94d74d072c3d0f19bc9ec2",
     "prj-release-tester/references/ci-output.md": "d50a43617a2ed5270baf5d22519ec04119e2d84a6ffe45915fd5aa80337dec16",
     "prj-release-tester/references/report.md": "0c4c9e4c7de236d05bc7e346785164878db0b059fbe8a11adf63b6369d639b43",
-    "build.json": "de970c0607a8fc488a63043a72320e5d8c32d3833ef2c1f0a97170e2e77accde"
+    "prj-skill-audit/SKILL.md": "fcb9bf5cfbe2832d7a77866c28c2ccd01216feb808cfa40b2a23e1673c239e2c",
+    "prj-skill-audit/references/run-audit.mjs": "c405a366eb8549984fec634fa1b22d80a14000dc0ca75e632797da9204c41478",
+    "prj-skill-audit/references/audit-rules.mjs": "ea4645d0a0c365779f94ca72d2875db2ea93fd7cec6e05fe380588377604b08e",
+    "prj-skill-audit/references/audit-core.mjs": "da1b9478dff92c5f70c9e08c9fa957b0bb825bad7bccf035c5ad197c320093cf",
+    "prj-skill-audit/references/audit-github.mjs": "1dbbd3e9a03740c8ef5f53a668d6192f38e9333ecc54badbab238a5b7efbb4f3",
+    "prj-skill-audit/references/audit-installed.mjs": "8d7dd948e2e756f0fd931ecf1d661c3e4878bd161dcab790d2aaa71cfa907117",
+    "prj-skill-audit/references/audit-windows.mjs": "f28ceeb426ecc065651d7d7160941456bb00b0ac3bd41115276318f454e712b8",
+    "build.json": "94a4e8188e9fc087cb63e0eedc75e022c76907124fcc3490072b48ce01264192"
   }
 }

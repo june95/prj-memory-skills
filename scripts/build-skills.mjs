@@ -10,7 +10,7 @@ import { evaluate } from '../.agents/skills/skill-audit/references/audit-rules.m
 
 const scriptPath = fileURLToPath(import.meta.url);
 const repositoryRoot = path.resolve(path.dirname(scriptPath), '..');
-const sourceNames = ['grill-me', 'memory-intake', 'memory-plan', 'memory-execute', 'memory-review', 'memory-explain', 'memory-tidy', 'memory-wiki', 'page-capture', 'visualize', 'frontend-implementation', 'backend-implementation', 'tester', 'release-tester'];
+const sourceNames = ['grill-me', 'memory-intake', 'memory-plan', 'memory-execute', 'memory-review', 'memory-explain', 'memory-tidy', 'memory-wiki', 'page-capture', 'visualize', 'frontend-implementation', 'backend-implementation', 'tester', 'release-tester', 'skill-audit'];
 const generator = 'scripts/build-skills.mjs';
 const ownerFile = '.grill-us-skills-build.json';
 const fixtureFile = '.grill-us-skills-fixture.json';
@@ -72,10 +72,19 @@ function roots(repoRoot, outDir) {
 const bundledCheckers = new Set(['memory-execute/references/check-validation-map.mjs', 'memory-execute/references/check-review-snapshot.mjs',
   'memory-execute/references/check-task-record.mjs', 'memory-execute/references/review-line-stamp.mjs',
   'memory-execute/references/append-history.mjs', 'memory-execute/references/working-files.mjs',
-  'memory-execute/references/worktrees.mjs']);
+  'memory-execute/references/worktrees.mjs',
+  'skill-audit/references/run-audit.mjs', 'skill-audit/references/audit-core.mjs', 'skill-audit/references/audit-rules.mjs',
+  'skill-audit/references/audit-github.mjs', 'skill-audit/references/audit-installed.mjs',
+  'skill-audit/references/audit-windows.mjs']);
 /** 검사기가 같은 폴더에서 가져오거나 실행하는 다른 검사기다. 그 검사기를 배포하면 함께 같은 폴더에 둔다. */
 const checkerImports = new Map([['memory-execute/references/worktrees.mjs',
-  ['memory-execute/references/append-history.mjs', 'memory-execute/references/check-task-record.mjs']]]);
+  ['memory-execute/references/append-history.mjs', 'memory-execute/references/check-task-record.mjs']],
+  ['skill-audit/references/run-audit.mjs', ['skill-audit/references/audit-rules.mjs', 'skill-audit/references/audit-github.mjs',
+    'skill-audit/references/audit-installed.mjs', 'skill-audit/references/audit-windows.mjs']],
+  ['skill-audit/references/audit-rules.mjs', ['skill-audit/references/audit-core.mjs']],
+  ['skill-audit/references/audit-github.mjs', ['skill-audit/references/audit-core.mjs', 'skill-audit/references/audit-rules.mjs']],
+  ['skill-audit/references/audit-installed.mjs', ['skill-audit/references/audit-core.mjs', 'skill-audit/references/audit-rules.mjs']],
+  ['skill-audit/references/audit-windows.mjs', ['skill-audit/references/audit-rules.mjs']]]);
 
 /** 기존 metadata의 명시 allowlist만 읽는다. source를 재귀 복사하지 않는다. */
 function inputs(repository) {

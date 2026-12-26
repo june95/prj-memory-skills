@@ -1,6 +1,6 @@
 # Project Memory Starter Kit
 
-Codex·Claude Code용 스킬 14개를 제공합니다. 프로젝트 작업을 로컬 `.memory`에 기록하거나 프론트엔드·백엔드 구현 스킬을 독립적으로 호출할 수 있습니다.
+Codex·Claude Code용 스킬 15개를 제공합니다. 프로젝트 작업을 로컬 `.memory`에 기록하거나 프론트엔드·백엔드 구현 스킬을 독립적으로 호출할 수 있습니다. 설치 전후의 스킬은 `prj-skill-audit`로 요청해 검사할 수 있습니다.
 
 ## 설치
 
@@ -28,6 +28,7 @@ npx skills@latest add june95/prj-memory-skills
 | [prj-backend-implementation](.agents/skills/backend-implementation/SKILL.md) | 서버 동작·API·데이터 처리 구현 |
 | [prj-tester](.agents/skills/tester/SKILL.md) | 작업 변경이나 지정 PR·커밋에 맞춰 정적·API·UI 검사와 필요한 회귀 테스트 수행 |
 | [prj-release-tester](.agents/skills/release-tester/SKILL.md) | 운영 릴리즈 전에 배포된 dev/test 환경의 변경 케이스를 만들고 Chrome DevTools로 검증 |
+| [prj-skill-audit](.agents/skills/skill-audit/SKILL.md) | 로컬 폴더·공개 GitHub·설치본의 스킬을 요청할 때 검사해 위험과 확인하지 못한 범위를 보고 |
 
 ~~~sh
 npx skills@latest add june95/prj-memory-skills --skill prj-memory-explain -a codex
@@ -55,6 +56,10 @@ Codex에서는 `$prj-memory-explain`, Claude Code에서는 `/prj-memory-explain`
 등록된 Task는 `$prj-memory-execute --stage test`처럼 요청합니다. `prj-memory-execute`만 설치해도 번들 테스터 지침으로 Task 범위와 완료 조건을 검증하고 결과를 `test.md`에 기록합니다. 새 테스트로 기존 리뷰 근거가 달라지면 재검토가 필요한 범위를 기록합니다.
 
 다운로드는 실제 사용자 동작으로 시작해 완료된 파일의 존재·크기·SHA256을 확인합니다. API나 DevTools로 응답을 직접 받은 경우는 우회 관측으로 기록합니다. 다운로드 동작의 판정 근거는 실제 사용자 동작으로 저장된 파일입니다. 화면 일부만 관측했다면 확인 범위와 남은 범위를 적고, 필수 범위 중 확인하지 못한 조건은 `미실행`으로 기록합니다. 관측한 실패는 `fail`로 남깁니다. Windows에서는 기록의 UTF-8 인코딩과 파일 경로 인자를 확인합니다. [검증 선택](.agents/skills/tester/SKILL.md#검증-선택) · [검증 공백과 결과](.agents/skills/tester/SKILL.md#검증-공백과-결과)
+
+## 스킬 검사
+
+`$prj-skill-audit 이 로컬 폴더를 설치 전에 검사해 줘`처럼 요청합니다. 로컬 폴더, 공개 GitHub 저장소의 고정 커밋, 프로젝트·전역 설치본을 검사하며 Windows 실행 흔적은 명시 요청한 때만 읽습니다. 설치만으로 검사가 시작되지 않고, 통과가 안전 보증은 아닙니다. 검사기는 실행 코드이므로 처음 실행하기 전에 [설치 안내의 지문 대조](docs/skills-installation.md#첫-실행-전-지문-대조)를 확인하세요.
 
 ## 배포 환경 검증
 
@@ -109,7 +114,7 @@ Codex의 실제 GitHub Actions 실행은 T04에서 확인할 예정입니다.
 
 ## 배포 저장소 관리
 
-편집 정본은 `.agents/skills`와 `packaging/grill-us.json`의 명시 allowlist입니다. source 폴더/name은 기존 내부 ID를 유지하고 source 14개와 CodeBurn은 internal로 숨깁니다. 설치 대상은 생성한 `skills/prj-*`입니다. CodeBurn runtime·개인 기록·개발용 도구는 공식 payload에 포함하지 않습니다.
+편집 정본은 `.agents/skills`와 `packaging/grill-us.json`의 명시 allowlist입니다. source 폴더/name은 기존 내부 ID를 유지하고 source 15개와 CodeBurn은 internal로 숨깁니다. 설치 대상은 생성한 `skills/prj-*`입니다. CodeBurn runtime·개인 기록·개발용 도구는 공식 payload에 포함하지 않습니다.
 
 ~~~sh
 node scripts/build-skills.mjs
@@ -290,7 +295,7 @@ T01부터 T03까지 순서대로 진행해줘
 
 ## 로컬 스킬 검증
 
-Node.js 22.20.0 이상과 Git·네트워크가 필요합니다. 저장소 root에서 다음 명령 하나로 다섯 suite의 회귀·실제 npx 설치·스킬 발동 경계와 문서·격리 Git 검사를 실행합니다. 검증기는 이 저장소의 개발·배포용이며 설치 대상 프로젝트의 `.memory`를 검사하거나 공식 스킬에 검사 도구를 추가하지 않습니다. 지원·제외 범위의 정본은 [validation-scope.md](.agents/skills/memory-execute/references/validation-scope.md)입니다.
+Node.js 22.20.0 이상과 Git·네트워크가 필요합니다. 저장소 root에서 다음 명령 하나로 다섯 suite와 스킬 검사 suite(`tests/skill-audit-*.test.mjs`)의 회귀·실제 npx 설치·스킬 발동 경계와 문서·격리 Git 검사를 실행합니다. 검증기는 이 저장소의 개발·배포용이며 설치 대상 프로젝트의 `.memory`를 검사하거나 공식 스킬에 검사 도구를 추가하지 않습니다. 지원·제외 범위의 정본은 [validation-scope.md](.agents/skills/memory-execute/references/validation-scope.md)입니다.
 
 ~~~powershell
 node scripts/validate-skills.mjs
@@ -312,7 +317,7 @@ node scripts/validate-skills.mjs
 - **Git:** OS 임시 저장소에서 ignore 부정 패턴·부모 제외·NUL 출력·tracked 경로·오류와 표준/과거 메시지 식별을 확인합니다. commit-check 문서의 secret 검사 명령을 정확히 하나 추출해 shell 없이 실행하고, 가짜 값을 stage하면 파일명만 나오고 값은 나오지 않는지, 저장소에 설정된 textconv 변환기를 실행하지 않는지, 깨끗하면 stdout·stderr가 모두 비는지 확인합니다. 임시 저장소의 명시 파일만 staging하고 소유 경로를 확인한 뒤 정리합니다. 실제 프로젝트의 index·config·current를 변경하지 않습니다.
 - **스킬 발동 경계:** `evals/routing`의 영어 trigger case로 공개 스킬의 발동 순위, negative의 owner, description 쌍 유사도(0.75 이상 실패), 트리거 문구를 단어 겹침 근사로 검사합니다. 한국어 요청과 실제 모델의 발동은 판단하지 않습니다([Skill Routing](.agents/skills/memory-execute/references/validation-scope.md#skill-routing)).
 
-회귀 검사만 실행하려면 `node --test tests/validate-skills.test.mjs tests/build-skills.test.mjs tests/repository-skills.test.mjs tests/skills-install.test.mjs tests/skill-routing.test.mjs`를 사용합니다. 전체 검사는 격리 npx 통합 시험을 포함해 네트워크와 skills CLI1.7.4 다운로드가 필요합니다. 시험한 환경은 Node26.12.1·Windows이며 전체 검사는 Node22.20 이상을 요구합니다. Native 모델 호출은 별도 시험입니다.
+회귀 검사만 실행하려면 `node --test tests/validate-skills.test.mjs tests/build-skills.test.mjs tests/repository-skills.test.mjs tests/skills-install.test.mjs tests/skill-routing.test.mjs`를 사용합니다. 스킬 검사 회귀는 네트워크와 실제 Windows 흔적 조회 없이 `node --test "tests/skill-audit-*.test.mjs"`로 따로 실행합니다. 전체 검사는 격리 npx 통합 시험을 포함해 네트워크와 skills CLI1.7.4 다운로드가 필요합니다. 시험한 환경은 Node26.12.1·Windows이며 전체 검사는 Node22.20 이상을 요구합니다. Native 모델 호출은 별도 시험입니다.
 
 실제 모델을 호출하는 개발용 측정은 회귀에 들어가지 않으므로 필요할 때 따로 실행합니다. 행동 eval(`node scripts/eval-skill-behavior.mjs --model <id>`)이 하는 일은 다음과 같습니다.
 

@@ -20,9 +20,17 @@
     "frontend-implementation",
     "backend-implementation",
     "tester",
-    "release-tester"
+    "release-tester",
+    "skill-audit"
   ],
   "sourceFiles": [
+    "skill-audit/SKILL.md",
+    "skill-audit/references/audit-core.mjs",
+    "skill-audit/references/audit-github.mjs",
+    "skill-audit/references/audit-installed.mjs",
+    "skill-audit/references/audit-rules.mjs",
+    "skill-audit/references/audit-windows.mjs",
+    "skill-audit/references/run-audit.mjs",
     "tester/SKILL.md",
     "release-tester/SKILL.md",
     "release-tester/references/settings.md",
