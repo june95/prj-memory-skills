@@ -459,10 +459,21 @@ function memoryFiles(space, { control = false } = {}) {
   return found;
 }
 
+/** 루트의 커밋하지 않은 파일과 그 내용의 해시다(지운 파일은 null). 상태 줄이 같아도 내용이 바뀌었을 수 있다. */
+async function draftsOf(project) {
+  const names = await git(project, 'ls-files', '-z', '--modified', '--others', '--exclude-standard');
+  const staged = await git(project, 'diff', '--cached', '--name-only', '--no-renames', '-z');
+  return Object.fromEntries([...new Set((names + staged).split('\0').filter(Boolean))].sort().map(name => {
+    const file = path.join(project, ...name.split('/'));
+    return [name, fs.existsSync(file) ? hash(fs.readFileSync(file)) : null];
+  }));
+}
+
 /** 통합이 바꾸지 않아야 하는 루트의 상태다. */
 const rootState = async project => ({
   head: await oidOf(project, 'HEAD'), branch: await branchOf(project), main: await oidOf(project, 'main'),
-  index: await git(project, 'ls-files', '-s'), status: await git(project, 'status', '--porcelain', '--untracked-files=all'), memory: memoryFiles(project),
+  index: await git(project, 'ls-files', '-s'), status: await git(project, 'status', '--porcelain', '--untracked-files=all'), drafts: await draftsOf(project),
+  memory: memoryFiles(project),
 });
 
 /** 통합 공간과 브랜치를 만들지 않았다. */
@@ -790,6 +801,7 @@ describe('integrate', { concurrency }, () => {
     put(path.join(project, 'src', 'c.js'), 'not committed\n');
     const root = async () => { const { memory, ...rest } = await rootState(project); return rest; };
     const before = await root();
+    assert.deepEqual(Object.keys(before.drafts), ['README.md', 'notes.txt', 'src/c.js']);
     const b = await complete(ctx, 'B');
     const c = await complete(ctx, 'C');
     const first = candidateOf(await start(ctx), 'B');
@@ -1265,6 +1277,7 @@ describe('integrate', { concurrency }, () => {
     await accept(ctx, candidateOf(await start(ctx, { rootWork: work() }), 'A'), { rootWork: work() });
     assert.deepEqual([await git(project, 'ls-files', '-s'), await oidOf(project, 'HEAD'), await branchOf(project), await oidOf(project, 'main')],
       [index, head, 'main', head]);
+    assert.equal(read(path.join(project, 'notes.txt')), 'staged by the user\n');
   });
 
   test('an interrupted request is finished by the same or the next request, and every result lands once', async () => {

@@ -3552,17 +3552,18 @@ function guardMemory(project) {
 }
 
 /**
- * 기록한 배정이 명시 분리 요청의 제안인지 본다. registry에는 요청 방식을 적지 않는다. 기록한 기준 커밋·Task와 제안의 기본 공간으로
- * 명시 분리의 제안 지문을 다시 만들어 기록한 proposalHash와 비교한다. 승인 때 경로나 브랜치를 바꿨어도 제안의 공간은 기본값이다.
+ * 기록한 배정이 이 방식(placement가 없으면 자동 분석)의 제안인지 본다. registry에는 요청 방식을 적지 않는다. 기록한 기준 커밋·Task 항목과
+ * 제안의 기본 공간으로 그 방식의 제안 지문을 다시 만들어 기록한 proposalHash와 비교한다. 기록한 Task 항목이 바뀌었으면 어느 방식의 제안도
+ * 아니다. 승인 때 경로나 브랜치를 바꿨어도 제안의 공간은 기본값이다.
  */
-function proposedSeparately(project, batch) {
+function proposedAs(project, batch, placement) {
   const spaces = batch.spaces.slice(0, -1).map(({ tasks }) => ({ ...proposedSpace(project, batch.batchId, tasks[0].key), tasks }));
-  return batch.proposalHash === proposalHashOf({ ref: batch.baseRef, oid: batch.baseOid }, batch.batchId, 'separate', spaces);
+  return batch.proposalHash === proposalHashOf({ ref: batch.baseRef, oid: batch.baseOid }, batch.batchId, placement, spaces);
 }
 
 /**
  * 기록한 배정이 요청과 같은지 본다(배정 처리 순서 3). 기준 브랜치·커밋, proposalHash, 승인, 공간, Task의 키·Revision·계약 지문과 순서,
- * 요청 방식을 대조한다. 요청 proposal의 선언(쓰기·읽기 범위 등)은 제안을 다시 계산하지 않으므로 proposalHash로만 묶인다.
+ * 요청 방식과 기록한 Task 항목 전체를 대조한다. 요청 proposal의 선언(쓰기·읽기 범위 등)은 제안을 다시 계산하지 않으므로 proposalHash로만 묶인다.
  */
 function sameBatch(project, batch, request) {
   const sameApproval = (a, b) => JSON.stringify(a === null ? null : plainObject(a) ? [Object.keys(a).length, approvalOf(a)] : a) ===
@@ -3583,7 +3584,7 @@ function sameBatch(project, batch, request) {
           item.order === position + 1;
       });
   });
-  return sameSpaces && proposedSeparately(project, batch) === (request.proposal.placement !== undefined);
+  return sameSpaces && proposedAs(project, batch, request.proposal.placement);
 }
 
 /** 결과에 보이는 공간이다. Task는 키만 둔다. */

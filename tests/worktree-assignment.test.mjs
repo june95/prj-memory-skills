@@ -11,7 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const helperSource = path.join(repository, '.agents/skills/memory-execute/references/worktrees.mjs');
 const helperUrl = pathToFileURL(helperSource).href;
-const { assign, propose, inspect, write, status } = await import(helperUrl);
+const { assign, propose, provision, inspect, write, status } = await import(helperUrl);
 
 const id = () => crypto.randomBytes(16).toString('hex');
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
@@ -684,6 +684,37 @@ test('a changed request mode is refused before and after the reservation is reco
   }
 });
 
+test('a recorded batch whose task entry was changed is a conflict for a request of either mode, and an intact one keeps its answer', () => {
+  const damages = [
+    ['writes', item => { item.writes.push('src/z.js'); }], ['reads', item => { item.reads.push('docs/'); }],
+    ['contracts', item => { item.contracts.push('api:z'); }], ['after', item => { item.after.push(T.E.key); }],
+    ['integrationRequired', item => { item.integrationRequired = false; }], ['an unknown key', item => { item.note = 'x'; }],
+  ];
+  for (const [names, mode] of [[['A', 'C'], separate], [['A', 'B'], separate], [['A', 'B'], {}]]) {
+    const project = newProject();
+    const { approved, out } = reserve(project, plan(project, names, mode));
+    const switched = { ...approved, proposal: otherMode(approved.proposal) };
+    const file = path.join(project, '.memory', 'worktrees', 'registry.json');
+    const intact = fs.readFileSync(file);
+    const requests = [approved, switched].flatMap(request => [request, { ...request, operationId: id() }]);
+    for (const [label, change] of damages) {
+      const value = JSON.parse(intact);
+      change(value.batches[0].spaces[0].tasks[0]);
+      fs.writeFileSync(file, JSON.stringify(value, null, 2) + '\n');
+      const before = state(project);
+      for (const request of requests) {
+        const refused = runAssign(project, request);
+        assert.deepEqual([refused.exit, refused.result.status, refused.result.reason], [1, 'blocked', 'batch-conflict'],
+          [names, mode.placement ?? 'automatic', request.proposal.placement ?? 'automatic', label].join(' '));
+      }
+      assert.deepEqual(state(project), before, label);
+    }
+    fs.writeFileSync(file, intact);
+    assert.deepEqual(runAssign(project, approved), out);
+    expectBlocked(runAssign(project, switched), 'batch-conflict');
+  }
+});
+
 test('the root role and a partial, reordered, split or moved table are refused for one separated stream', () => {
   const project = newProject();
   const request = plan(project, ['A', 'C'], separate);
@@ -708,6 +739,11 @@ test('the root role and a partial, reordered, split or moved table are refused f
     const out = variant(value => { value.proposal.placement = placement; });
     assert.deepEqual([out.exit, out.result.status, out.result.reason], [1, 'invalid', 'request'], String(placement));
   }
+  // 요청 방식은 proposal 안에만 둔다.
+  for (const placement of ['separate', null]) {
+    const out = variant(value => { value.placement = placement; });
+    assert.deepEqual([out.exit, out.result.status, out.result.reason], [1, 'invalid', 'request'], 'top level ' + placement);
+  }
   const doubled = assign(['assign', project, requestFile(JSON.stringify(approved).replace('"placement":"separate"', '"placement":"separate","placement":"separate"'))]);
   assert.deepEqual([doubled.exit, doubled.result.status, doubled.result.reason], [1, 'invalid', 'request']);
   assert.deepEqual(state(project), before);
@@ -718,6 +754,18 @@ test('the root role and a partial, reordered, split or moved table are refused f
   assert.deepEqual(out.result.spaces.map(space => space.role), ['root', 'worker', 'integration']);
   assert.deepEqual(runAssign(project, { ...shared, operationId: id() }), out);
   expectBlocked(runAssign(project, { ...shared, proposal: otherMode(shared.proposal) }), 'batch-conflict');
+});
+
+test('a preparation request that names the request mode is refused as malformed and changes nothing', () => {
+  const project = newProject();
+  const request = plan(project, ['A', 'C'], separate);
+  const { out: { result: { fingerprint } } } = reserve(project, request);
+  const before = state(project);
+  for (const placement of ['separate', null]) {
+    const out = provision(['provision', project, requestFile({ version: 1, operationId: id(), batchId: request.proposal.batchId, fingerprint, placement })]);
+    assert.deepEqual([out.exit, out.result.status, out.result.reason], [1, 'invalid', 'request'], String(placement));
+  }
+  assert.deepEqual(state(project), before);
 });
 
 test('a separated stream approved before its task changed, kept a commit intent or met another batch is not reserved', () => {
@@ -1246,6 +1294,29 @@ for (const [label, kill, phase] of firstKillPoints) {
     assert.deepEqual(state(project), kept);
     const next = assign(['assign', project, otherFile]);
     assert.deepEqual([next.result.status, next.result.generation], ['reserved', 1], JSON.stringify(next.result));
+  });
+}
+
+for (const [mode, names] of [['separated', ['A', 'C']], ['automatic', ['A', 'B']]]) {
+  test(`a first ${mode} registration interrupted anywhere refuses the changed mode and is finished once by the same request`, () => {
+    for (const [label, kill] of firstKillPoints) {
+      const project = newProject();
+      const request = plan(project, names, mode === 'separated' ? separate : {});
+      const approved = body(approve(request, ready(project, request)));
+      const file = requestFile(approved);
+      crashAt(project, file, kill);
+      const out = retryAfterCrash(project, requestFile({ ...approved, proposal: otherMode(approved.proposal) }));
+      // journal을 다 쓰기 전이면 되돌리고 다시 확인하다 멈춘다. 그 뒤면 원래 요청을 마친 뒤 다름을 알린다.
+      const recorded = ['journal-prepared', 'applied', 'journal-done'].includes(kill.step);
+      expectBlocked(out, recorded ? 'request-mismatch' : 'proposal-changed');
+      assert.equal(modeOf(project).mode, recorded ? 'root' : 'single', label);
+      assert.deepEqual(leftovers(project), [], label);
+      const done = retryAfterCrash(project, file);
+      assert.deepEqual([done.exit, done.result.status, done.result.generation], [0, 'reserved', 0], label);
+      assert.deepEqual(registryOf(project).batches.map(batch => batch.proposalHash), [request.proposalHash], label);
+      assert.deepEqual(ledgerOf(project).operations.map(item => item.operationId), [request.operationId], label);
+      assert.deepEqual(leftovers(project), [], label);
+    }
   });
 }
 

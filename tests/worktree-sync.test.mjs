@@ -554,6 +554,7 @@ test('the result of one separated task is received once while a busy root keeps 
   put(path.join(project, 'README.md'), 'edited again\n');
   put(path.join(project, 'todo.txt'), 'new file\n');
   const root = () => ['current.md', `${folderOf('D')}/task.md`, 'history/2026-01-01.md'].map(file => fs.readFileSync(path.join(memory, file), 'utf8'))
+    .concat(['README.md', 'todo.txt'].map(file => fs.readFileSync(path.join(project, file), 'utf8')))
     .concat(['rev-parse HEAD', 'ls-files -s', 'for-each-ref refs/heads/main', 'status --porcelain=v1 --untracked-files=all'].map(line => fx.git(project, ...line.split(' '))));
   const before = root();
   const space = pathOf('A');
