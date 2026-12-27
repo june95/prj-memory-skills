@@ -29,6 +29,7 @@ const T = {
   A: task(planX, 'P01-core', 2, 'alpha'),
   B: task(planX, 'P01-core', 3, 'beta'),
   C: task(planX, 'P01-core', 4, 'gamma', { after: 'B' }),
+  D: task(planX, 'P01-core', 5, 'draft', { code: false, policy: 'none' }),
   G: task(planX, 'P02-more', 1, 'ground'),
   F: task(planX, 'P02-more', 2, 'final', { after: 'G' }),
   Y: task(planY, 'P01-core', 2, 'yonder'),
@@ -77,6 +78,7 @@ function taskDoc(name, { commit = null, revision = 1, unchanged = false, plain =
   text = swap(text, /^## Dependencies\n\n.*$/m,
     `## Dependencies\n\n- ${previous ? `[${T[previous].key.taskId}](../${taskFolder(previous)}/task.md)` : '[]'}`);
   const passed = pick('passed', 'pending'), skipped = pick('skipped', 'pending');
+  const noCommit = T[name].policy === 'none' ? '변경을 커밋하지 않기로 했다.' : '바꿀 파일이 없어 커밋하지 않았다.';
   const rows = [
     '| reference | 해당 없음 | 조사 근거가 이미 있음 | skipped | 없음 |',
     `| design-guide-update | 필수 | 정본 계약 반영 | ${passed} | ${pick('[설계 반영](./design-guide-update.md)', '없음')} |`,
@@ -88,7 +90,7 @@ function taskDoc(name, { commit = null, revision = 1, unchanged = false, plain =
     `| guide-update | 필요 시 | 공유 안내 영향 | ${skipped} | ${pick('영향 없음', '없음')} |`,
     '| refactor | 해당 없음 | 정리 요청 없음 | skipped | 없음 |',
     `| commit-check | 필수 | Git 변경 | ${passed} | ${pick('[Completion Check](#completion-check). ready', '없음')} |`,
-    unchanged ? '| commit | 필요 시 | 바꿀 파일이 없어 커밋하지 않았다. | skipped | 없음 |'
+    unchanged ? `| commit | 필요 시 | ${noCommit} | skipped | 없음 |`
       : `| commit | 필요 시 | auto 정책과 실제 변경 | ${passed} | ${pick('[커밋](./commit.md)', '없음')} |`,
   ];
   text = swap(text, /(\| Stage \| Applicability \| Reason \/ Trigger \| Status \| Evidence \|\n\|[^\n]*\n)(?:\|[^\n]*\n)+/,
@@ -150,8 +152,10 @@ const runnerSource = [
   'childProcess.spawnSync = (file, list, options) => { calls.push(list); return spawnSync(file, list, options); };',
   'syncBuiltinESMExports();',
   'const helper = await import(helperUrl);',
+  'let reads = 0;',
   '// 읽는 도중의 변경은 다른 프로세스가 한 것으로 친다. 그동안만 쓰기를 푼다.',
   'const onStep = () => {',
+  '  reads++;',
   '  if (!changes.length) return;',
   '  const [file, text] = changes.shift();',
   '  Object.assign(fs, kept);',
@@ -159,7 +163,7 @@ const runnerSource = [
   '  finally { Object.assign(fs, guards); }',
   '};',
   'const out = helper.progress(args, { onStep });',
-  'process.stdout.write(JSON.stringify({ ...out, calls, writes }));',
+  'process.stdout.write(JSON.stringify({ ...out, calls, writes, reads }));',
 ].join('\n');
 
 function isolatedEnv(globalConfig) {
@@ -678,6 +682,20 @@ describe('progress', { concurrency }, () => {
     assert.deepEqual([found.plan, found.of('B'), found.rows.B.promoted], [['2/2', '2/2'], ['done', 'integrated'], true]);
   });
 
+  test('collection adds an uncommitted change to the total despite its original assignment', async () => {
+    const ctx = await setup(['A', 'D'], ['A', 'D']), { project } = ctx;
+    await complete(ctx, 'A');
+    await integrateTask(ctx, 'A');
+    // D는 통합이 필요 없다고 배정했지만 변경을 남긴 채 커밋하지 않기로 했다.
+    put(path.join(ctx.pathOf('D'), T.D.writes[0]), '// draft\n');
+    await complete(ctx, 'D', { upto: 'result' });
+    const before = await counted(project);
+    assert.deepEqual([before.plan, before.of('D')], [['1/2', '1/1'], ['uncollected', 'not-required']]);
+    await collect(ctx, 'D');
+    const after = await counted(project);
+    assert.deepEqual([after.plan, after.of('D')], [['2/2', '1/2'], ['done', 'held no-commit']]);
+  });
+
   test('a change kept without a commit still needs integration', async () => {
     const ctx = await setup(['A', 'N'], ['A', 'N']), { project } = ctx;
     await complete(ctx, 'N', { code: false });
@@ -788,6 +806,65 @@ describe('progress', { concurrency }, () => {
       assert.deepEqual([found.batches[0].baseRef, codes(found.batches[0].reasons).length], [null, 1]);
     });
     assert.deepEqual(await shownIssues(), ['listed', '0/2', []]);
+  });
+
+  test('decision files at the top and two levels below trigger a retry on change', async () => {
+    const { project } = await setup(['A', 'B'], ['A', 'B']);
+    for (const name of ['top.md', 'area/one.md', 'area/group/two.md']) {
+      const file = path.join(project, '.memory', 'decisions', name);
+      put(file, '# 결정\n');
+      const once = await watched(project, { changes: [[file, null]] });
+      assert.deepEqual([once.exit, once.result.status, once.reads], [0, 'listed', 2], name);
+      assert.deepEqual(ratios(once.result.plan), ['0/2', '0/2'], name);
+      const twice = await watched(project, { changes: [[file, null], [file, null]] });
+      assert.deepEqual([twice.reads, stopped(twice), twice.result.phases], [2, [1, 'changed', 'changed', null, 0], []], name);
+    }
+  });
+
+  test('a reserved worker is ignored even when Git lists its path', async () => {
+    const ctx = await setup(['A', 'B'], ['A', 'B'], { prepare: false }), { project } = ctx, space = ctx.pathOf('A');
+    // Git 목록 조건만 충족한다. 이 경로에 작업 트리를 만들어도 배정은 아직 reserved다.
+    await git(project, 'worktree', 'add', '-q', '--detach', space, 'main');
+    const file = path.join(space, '.memory', 'decisions', 'note.md');
+    put(file, '# 결정\n');
+    const out = await watched(project, { changes: [[file, null], [file, null]] });
+    assert.deepEqual([out.exit, out.result.status, out.reads, read(file)], [0, 'listed', 1, '# 결정\n\n']);
+    assert.equal(out.result.spaces.find(item => item.path === space).state, 'reserved');
+  });
+
+  test('a prepared worker is ignored after Git stops listing its path', async () => {
+    const ctx = await setup(['A', 'B'], ['A', 'B']), { project } = ctx, space = ctx.pathOf('A');
+    const file = path.join(space, '.memory', 'decisions', 'note.md');
+    put(file, '# 결정\n');
+    const changes = [[file, null], [file, null]];
+    assert.deepEqual(stopped(await watched(project, { changes })), [1, 'changed', 'changed', null, 0]);
+    // registry는 prepared인 원래 경로를 가리킨다. 그 자리에 같은 파일이 있어도 Git 목록에서는 빠졌다.
+    await git(project, 'worktree', 'move', space, `${space}-moved`);
+    put(file, '# 결정\n');
+    const out = await watched(project, { changes });
+    assert.deepEqual([out.exit, out.result.status, out.reads, read(file)], [0, 'listed', 1, '# 결정\n\n']);
+    assert.equal(out.result.spaces.find(item => item.path === space).state, 'prepared');
+  });
+
+  test('changes below a linked memory or phases directory are ignored', async t => {
+    const ctx = await setup(['A', 'B'], ['A', 'B']), { project } = ctx;
+    const phases = path.join(ctx.pathOf('A'), '.memory', 'phases'), memory = path.join(ctx.pathOf('B'), '.memory');
+    // Plan 폴더를 나열할 때와 current.md를 직접 확인할 때 모두 상위 폴더의 링크를 거부해야 한다.
+    for (const [folder, file] of [[phases, taskFile(ctx.pathOf('A'), 'A')], [memory, path.join(memory, 'current.md')]]) {
+      const before = await watched(project, { changes: [[file, null], [file, null]] });
+      assert.deepEqual(stopped(before), [1, 'changed', 'changed', null, 0], file);
+      const outside = path.join(fx.base, `moved-${path.basename(folder)}`);
+      fs.renameSync(folder, outside);
+      try { fs.symlinkSync(outside, folder, process.platform === 'win32' ? 'junction' : 'dir'); }
+      catch (error) {
+        if (['EPERM', 'EACCES', 'ENOTSUP'].includes(error.code)) return t.skip(`directory link: ${error.code}`);
+        throw error;
+      }
+      const target = path.join(outside, path.relative(folder, file)), original = read(target);
+      const out = await watched(project, { changes: [[target, null], [target, null]] });
+      assert.deepEqual([out.exit, out.result.status, out.reads], [0, 'listed', 1], file);
+      assert.equal(read(target), original + '\n');
+    }
   });
 
   test('a changing or half written record gives no numbers', async () => {
