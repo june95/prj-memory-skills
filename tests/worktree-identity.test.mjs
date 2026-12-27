@@ -2444,7 +2444,7 @@ test('single-skill installs carry the same helper and give the same answers with
   for (const relative of metadata.sourceFiles) write(path.join(source, '.agents/skills', relative), fs.readFileSync(path.join(repository, '.agents/skills', relative)));
   const { outputRoot } = buildSkills({ repoRoot: source });
   const publicNames = fs.readdirSync(outputRoot, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name).sort();
-  assert.equal(publicNames.length, 14);
+  assert.equal(publicNames.length, 15);
   assert(publicNames.every(name => name.startsWith('prj-') && !name.includes('worktree')));
 
   const helpers = {};

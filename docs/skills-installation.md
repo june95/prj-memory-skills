@@ -1,6 +1,6 @@
 # skills CLI 설치 안내
 
-공식 배포 저장소는 `june95/prj-memory-skills`다. 이전 주소는 `june95/grill-us`다. skills CLI로 `skills/`에 배포된 `prj-*` 스킬 14개 중 필요한 항목을 선택한다.
+공식 배포 저장소는 `june95/prj-memory-skills`다. 이전 주소는 `june95/grill-us`다. skills CLI로 `skills/`에 배포된 `prj-*` 스킬 15개 중 필요한 항목을 선택한다.
 
 ## 설치
 
@@ -19,9 +19,37 @@ npx skills@latest add june95/prj-memory-skills --skill prj-memory-explain -a cod
 npx skills@latest add june95/prj-memory-skills --skill prj-memory-explain -a claude-code
 ```
 
-공식 항목은 `prj-grill-me`, `prj-memory-intake`, `prj-memory-plan`, `prj-memory-execute`, `prj-memory-review`, `prj-memory-explain`, `prj-memory-tidy`, `prj-memory-wiki`, `prj-page-capture`, `prj-visualize`, `prj-frontend-implementation`, `prj-backend-implementation`, `prj-tester`, `prj-release-tester`의 14개다. 필요한 공통 문서는 각 스킬 안에 포함하며 다른 스킬 등록을 자동 설치하지 않는다. 후속 작업에 다른 항목이 필요하면 해당 이름을 안내한다.
+공식 항목은 `prj-grill-me`, `prj-memory-intake`, `prj-memory-plan`, `prj-memory-execute`, `prj-memory-review`, `prj-memory-explain`, `prj-memory-tidy`, `prj-memory-wiki`, `prj-page-capture`, `prj-visualize`, `prj-frontend-implementation`, `prj-backend-implementation`, `prj-tester`, `prj-release-tester`, `prj-skill-audit`의 15개다. 필요한 공통 문서는 각 스킬 안에 포함하며 다른 스킬 등록을 자동 설치하지 않는다. 후속 작업에 다른 항목이 필요하면 해당 이름을 안내한다.
 
 Codex에서는 `$prj-memory-explain`, Claude Code에서는 `/prj-memory-explain`처럼 선택한다. 스킬/참고 문서가 있는 위치와 작업 프로젝트를 구분하고 `.memory`는 원래 사용자 프로젝트에 보존한다.
+
+## 스킬 검사
+
+`prj-skill-audit`는 사용자가 요청한 스킬을 설치 전이나 설치 후에 검사한다. 알려진 지표와 정해진 위험 행동 패턴만 판단하므로 통과가 안전 보증은 아니다. 설치만으로 검사가 시작되지 않고, 검사는 대상의 코드를 실행하거나 설치·삭제·수정하지 않는다.
+
+```sh
+npx skills@latest add june95/prj-memory-skills --skill prj-skill-audit -a codex
+npx skills@latest add june95/prj-memory-skills --skill prj-skill-audit -a claude-code
+```
+
+다음처럼 요청한다. 대상이나 범위가 모호하면 필요한 선택만 한 번에 하나씩 확인한다.
+
+- "이 로컬 폴더를 설치 전에 검사해 줘."
+- "이 공개 GitHub 저장소의 특정 경로를 검사해 줘."
+- "이 프로젝트에 설치한 스킬과 출처를 확인해 줘."
+- "전역 스킬과 Windows 실행 흔적도 확인해 줘."
+
+Windows 실행 흔적은 명시 요청한 때만 현재 사용자 권한으로 읽으며 설정을 켜거나 바꾸지 않는다. 실행에는 Node.js 22.20 이상이 필요하다.
+
+### 첫 실행 전 지문 대조
+
+검사기는 실행 코드다. 처음 실행하기 전과 업데이트한 뒤에는 설치 폴더의 링크를 확인하고 신뢰하는 공개 커밋의 파일 지문과 대조한다.
+
+1. 신뢰하는 커밋을 정하고 그 커밋의 `skills/build.json`을 저장소에서 직접 확인한다. `files`에서 경로가 `prj-skill-audit/`로 시작하는 7개 항목의 `sha256`이 기준값이다.
+2. [스킬 지침의 실행 전 신뢰 확인](../.agents/skills/skill-audit/SKILL.md#실행-전-신뢰-확인)에 있는 확인 명령 중 운영체제에 맞는 하나를 실행한다. 링크를 해소한 실제 폴더를 내고, 링크·재분석 지점·하드 링크가 있으면 `link` 줄만 낸 뒤 어떤 파일도 해시하지 않고 실패한다. 없으면 각 파일의 SHA-256이 나온다. 경로는 그 지침의 작은따옴표 규칙대로만 넣는다.
+3. 명령이 오류 없이 끝나고, `link` 줄이 없고, 파일이 그 7개뿐이며 지문이 모두 같을 때만 실행한다. 아니거나, 기준 커밋을 확인할 수 없거나, 설치 출처가 의심되면 그 사본으로 실행하지 않는다.
+
+실행에는 PATH의 `node` 대신 신뢰한 Node의 절대 경로를 쓰며, 명령은 [스킬 지침의 실행](../.agents/skills/skill-audit/SKILL.md#실행)을 따른다. 검사기도 모듈을 불러오기 직전에 폴더가 진입점을 로드한 그 폴더가 아니거나(그 안의 파일은 읽지 않는다), 링크·재분석 지점·하드 링크가 있거나, 모듈 지문이 로드할 때와 다르면 모듈을 불러오지 않고 `untrustedInstall`로 끝난다. 확인 직후의 순간 변경은 막지 못하며 위 대조를 대신하지 않는다.
 
 ## 목록·제거·업데이트
 

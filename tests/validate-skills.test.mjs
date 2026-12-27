@@ -940,7 +940,7 @@ test('plan and phase summaries reject stale states, missing rows and duplicate f
   for (const [file, mutate, expected] of [
     [examplePhaseRelative, s => s.replace('| T01 | pending |', '| T01 | done |'), /Phase의 Task ID\/상태/],
     [examplePhaseRelative, s => s.replace('- done: 0/2', '- done: 1/2'), /Phase done 집계/],
-    [examplePhaseRelative, s => s.replace(/^\| T01 \|.*\n/m, ''), /Phase 표의 Task 누락/],
+    [examplePhaseRelative, s => s.replace(/^\| T01 \|.*\r?\n/m, ''), /Phase 표의 Task 누락/],
     [examplePlanRelative, s => s.replace('| P01 | pending |', '| P01 | done |'), /Plan의 Phase ID\/상태/],
     [examplePlanRelative, s => s.replace('- Status: pending', '- Status: pending\n- Status: done'), /중복 필드: Status/],
     ['examples/current.md', s => s.replace('./plans/2026-08-22-product-api.md', './plans/other.md'), /Current Active Plan/]

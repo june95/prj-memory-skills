@@ -1150,7 +1150,9 @@ export function main({ root = projectRoot, runRegressionTests = true } = {}) {
   root = path.resolve(root);
   let failed = false;
   if (runRegressionTests) {
-    const suite = spawnSync(process.execPath, ['--test', ...['validate-skills', 'build-skills', 'repository-skills', 'skills-install', 'skill-routing']
+    const suite = spawnSync(process.execPath, ['--test', ...['validate-skills', 'build-skills', 'repository-skills', 'skills-install', 'skill-routing',
+      // 스킬 검사기의 오프라인 회귀(가짜 원격·OS 응답)다.
+      'skill-audit-core', 'skill-audit-rules', 'skill-audit-github', 'skill-audit-installed', 'skill-audit-windows', 'skill-audit-delivery']
       .map(name => path.join(projectRoot, 'tests', name + '.test.mjs'))],
       // 독립 문서/checkout 소유권과 실제 npx 통합 검사를 포함한다. native 모델 호출은 별도 수동 gate다.
       { cwd: projectRoot, encoding: 'utf8', timeout: 900000, maxBuffer: 8 * 1024 * 1024 });
