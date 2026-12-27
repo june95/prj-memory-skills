@@ -1276,7 +1276,7 @@ describe('promote', { concurrency }, () => {
     // 이 검사가 없던 도우미다. 옆의 모듈과 함께 둔다.
     const folder = path.join(fx.base, 'older'), helper = path.join(folder, 'worktrees.mjs');
     put(helper, swap(read(helperSource), '!branchName(base) || hiddenText.test(base) ||', '!branchName(base) ||'));
-    fs.copyFileSync(path.join(references, 'append-history.mjs'), path.join(folder, 'append-history.mjs'));
+    for (const file of ['append-history.mjs', 'working-files.mjs']) fs.copyFileSync(path.join(references, file), path.join(folder, file));
     const ctx = await integrated(['A'], { rest: ['B'], base: 'ma\u200bin', helper });
     await applied(ctx, await verified(ctx));
     const again = await cli(['assign', ctx.project, requestFile(ctx.request)]);

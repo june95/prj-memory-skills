@@ -189,6 +189,13 @@ function requireMountBoundary(folder) {
   if (hasMountBoundary(folder, mounts)) throw new Refused('mounted path is inside the cleanup scope');
 }
 
+/** 무쓰기 점검에서 순회 전에 마운트 경계를 확인한다. Windows는 각 항목에서 재분석 지점을 거를 속성도 돌려준다. */
+export function treeAttributes(folder) {
+  if (windows) return windowsInfo([], folder).attributes;
+  requireMountBoundary(folder);
+  return null;
+}
+
 function tempDirectory(project) {
   const info = windows ? windowsInfo([project], undefined, true) : null;
   const configured = path.resolve(info ? info.temp : os.tmpdir());

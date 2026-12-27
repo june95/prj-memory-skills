@@ -256,6 +256,8 @@ ready 판정과 staged 내용 확인 후, 커밋하기 전에 다음 두 가지�
 
 ## Working File Cleanup
 
+관리 중인 Git 워크트리와 그 안의 로컬 기록은 이 절에서 지우는 임시 사본에 해당하지 않는다. 작업용·통합용 공간의 보존 여부와 예상 확보 용량은 루트에서 [읽기 전용으로 점검](worktrees.md#retention)한다. Task 완료나 임시 폴더 소유 표시만으로 워크트리 정리를 승인하지 않는다.
+
 Task를 완료 처리할 때 확인된 소유 작업 항목과 이 Task의 OS 임시 소유 폴더만 정리하고 결과를 남긴다. 보호 항목과 미확인 항목은 그대로 둔다. 기록 md와 인용 증거의 정의는 [Working Files](conventions.md#working-files)를 따른다.
 
 - 시점: 전체 Task 실행에서 성공 commit을 확인했거나 커밋 없는 완료를 판정한 뒤, Task done을 기록하기 전에 한다.

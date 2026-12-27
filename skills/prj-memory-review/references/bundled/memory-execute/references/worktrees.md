@@ -1731,6 +1731,8 @@ node "<이 문서가 있는 디렉터리>/worktrees.mjs" integrate "<프로젝�
 
 ### 통합 결과
 
+통합을 마치고 공간 정리를 제안할 때는 루트에서 [정리 후보 조회](#정리-후보-조회)를 한다. 기준 브랜치에 반영하기 전에는 통합만으로 적격이 되지 않는다.
+
 출력은 JSON 하나 `{"status","reasons","operation","candidate","results","batches"}`다. 기록 원문은 옮기지 않는다.
 
 | 키 | 값 |
@@ -2018,6 +2020,8 @@ node -e "process.env.NoDefaultCurrentDirectoryInExePath = 1; for (const line of 
 
 ### 반영 결과
 
+반영 뒤에는 루트의 [정리 후보 조회](#정리-후보-조회)로 작업용과 통합용 공간의 보존 여부를 함께 안내한다. 반영 승인은 정리 동의가 아니다.
+
 출력은 JSON 하나 `{"status","reasons","operation","promotion","tasks"}`다. 기록 원문은 옮기지 않는다.
 
 | 키 | 값 |
@@ -2224,3 +2228,52 @@ node "<이 문서가 있는 디렉터리>/worktrees.mjs" progress "<루트 프�
 ```
 
 이 예에서 P01-T02의 커밋만 통합됐으므로 통합률의 분모는 코드 Task 셋이다.
+
+## Retention
+
+### 정리 후보 조회
+
+[통합](#integration)이나 [기준 브랜치 반영](#promotion)을 마치고 정리할 공간을 제안할 때와 [메모리 점검](../../memory-tidy/guide.md#inspect)에서 같은 조회를 쓴다. [Git 조회 전제](#git-조회-전제)를 확인한 뒤 관리 루트에서 실행한다. 묶음 ID를 생략하면 전체 배정을 본다. 루트 이외의 공간에서 다른 공간을 대신 점검하지 않는다.
+
+```text
+node "<이 문서가 있는 디렉터리>/worktrees.mjs" preview "<관리 루트의 실제 절대 경로>" [<batchId>]
+```
+
+조회는 읽기만 한다. 잠금·세션을 만들거나 풀지 않고 수집·복구·프로젝트 시험 실행·통합·삭제를 하지 않는다. 파일, 기록, Git 설정과 브랜치도 바꾸지 않는다. 작업 트리의 삭제, 등록 해제와 브랜치 삭제는 각각 별개다. **목록을 받거나 번호를 고르는 것만으로 아무것도 지우지 않는다.** 관리 중인 공간은 [작업 파일 정리](commit-check.md#working-file-cleanup)로 지우지 않는다.
+
+### 보존 판정
+
+1. [신원](#identity)과 [배정 승인 지문](#배정-기록)을 확인한다. 등록 세대와 경로·브랜치·역할을 기준으로 Git 작업 목록과 실제 작업 폴더, 관리 폴더와 신원 기록이 모두 일치해야 한다. 준비되지 않았거나 이미 다른 경로·브랜치라면 보류한다. 루트는 후보가 아니다. 등록 밖 작업 트리는 경로나 내용을 조사하지 않고 개수만 알린다.
+2. 쓰기 잠금과 이양 흔적, 진행 중인 journal, 실행 세션, 미해결 커밋 의도나 Git의 잠금·중단 표시가 있으면 보류한다. 세션 중에도 다른 쓰기가 마지막 journal을 바꿀 수 있다. 작업용 공간에 journal이나 적용 원장이 남았으면 마지막 쓰기가 `session-end`이고 세션 파일의 삭제, 원장 지문과 마지막 요청 ID가 모두 맞아야 종료로 본다. 종료 뒤 다른 쓰기가 있어 이 근거를 확인할 수 없어도 `session-unknown`으로 보류한다. 점검을 통과시키기 위해 기록을 지우거나 새 세션을 만들지 않는다. 세션이 남았거나 상태를 확인할 수 없으면 끝난 것으로 추측하지 않는다. 끝나지 않은 통합·반영이나 통합 후 기준 이력에서 빠진 변경이 있는 묶음도 보류한다.
+3. 작업용은 배정 순서의 **모든** Task를 확인한다. 후속 작업이 남았거나, 루트와 작업 공간의 완료·계약·커밋이 어긋나거나, 대기 결과가 있으면 보류한다. 출처에서 [결과 기록](#result)을 다시 계산해 outbox 및 [수신 기록](#수신-기록)에 대조한다. 실제 루트 기록과 보고서·인용 증거의 파일별 지문, 이관한 이력의 번호·출처와 본문도 확인한다. 작업 공간의 자료와 루트 사본은 서로 다른 파일이어야 한다. 변경이 없는 조사도 같은 보존 검사를 거친다. 변경을 커밋하지 않기로 한 완료는 통합 불필요로 간주하지 않는다.
+4. 필요한 커밋은 검증한 통합 결과와 승인된 반영 기록, 그 검증 근거 파일 및 실제 통합·기준 이력에서 확인한다. 브랜치에 따로 더한 커밋, 지금 기준 브랜치에서 사라진 커밋을 확인한다. 통합용은 검증한 최종 통합 위치까지 반영됐고 묶음에 더 통합하거나 재시도할 작업이 없어야 한다. 한 작업 공간이 끝나도 통합 공간은 다른 작업에 필요할 수 있다.
+5. index, 추적 파일의 실제 내용, 미추적·무시 파일과 로컬 `.memory`를 함께 본다. Git에서 변경이 보이지 않아도 보존할 자료가 있을 수 있다. 신원·준비·완료한 쓰기의 관리 기록, 준비 당시의 사본, 이관이 확인된 자료, 다시 만들 수 있는 비활성 위치만 구분해 인정한다. 별도 메모, 미이관 증거, 용도를 확인할 수 없는 캐시·환경 파일이나 폴더는 보존한다. 링크·junction·재분석 지점과 마운트는 따라가지 않으며, 중첩 저장소·장치 경계·판독 실패도 보류한다.
+6. 루트의 `.memory`와 각 공간을 열기 전에 장치 경계를 확인한다. 루트 Plan·Phase·결정과 `project.md`를 포함한 기록·경로·Git 상태에서 조회 도중 변경을 감지하면 그 결과로 제안하지 않는다. 잠금이 없는 한 시점의 관찰이므로 이후 작업 전에 다시 조회한다. 변경됐다가 돌아온 값이나 로컬 행위자가 위조한 기록까지 보증하지 않는다. 보류를 풀려고 사용자 파일을 옮기거나 기록을 덮어쓰지 않는다.
+
+### 후보표와 예상 용량
+
+결과는 JSON 한 개다. `listed`는 조회 성공이며 보류 행도 들어 있다. `not-managed`는 제어 폴더가 없어 기존 점검만 하는 경우다(둘 다 exit 0). `blocked`는 범위·신원·기록 확인 실패, `changed`는 조회 중 변경이다(exit 1). 인자·실행 오류는 `error`다(exit 2). `listed`가 아니면 후보 없이 사유와 재확인할 조건만 알린다.
+
+- `rootId`, `generation`, `rows`, `unregisteredCount`와 `totals`를 읽는다. `number`는 전체 등록 순서에서 1부터 시작하며 묶음을 골라도 바뀌지 않는다. 각 행의 `batchId`, `workspaceId`, `role`, 실제 `path`, `branch`, `head`, `eligible`, `reasons`, `estimateBytes`, `snapshotHash`, `preapproved`를 함께 본다. 확인하지 못했거나 노출하기 부적합한 위치 값은 null이다. 보류는 사유 코드를 사용자 언어로 풀어 안내한다. 개인 파일명과 내용, 인증 정보, 동의 원문을 표시하지 않는다.
+- `eligible: true`인 행만 제안한다. 기본은 보고한 번호나 경로를 사용자가 지정해 한꺼번에 승인하는 방식이다. `preapproved`는 배정 때 일회용으로 지정하고 해당 공간의 자동 정리에 별도 동의한 경우다. 두 경우를 구분하고 보류 조건은 똑같이 적용한다. 지문은 대상·등록 세대·실제 파일 상태·이관·통합·기준 반영 근거를 묶은 SHA-256이다. 지문이나 번호 자체는 동의가 아니다.
+- `estimateBytes`는 공간 안에서만 사라질 일반 파일의 논리 크기(바이트)다. 공통 Git 객체와 관리 폴더, 하드링크 등 공유 파일을 제외한다. 링크·장치 경계나 미확인 때문에 셀 수 없으면 null이다. `totals`의 `eligible`과 `held`는 행 수, `unmeasured`는 그중 측정하지 못한 행 수다. `totals.estimateBytes`에는 적격인 행만 중복 없이 더한다. 보류 중인 수치와 측정 불가를 0바이트로 보고하지 않는다. 압축·희소 파일·할당 단위·공유 블록 등으로 실제 회수량은 다를 수 있다.
+
+### 보류 사유 읽기
+
+| 대표 코드 | 확인할 사항 |
+| :--- | :--- |
+| `root` · `not-prepared` · `workspace-not-listed` | 루트 자체이거나 아직 준비되지 않았거나 Git 작업 목록에 없다. 다른 폴더로 추정하지 않는다 |
+| `approval-mismatch` · `assignment-changed` · `identity-mismatch` · `git-identity` · `path-changed` · `branch-changed` | 승인한 배정표와 실제 폴더·양방향 Git 연결·신원·브랜치를 확인한다 |
+| `writer-lock` · `journal-conflict` · `session-active` · `session-unknown` · `intent-open` · `git-busy` | 쓰기·세션·커밋·Git 작업이 끝났는지 확인한다. 조회가 이를 복구하지 않는다 |
+| `task-open` · `work-remaining` · `result-pending` · `no-commit` | 후속 작업, 최신 결과의 수집 여부, 커밋하지 않은 변경을 확인한다 |
+| `receipt-missing` · `receipt-mismatch` · `evidence-missing` · `copy-not-independent` · `completion-mismatch` · `history-mismatch` | 양쪽 Task와 수신 기록, 해당 보고·증거 및 이관한 이력 본문을 대조한다 |
+| `attempt-active` · `integration-pending` · `integration-missing` · `integration-mismatch` · `position-changed` | 통합 시도와 검증 결과, 통합 위치가 일치하는지 확인한다 |
+| `verification-missing` · `promotion-missing` · `promotion-mismatch` · `not-promoted` · `extra-commit` | 승인 당시의 결과와 검증 근거, 실제 기준 브랜치 이력, 별도로 더한 커밋을 확인한다 |
+| `index-changed` · `index-unsafe` · `tracked-changed` · `untracked-files` · `ignored-files` | index와 작업 트리, Git에서 보이지 않는 파일까지 보존한다 |
+| `memory-unpreserved` · `history-unpreserved` · `current-unpreserved` · `seed-mismatch` · `unknown-directory` | 처음 복사한 자료 또는 이관·재현할 수 있는 기록으로 확인하지 못했다. 개인 자료가 있는지 확인한다 |
+| `boundary-unknown` · `link-or-mount` · `nested-repository` · `size-limit` | 경로·장치 경계를 확인하지 못했거나 항목 수 또는 합계 한도를 넘었다. 추정하지 않는다 |
+
+- 반영 뒤 루트가 다른 브랜치로 전환됐어도 승인표의 지문은 당시 기준 브랜치를 열었던 루트 경로와 대조할 수 있다. 지금 확인 가능한 경로나 열지 않은 상태로 승인 지문을 재구성할 수 없으면 보류한다.
+- 작업용 current는 활성 Task가 없고, 남은 줄을 이관한 마지막 완료와 정해진 위치·상태 값으로 설명할 수 있어야 한다. 개인 메모나 추가 보류 줄은 보존한다. 통합용은 준비한 신원과 비활성 current가 그대로여야 한다.
+- 외부 변환 필터를 실행하지 않고 일반 파일 바이트를 커밋의 blob과 비교한다. 줄바꿈이나 필터로 바뀐 파일, 분할 index 흔적(`split-index`), 불완전한 이력(`history-uncertain`)은 보수적으로 보류한다. 분할 index는 조회만으로도 Git이 공유 파일 시각을 갱신할 수 있다.
+- 항목 한도는 한 트리에 파일과 폴더 합계 250,000개다. 크기는 안전하게 표현할 수 있는 정수 범위에서만 합산한다. Linux와 macOS에서는 마운트 목록을, Windows에서는 재분석 지점 속성을 확인한다. 다른 환경이나 판독에 실패한 항목은 미확인으로 보존한다. 그 밖의 사유는 해당 판별·수집·통합·반영 절의 같은 코드로 확인한다.

@@ -40,9 +40,13 @@ description: Audit an existing .memory for nonstandard or unreferenced files, li
 
 완료 정리 보고에 소유 미확인으로 남긴 항목이 있으면 대상 경로와 보존 이유를 읽기 전용으로 확인한다. 위치·미인용 여부·완료 Task 상태만으로 정리 가능으로 표시하지 않는다. 보고에 있는 정확한 경로와 현재 항목을 대조하고, 사용자가 둔 파일인지 불명확하면 확인 필요로 표시한다. 새 작업 기록이나 삭제 승인을 만들지 않는다.
 
-점검은 확인한 worktree의 `.memory`에 한정한다. 현재 root가 linked worktree이며 그 안에 기록이 있으면, worktree 삭제 시 기록도 사라지므로 [보존 여부 확인](../memory-execute/references/project-profile.md#skill-installation-and-workspace)을 점검 보고에 덧붙인다. 추적 파일과 공유 예외는 [추적 메모리 보호](../memory-execute/references/conventions.md#tracked-memory-guard)에 따라 읽기 전용으로 확인한다. 미선언 경로는 정리 대상에서 제외하고 선택지와 영향을 보고한다.
+일반 점검은 확인한 worktree의 `.memory`에 한정한다. 현재 root가 linked worktree이며 그 안에 기록이 있으면, worktree 삭제 시 기록도 사라지므로 [보존 여부 확인](../memory-execute/references/project-profile.md#skill-installation-and-workspace)을 점검 보고에 덧붙인다. 추적 파일과 공유 예외는 [추적 메모리 보호](../memory-execute/references/conventions.md#tracked-memory-guard)에 따라 읽기 전용으로 확인한다. 미선언 경로는 정리 대상에서 제외하고 선택지와 영향을 보고한다.
 
 Task의 done 판정은 task.md Status 값이 정확히 `done`인 경우다. 2·9·10번의 완료 조건과 7번의 미해결 여부에도 이 판정을 적용한다. 코드 표기로 감싼 enum을 읽는 아래 규칙은 8번 상태 칸 점검에 적용한다.
+
+### 관리 워크트리 점검
+
+병렬 작업을 관리하는 루트에서는 기존 1~12번과 별도로 [정리 후보 조회](../memory-execute/references/worktrees.md#정리-후보-조회)를 한다. 확인한 배정 범위에만 이 절차를 쓴다. 하위 공간에서는 루트에서 조회할 수 있다고 안내한다. 제어 폴더가 없으면 기존 점검만 한다. 판별이 막히면 다른 공간을 직접 열거나 그 경로를 일반 정리 목록에 넣지 않는다.
 
 ### 점검 항목
 
@@ -96,9 +100,12 @@ Task의 done 판정은 task.md Status 값이 정확히 `done`인 경우다. 2·9
 - 8번에서 뺀 과거 형식 Task는 상태 칸, Verdict, Validation Map의 점검마다 제외 건수를 한 줄로 남긴다. 제외된 Task의 목록은 다시 올리지 않는다.
 - 항목이 많으면 상위 몇 개와 나머지 개수, 묶음 경로로 줄인다. 생략한 범위를 밝힌다.
 - 7·8·11번은 사실만 적는다. 8번의 상태 불일치·보류 줄·중복 번호에는 정리 후보 번호를 붙이지 않는다. 상태 수정은 `prj-memory-execute`로, 완료 기록의 Verdict·map·상태 칸 불일치는 [이미 done인 Task](../memory-execute/references/conventions.md#이미-done인-task)로 안내한다. 11번의 빠진 완료 기록은 그 Task를 지정한 `prj-memory-execute` 요청으로 안내하며, execute는 [done 뒤 완료 처리 중단](../memory-execute/references/resume.md#done-뒤-완료-처리-중단)대로 기록만 남긴다.
-- 6번에 해당하면 아래 current 압축을 안내한다. 점검 중에는 압축하지 않는다.
+- 6번에 해당하면 아래 current 압축을 안내한다.
+- 관리 워크트리는 [후보표](../memory-execute/references/worktrees.md#후보표와-예상-용량)를 별도로 제시한다. 번호는 W1, W2처럼 표시한다. 실제 경로·역할·브랜치·HEAD와 공간 ID, 등록 세대, 지문, 예상 바이트, 보류 사유와 일회용 사전 동의 여부를 구분한다. 적격 행만 합산하고 측정하지 못한 범위와 실제 회수량의 차이를 밝힌다. 점검 중에는 압축하지 않는다.
 
 ## Clean
+
+워크트리 표의 번호와 경로는 아래 일반 정리의 승인 대상으로 받지 않는다. 이 점검은 워크트리·브랜치나 그 안의 기록을 지우지 않는다.
 
 정리는 점검 목록에서 사용자가 번호·경로 단위로 명시 승인한 항목만 지운다.
 
@@ -173,7 +180,7 @@ Task의 done 판정은 task.md Status 값이 정확히 `done`인 경우다. 2·9
 
 [Reporting](../memory-execute/references/conventions.md#reporting)의 의미 보존 기준을 따른다.
 
-- 점검: 위 점검 보고 형식이다.
+- 점검: 위 점검 보고와 해당할 때 [관리 워크트리 점검](#관리-워크트리-점검) 결과를 함께 알린다.
 - 정리: 지운 것(경로·개수·용량), 9번 항목으로 끊긴 링크, 남긴 것과 이유, 실패, history 기록 위치를 적는다.
 - current 압축: 전후 줄 수, 옮긴 항목 수, 원문 기록 위치를 적는다.
 - 확인하지 못한 범위(권한 없음, 읽기 실패, 생략한 항목)를 숨기지 않는다.

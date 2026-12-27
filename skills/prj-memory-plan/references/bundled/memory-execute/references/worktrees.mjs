@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 // 같은 폴더에 함께 배포된다(scripts/build-skills.mjs의 checkerImports).
 import { planAppend, planAppendAll, readHistoryBody, parseHistoryBody } from './append-history.mjs';
+import { treeAttributes } from './working-files.mjs';
 
 // 승인된 병렬 작업 공간의 신원을 읽기 전용으로 판별한다(worktrees.md의 Identity).
 // 사용법: node worktrees.mjs inspect <프로젝트 절대 경로>
@@ -16,7 +17,8 @@ import { planAppend, planAppendAll, readHistoryBody, parseHistoryBody } from './
 // Git을 찾아 셸 없이 읽기 명령만 실행한다. 관리 공간의 쓰기(write)와 상태 읽기(status)는 아래 쓰기 관문 절에, 병렬 배정 제안(propose)과
 // 영향 확인(impact)은 그 뒤 Proposal 절에, 승인한 배정의 예약(assign)은 Assignment 절에, 예약한 공간의 준비(provision)는 Provision 절에, 재개 판정(readiness)은
 // Readiness 절에, 완료 결과의 기록(result)과 상태 확인(result-status)은 Result 절에, 루트의 결과 수집(collect)은 Collection 절에, 수집한 결과의
-// 통합(integrate)은 Integration 절에, 통합한 결과를 승인받아 기준 브랜치에 반영하는 것(promote)은 Promotion 절에, 완료율과 통합률의 조회(progress)는 마지막 Progress 절에 있다.
+// 통합(integrate)은 Integration 절에, 통합한 결과를 승인받아 기준 브랜치에 반영하는 것(promote)은 Promotion 절에, 완료율과 통합률의 조회(progress)는 Progress 절에,
+// 정리 후보 조회(preview)는 마지막 Retention 절에 있다.
 
 const recordLimit = 1024 * 1024;
 const hex32 = /^[0-9a-f]{32}$/;
@@ -9634,6 +9636,654 @@ export function progress(args, hooks = {}) {
   }
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// 관리 루트의 정리 후보 조회(worktrees.md의 Retention). 번호·지문은 점검 결과이고 삭제 권한이 아니다.
+// 사용법: node worktrees.mjs preview <관리 루트 절대 경로> [<batchId>]
+
+/** 읽은 경로의 교체·변경과 새로 생긴 잠금을 마지막에 다시 본다. 경로와 파일명은 지문 안에서만 쓴다. */
+function retentionWatch() {
+  const seen = new Map();
+  const mark = stat => stat && [stat.dev, stat.ino, stat.mode, stat.nlink, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+  const observe = file => {
+    const stat = lstat(file, { bigint: true });
+    const value = mark(stat);
+    if (seen.has(file) && seen.get(file) !== value) throw blocked('changed');
+    seen.set(file, value);
+    return stat;
+  };
+  return {
+    observe,
+    snapshot: () => hashOf([...seen]),
+    unchanged() {
+      for (const [file, value] of seen) {
+        if (value !== mark(lstat(file, { bigint: true }))) return false;
+      }
+      return true;
+    },
+  };
+}
+
+/** 연결 파일이나 신원 기록을 열기 전에 마운트와 Windows 재분석 지점을 거른다. */
+function retentionBoundary(dir) {
+  rejectLinks(dir);
+  let attributes;
+  try { attributes = treeAttributes(dir); }
+  catch { throw blocked('boundary-unknown'); }
+  if (attributes && (!Object.hasOwn(attributes, dir) || Object.values(attributes).some(flags => flags & 1024))) {
+    throw blocked('link-or-mount');
+  }
+  return attributes;
+}
+
+/** 실제 디렉터리를 한 번 순회한다. ignore 규칙에 가려진 항목도 빼지 않는다. 이름이 손실되면 그 경로를 열지 않는다. */
+function retentionTree(dir, watch, attributes) {
+  rejectLinks(dir);
+  const files = new Map(), folders = new Set(), device = watch.observe(dir)?.dev;
+  const queue = [''];
+  let size = 0n;
+  for (const relative of queue) {
+    const current = relative ? path.join(dir, relative) : dir;
+    const stat = watch.observe(current);
+    if (!stat?.isDirectory() || !stat.ino || stat.dev !== device || !isCanonical(current)) throw blocked('path-changed');
+    const names = fs.readdirSync(current, { encoding: 'buffer' }).map(name => strictText.decode(name)).sort();
+    if (names.includes('HEAD') && names.includes('objects') && names.includes('refs')) throw blocked('nested-repository');
+    for (const name of names) {
+      const key = relative ? relative + '/' + name : name;
+      const file = path.join(current, name);
+      if (attributes && (!Object.hasOwn(attributes, file) || (attributes[file] & 1024))) throw blocked('link-or-mount');
+      const item = watch.observe(file);
+      if (!item || !item.ino || item.dev !== device || item.isSymbolicLink()) throw blocked('link-or-mount');
+      if (samePath(name, '.git') && (key !== '.git' || !item.isFile())) throw blocked('nested-repository');
+      if (item.isDirectory()) {
+        folders.add(key);
+        queue.push(key);
+      } else {
+        if (!item.isFile() || item.nlink < 1n) throw blocked('file-unknown');
+        files.set(key, item);
+        if (item.nlink === 1n) size += item.size;
+      }
+      if (files.size + folders.size > 250000 || size > BigInt(Number.MAX_SAFE_INTEGER)) throw blocked('size-limit');
+    }
+  }
+  return { files, folders, estimateBytes: Number(size) };
+}
+
+/** Git 변환 필터를 실행하지 않고 실제 바이트가 index의 일반 파일 blob과 같은지 확인한다. */
+function retainedBlob(file, stat, oid) {
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
+  try {
+    if (!sameFile(stat, fs.fstatSync(fd, { bigint: true }))) return false;
+    const hash = createHash(oid.length === 40 ? 'sha1' : 'sha256').update('blob ' + stat.size + '\0');
+    const buffer = Buffer.allocUnsafe(65536);
+    let left = stat.size;
+    while (left > 0n) {
+      const n = fs.readSync(fd, buffer, 0, Math.min(buffer.length, Number(left)), null);
+      if (!n) return false;
+      hash.update(buffer.subarray(0, n));
+      left -= BigInt(n);
+    }
+    return hash.digest('hex') === oid && sameFile(stat, fs.fstatSync(fd, { bigint: true }));
+  } finally { fs.closeSync(fd); }
+}
+
+/** Git이 숨기는 항목과 별개로 전수 목록의 모든 경로를 소유가 확인된 경로와 대조한다. */
+function retentionFiles(place, allowed, reasons) {
+  const { project, tree, head } = place;
+  const tracked = git(project, ['ls-files', '--stage', '-v', '-z']);
+  const committed = git(project, ['ls-tree', '-r', '-z', '--full-tree', head]);
+  if ([tracked, committed].some(out => out.status !== 0 || out.hasDiagnostics)) throw blocked('git-error');
+  const entries = tracked.stdout.split('\0'), blobs = committed.stdout.split('\0');
+  if (entries.pop() !== '' || blobs.pop() !== '' || entries.length !== blobs.length) throw blocked('index-changed');
+  const expected = new Set(['.git']);
+  for (const [i, line] of entries.entries()) {
+    const match = /^H (100644|100755) ([0-9a-f]+) 0\t([\s\S]+)$/.exec(line);
+    if (!match) throw blocked('index-unsafe');
+    const [, mode, oid, name] = match;
+    if (!oidText.test(oid) || blobs[i] !== mode + ' blob ' + oid + '\t' + name) throw blocked('index-changed');
+    if (memoryName.test(name.split('/')[0])) throw blocked('tracked-memory');
+    expected.add(name);
+    const stat = tree.files.get(name);
+    if (!stat || (process.platform !== 'win32' && Boolean(stat.mode & 0o100n) !== (mode === '100755')) ||
+        !retainedBlob(path.join(project, name), stat, oid)) reasons.add('tracked-changed');
+  }
+  for (const name of allowed) expected.add('.memory/' + name);
+  const dirs = new Set();
+  for (const name of expected) {
+    for (let parent = path.posix.dirname(name); parent !== '.' && !dirs.has(parent); parent = path.posix.dirname(parent)) dirs.add(parent);
+  }
+  for (const name of tree.folders) if (!dirs.has(name)) reasons.add('unknown-directory');
+  const extra = [];
+  for (const [name, stat] of tree.files) {
+    if (name.startsWith('.memory/')) {
+      if (!expected.has(name) || stat.nlink !== 1n) reasons.add('memory-unpreserved');
+    } else if (!expected.has(name)) extra.push(name);
+  }
+  if (extra.length) {
+    const result = git(project, ['check-ignore', '-z', '--stdin'], Buffer.from(extra.join('\0') + '\0'));
+    if (![0, 1].includes(result.status) || result.hasDiagnostics) throw blocked('ignore-unknown');
+    const ignored = new Set(result.stdout.split('\0').filter(Boolean));
+    if (ignored.size) reasons.add('ignored-files');
+    if (extra.some(name => !ignored.has(name))) reasons.add('untracked-files');
+  }
+}
+
+/** 잠금은 소유자가 이미 끝난 것처럼 보여도 복구 전까지 보존한다. */
+function retentionControl(control, workspaceId, watch, role) {
+  rejectLinks(control);
+  if (!watch.observe(control)?.isDirectory()) throw blocked('control-unreadable');
+  const names = fs.readdirSync(control);
+  if (names.some(name => name === 'writer.lock' || name.startsWith('takeover-'))) throw blocked('writer-lock');
+  if (watch.observe(path.join(control, 'session.json'))) throw blocked('session-active');
+  for (const name of ['journal.json', 'applied.json']) watch.observe(path.join(control, name));
+  const journal = readJournal(control);
+  if (journal && (journal.step !== 'done' || journal.workspaceId !== workspaceId)) throw blocked('journal-conflict');
+  const ledger = readLedger(control);
+  // 세션을 시작하거나 세션 안에서 기록한 직후라면 파일 유실이 곧 정상 종료는 아니다.
+  const sessions = journal?.targets.filter(item => item.path === 'worktrees/session.json') ?? [];
+  const ended = sessions.length === 1 && isDigest(sessions[0].before) && sessions[0].after === null;
+  if ((!journal && ledger) || journal?.kind === 'session-start' || journal?.kind === 'task' ||
+      (journal?.kind === 'session-end' ? !ended : sessions.length !== 0)) throw blocked('session-unknown');
+  // worker에서는 cleanup 등 다른 요청도 세션 도중 journal을 바꾼다. 원장에 요청 종류가 없으므로 마지막 종료와 일치해야 한다.
+  if (role === 'worker' && (journal || ledger)) {
+    const applied = journal?.targets.filter(item => item.path === 'worktrees/applied.json');
+    if (journal?.kind !== 'session-end' || !ledger || applied.length !== 1 || applied[0].after !== ledger.digest ||
+        ledger.value.operations.at(-1)?.operationId !== journal.operationId) throw blocked('session-unknown');
+  }
+}
+
+/** Git이 분할 index 파일의 시각을 갱신하기 전에 멈춘다. Git 관리 영역은 용량에 넣지 않는다. */
+function retentionAdmin(location, watch) {
+  const { gitDir, commonDir } = location;
+  rejectLinks(gitDir);
+  if (fs.readdirSync(gitDir).some(name => name.startsWith('sharedindex.'))) throw blocked('split-index');
+  if (gitDir !== commonDir && !watch.observe(path.join(gitDir, 'index'))?.isFile()) throw blocked('index-unsafe');
+  for (const name of [...unfinishedMarks, 'locked', 'HEAD.lock', 'config.lock', 'AUTO_MERGE', 'MERGE_AUTOSTASH']) {
+    if (watch.observe(path.join(gitDir, name))) throw blocked('git-busy');
+  }
+  for (const name of ['packed-refs.lock', 'config.lock']) if (watch.observe(path.join(commonDir, name))) throw blocked('git-busy');
+  for (const name of ['shallow', 'info/grafts']) if (watch.observe(path.join(commonDir, name))) throw blocked('history-uncertain');
+  for (const name of ['HEAD', 'index', 'gitdir', 'commondir']) {
+    const stat = watch.observe(path.join(gitDir, name));
+    if (stat && (!stat.isFile() || stat.nlink !== 1n)) throw blocked('git-identity');
+  }
+}
+
+function retentionPlace(ctx, batch, space, row, watch) {
+  const project = space.path, memory = path.join(project, '.memory'), control = path.join(memory, 'worktrees');
+  const entries = ctx.entries.filter(entry => entry.path === project);
+  if (entries.length !== 1) throw blocked('workspace-not-listed');
+  const [{ head, branch }] = entries;
+  if (branch !== space.branch || !oidShape(head)) throw blocked('branch-changed');
+  if (ctx.entries.some(entry => entry.path !== project && entry.branch === branch)) throw blocked('branch-in-use');
+  if (watch.observe(path.join(ctx.registry.value.commonDir, headsRef + branch + '.lock'))) throw blocked('git-busy');
+  rejectLinks(project);
+  if (!watch.observe(project)?.isDirectory()) throw blocked('path-changed');
+  const attributes = retentionBoundary(project);
+  if (!watch.observe(path.join(project, '.git'))?.isFile()) throw blocked('path-changed');
+  // Git이 다른 저장소의 연결을 열기 전에 양쪽 관리 경로를 먼저 대조한다.
+  const commonDir = ctx.registry.value.commonDir, link = adminText(path.join(project, '.git'));
+  const gitDir = link?.startsWith('gitdir: ') ? nativeSeparators(link.slice(8)) : null;
+  if (!gitDir || !nativeAbsolute(gitDir) || path.dirname(gitDir) !== path.join(commonDir, 'worktrees')) throw blocked('git-identity');
+  rejectLinks(gitDir);
+  if (!ownsAdmin(project, { gitDir, commonDir }, ctx.entries.map(item => item.path))) throw blocked('git-identity');
+  const location = candidateLocation(project, commonDir);
+  if (location.gitDir !== gitDir) throw blocked('git-identity');
+  retentionAdmin(location, watch);
+  // 다른 루트의 index는 조사하지 않는다. inspect가 루트로 올라가기 전에 예상 신원을 확인한다.
+  const bad = () => blocked('identity-mismatch');
+  const identityFile = targetPath(project, '.memory/worktrees/identity.json', bad);
+  if (!readPlain(identityFile, recordLimit, bad)?.equals(seedIdentity(ctx, batch, space))) throw bad();
+  const identity = inspect(['inspect', project]);
+  if (identity.exit !== 0 || identity.result.mode !== space.role || identity.result.workspaceId !== space.workspaceId ||
+      identity.result.rootId !== ctx.rootId || identity.detail.batchId !== batch.batchId) throw blocked('identity-mismatch');
+  if (commitOf(project, 'HEAD') !== head || commitOf(ctx.project, headsRef + branch) !== head) throw blocked('branch-changed');
+  Object.assign(row, { path: project, branch, head });
+  const tree = retentionTree(project, watch, attributes);
+  if (tree.files.get('.git')?.nlink !== 1n) throw blocked('git-identity');
+  row.estimateBytes = tree.estimateBytes;
+  retentionControl(control, space.workspaceId, watch, space.role);
+  for (const name of tree.files.keys()) if (name.endsWith('/work/commit-intent.json')) throw blocked('intent-open');
+  return { project, memory, control, head, tree, space, root: false, rootId: ctx.rootId, batchId: batch.batchId,
+    workspaceId: space.workspaceId, baseOid: batch.baseOid };
+}
+
+/** 승인한 때의 배정과 일회용 정리 동의는 별개다. 확인할 수 없는 경로·동의는 보고로 옮기지 않는다. */
+function retentionAssignment(ctx, batch) {
+  if (!approvalShape(batch.approval)) throw blocked('approval-mismatch');
+  provisionBatch(ctx.registry.value, { batchId: batch.batchId, fingerprint: batch.approval.fingerprint }, ctx.rootId);
+  const integrations = batch.spaces.filter(space => space.role === 'integration');
+  if (integrations.length !== 1 || integrations[0].workspaceId !== integrationId(batch.batchId)) throw blocked('assignment-unreadable');
+  for (const space of batch.spaces) {
+    const { disposable, autoRemove, cleanupApproval: consent } = space;
+    if (typeof disposable !== 'boolean' || typeof autoRemove !== 'boolean' || !spaceStates.includes(space.state) ||
+        !tasksReadable(space) || hiddenText.test(space.path) || hiddenText.test(space.branch) || hasSecret(space.path) || hasSecret(space.branch)) {
+      throw blocked('assignment-unreadable');
+    }
+    if (autoRemove ? !disposable || space.role === 'root' || !plainObject(consent) || !exactKeys(consent, cleanupKeys) ||
+        !evidenceText(consent.evidence) || !stampText(consent.checkedAt) || consent.evidence === batch.approval.evidence : consent !== null) {
+      throw blocked('approval-mismatch');
+    }
+    if (ctx.spaces.some(other => other !== space && branchOverlap(other.branch, space.branch)) ||
+        batch.baseRef === headsRef + space.branch || space.tasks.some((task, i) => task.order !== i + 1)) throw blocked('assignment-changed');
+    if (space.role !== 'root' && [ctx.project, ...ctx.spaces.filter(other => other !== space).map(other => other.path)]
+      .some(other => nativeOverlap(space.path, other))) throw blocked('path-overlap');
+  }
+  return integrations[0];
+}
+
+/** 이미 루트로 옮긴 이력의 번호와 본문을 모두 대조한다. 출처 줄만 남은 기록은 근거가 아니다. */
+function retentionHistory(ctx, place, built, receipt, accepted) {
+  const { events } = built.record;
+  if (events.length !== receipt.events.length) throw blocked('history-mismatch');
+  events.forEach((event, index) => {
+    const item = receipt.events[index], lines = built.blocks.get(event);
+    const root = ctx.history.get(item.rootRecord);
+    if (item.sha256 !== event.sha256 || item.date !== event.date || item.record !== event.record ||
+        !root || root.title !== event.title) throw blocked('history-mismatch');
+    if (place.root) {
+      if (blockDigest(root.lines) !== event.sha256) throw blocked('history-mismatch');
+    } else {
+      const from = collectedFrom(place.workspaceId, event);
+      const body = parseHistoryBody(['title: ' + event.title, ...lines.slice(1), from, ''].join('\n'), new Date(receipt.receivedAt));
+      const expected = ['## [기록 ' + item.rootRecord + '] ' + event.title, '', ...body.record];
+      if (blockDigest(root.lines) !== blockDigest(expected)) throw blocked('history-mismatch');
+    }
+    accepted.add(event.date + '/' + event.sha256);
+  });
+}
+
+/** history의 머리말이나 다른 기록에 남은 개인 메모도 보존한다. */
+function retainedEvents(place, accepted, allowed) {
+  for (const { name, text } of historyTexts(place.memory, () => blocked('history-unreadable'))) {
+    const blocks = historyBlocks(text), date = name.slice(0, 10);
+    const lines = text.split('\n');
+    const heading = lines.slice(0, lines.findIndex(line => historyRecordTitle.test(line))).join('\n').trim();
+    if (!blocks.length || heading !== '# ' + date) throw blocked('history-unpreserved');
+    for (const block of blocks) {
+      if (!accepted.delete(date + '/' + blockDigest(block.lines))) throw blocked('history-unpreserved');
+    }
+    allowed.add('history/' + name);
+  }
+  if (accepted.size) throw blocked('history-mismatch');
+}
+
+/** 최신 완료를 출처에서 다시 만들고 루트의 수신 파일·실행 근거를 출처와 독립적으로 검사한다. */
+function retentionTask(ctx, place, key, outbox, accepted, allowed) {
+  const { task } = locateTask(ctx.memory, key, ctx.cache);
+  if (!task || task.status !== 'done') throw blocked('task-open');
+  const work = path.join(task.dir, 'work');
+  const workStat = ctx.watch.observe(work);
+  if (workStat && (!workStat.isDirectory() || !isCanonical(work) || ctx.watch.observe(path.join(work, 'commit-intent.json')))) {
+    throw blocked('intent-open');
+  }
+  const receipts = ctx.receipts.filter(item => sameTask(item.task, key));
+  if (!receipts.length || receipts.some(item => item.rootId !== ctx.rootId || item.batchId !== place.batchId ||
+      item.workspaceId !== place.workspaceId || !stampText(item.receivedAt))) throw blocked('receipt-missing');
+  const latest = latestReceipt(receipts);
+  const built = buildResult(place, key);
+  if (built.reasons.length) throw blocked(built.reasons[0]);
+  const { record } = built;
+  if (outboxVerdict(outbox, built) !== 'same' || latest.resultId !== record.resultId || latest.result !== digest(built.bytes) ||
+      latest.revision !== record.revision || latest.commitOid !== record.commitOid) throw blocked('result-pending');
+  const file = path.join(task.dir, 'task.md');
+  const folder = path.relative(ctx.memory, task.dir).split(path.sep).join('/');
+  const local = locateTask(place.memory, key, newCache()).task;
+  if (!local || path.relative(place.memory, local.dir).split(path.sep).join('/') !== folder ||
+      task.revision !== record.revision || completionEvidence(ctx.project, task)?.commit !== record.commitOid ||
+      hashOf(contractValue(ctx.memory, task, ctx.cache)) !== record.contractHash) throw blocked('completion-mismatch');
+  if (latest.files.length !== record.files.length) throw blocked('evidence-missing');
+  record.files.forEach((src, i) => {
+    const dst = latest.files[i], pathInMemory = folder + '/' + src.path;
+    if (dst.path !== src.path || dst.source !== src.sha256 || src.path !== 'task.md' && dst.sha256 !== dst.source) {
+      throw blocked('receipt-mismatch');
+    }
+    const bad = () => blocked('evidence-missing');
+    const target = targetPath(ctx.memory, pathInMemory, bad);
+    const stat = ctx.watch.observe(target);
+    if (!stat?.isFile() || !stat.ino) throw bad();
+    if (!place.root) {
+      const source = place.tree.files.get('.memory/' + pathInMemory);
+      if (!source || sameEntry(stat, source)) throw blocked('copy-not-independent');
+    }
+    if (stat.nlink !== 1n || contentDigest(target, bad) !== dst.sha256) throw bad();
+    allowed.add(pathInMemory);
+  });
+  const citations = evidenceList(task);
+  const copies = new Map(latest.files.map(item => [item.path, item.sha256]));
+  if (citations.issues.length || citations.files.some(item => copies.get(item.path) !== item.sha256) || !recordCheckPasses(file)) {
+    throw blocked('evidence-missing');
+  }
+  retentionHistory(ctx, place, built, latest, accepted);
+  if (record.integrationRequired && record.commitOid === null) throw blocked('no-commit');
+  return latest;
+}
+
+/** 자유 메모·보류 줄은 자동으로 버릴 수 없다. 비활성 위치와 이관된 마지막 완료에서 다시 만들 수 있는 줄만 인정한다. */
+function retainedCurrent(ctx, space, text) {
+  if (!text) return false;
+  const last = orderedTasks(space).at(-1).key;
+  const task = locateTask(ctx.memory, last, ctx.cache).task;
+  const folder = './' + path.relative(ctx.memory, task.dir).split(path.sep).map(linkPart).join('/');
+  const plan = './' + path.relative(ctx.memory, ctx.cache.plans.get(last.planId)).split(path.sep).map(linkPart).join('/');
+  const phase = folder.slice(0, folder.lastIndexOf('/')) + '/phase.md';
+  const commit = recordedCommit(task);
+  const values = new Map([
+    ['Active Plan', ['없음', '[' + last.planId + '](' + plan + ')']],
+    ['Active Phase', ['없음', '[' + last.phaseId + '](' + phase + ')']],
+    ['Active Task', ['없음']], ['Active Stage', ['없음', '- 없음']],
+    ['Status', ['- Task Status: 없음', '- Blocker: 없음', '- Commit Policy: ' + commitPolicy(task)]],
+    ['Last Completed Task', ['없음', '- Plan: ' + last.planId, '- Task: [' + last.taskId + '](' + folder + '/task.md)',
+      '- Commit: ' + (commit ?? '변경 없음'), '- Evidence: [완료](' + folder + '/task.md#completion-check)']],
+    ['Next Step', ['없음', '이 공간에 남은 작업이 없다.']],
+  ]);
+  const lines = text.trimEnd().split('\n').filter(Boolean);
+  if (lines.shift() !== '# Current Context') return false;
+  let section = null, idle = false;
+  for (const line of lines) {
+    if (line.startsWith('## ')) {
+      section = line.slice(3);
+      if (!values.has(section)) return false;
+    } else {
+      if (!values.get(section)?.includes(line)) return false;
+      if (section === 'Active Task') idle = true;
+    }
+  }
+  return idle;
+}
+
+/** 준비 사본으로 인정할 경로는 지금 승인한 Task에서 다시 구한다. seed 자체에 임의 경로를 보태도 허용하지 않는다. */
+function retainedSeed(ctx, batch, place, allowed) {
+  const { space, memory, control } = place;
+  const expected = buildSeed(ctx, batch, space);
+  const bad = () => blocked('seed-mismatch');
+  const seed = readSeed(control, place);
+  const raw = readPlain(path.join(control, 'seed.json'), recordLimit, bad);
+  const recorded = JSON.parse(raw), current = JSON.parse(expected.get('worktrees/seed.json'));
+  if (recorded.baseOid !== batch.baseOid || JSON.stringify(recorded.tasks) !== JSON.stringify(current.tasks) ||
+      recorded.files.length !== seed.size) throw bad();
+  allowed.add('worktrees/seed.json');
+  for (const [name, stamp] of seed) {
+    if (!expected.has(name) || name.startsWith('worktrees/') || name === 'current.md') throw bad();
+    if (allowed.has(name)) continue;
+    const bytes = readPlain(targetPath(memory, name, bad), sourceLimit, bad);
+    if (!bytes || digest(bytes) !== stamp) throw bad();
+    // 수집이 집계를 바꾼 Plan·Phase는 준비 때의 사본이다. 그 밖의 사본은 지금도 루트에 같게 남아 있어야 한다.
+    if (!name.startsWith('plans/') && !name.endsWith('/phase.md') && !expected.get(name).equals(bytes)) throw bad();
+    allowed.add(name);
+  }
+  const text = readSource(path.join(memory, 'current.md'), taskFileLimit);
+  if (!retainedCurrent(ctx, space, text)) throw blocked('current-unpreserved');
+  allowed.add('current.md');
+}
+
+/** 관리 파일과 확인된 사본 외의 자료는 retentionFiles에서 하나도 빼지 않고 보류한다. */
+function retainedMemory(ctx, batch, place, allowed) {
+  const { space, memory } = place;
+  const bad = () => blocked('memory-unpreserved');
+  const fixed = space.role === 'integration' ? integrationSeed(ctx, batch, space)
+    : new Map([['worktrees/identity.json', seedIdentity(ctx, batch, space)]]);
+  for (const [name, bytes] of fixed) {
+    if (!readPlain(targetPath(memory, name, bad), recordLimit, bad)?.equals(bytes)) throw bad();
+    allowed.add(name);
+  }
+  if (space.role === 'integration') return;
+  for (const name of ['journal.json', 'applied.json']) allowed.add('worktrees/' + name);
+  retainedSeed(ctx, batch, place, allowed);
+}
+
+/** 검증 파일은 루트에서 지문까지 다시 본다. 기록에 쓰인 경로를 임의 파일명으로 사용하지 않는다. */
+function retentionEvidence(ctx, evidence, expected) {
+  const bad = () => blocked('verification-missing');
+  if (!evidence || evidence.path !== expected) throw bad();
+  const file = targetPath(ctx.memory, expected, bad);
+  const stat = ctx.watch.observe(file);
+  if (!stat?.isFile() || stat.nlink !== 1n || !stat.size || !evidenceIntact(ctx, { evidence })) throw bad();
+}
+
+/** 반영 시점의 승인표, 전체 검증과 실제 기준 이력을 대조한다. 모든 객체 ID는 Git에 넘기기 전 전체 길이를 확인한다. */
+function retainedPromotion(ctx, batch, record, base) {
+  const { results, candidateOid, integrationOid, approval, applied, checks } = record;
+  const bad = () => blocked('promotion-mismatch');
+  const holders = ctx.entries.filter(item => item.path && headsRef + item.branch === batch.baseRef);
+  if (record.baseRef !== batch.baseRef || record.reasons.length || verdictOf(checks) !== 'passed' ||
+      Date.parse(approval.checkedAt) < Date.parse(record.verifiedAt) ||
+      ![null, ctx.project, ...holders.map(entry => entry.path)].some(p => promotionFingerprint(ctx.rootId, record, p) === approval.fingerprint)) throw bad();
+  const tasks = results.map(({ key, resultId, commits }) => {
+    const received = ctx.receipts.find(item => item.resultId === resultId);
+    if (received?.batchId !== batch.batchId || !sameTask(received.task, key) ||
+        !commits.every(oid => retainedAncestor(ctx, oid, integrationOid))) throw bad();
+    return { key, state: 'included', criteria: requiredCriteria(ctx, key) };
+  });
+  if (missingChecks(tasks, checks).length || !retainedAncestor(ctx, record.baseOid, candidateOid) ||
+      !retainedAncestor(ctx, integrationOid, candidateOid) || !retainedAncestor(ctx, candidateOid, applied.oid) ||
+      !retainedAncestor(ctx, applied.oid, base)) throw bad();
+  retentionEvidence(ctx, record.evidence, promotionEvidence(record.attempt));
+}
+
+function retainedAncestor(ctx, oid, tip) {
+  if (!oidShape(oid) || !oidShape(tip) || oid.length !== ctx.oidLength || tip.length !== ctx.oidLength) return false;
+  return remember(ctx.ancestry, oid + ':' + tip, () => containsCommit(ctx.project, oid, tip));
+}
+
+/** 기록의 최종 통합 위치와 실제 참조를 구분한다. 통합·반영이 열린 동안에는 묶음 전체를 보류한다. */
+function retainedIntegration(ctx, batch, integration) {
+  checkBase(ctx.project, batch);
+  if (ctx.watch.observe(path.join(ctx.registry.value.commonDir, batch.baseRef + '.lock'))) throw blocked('git-busy');
+  const base = commitOf(ctx.project, batch.baseRef);
+  const records = [...ctx.records.values()].filter(item => item.batchId === batch.batchId);
+  if (livePromotion(ctx, batch.batchId) || records.some(isOpen)) throw blocked('attempt-active');
+  if (records.some(item => item.state !== 'integrated' && !ctx.receipts.some(receipt => receipt.resultId === item.resultId))) {
+    throw blocked('integration-pending');
+  }
+  const integrated = records.filter(item => item.state === 'integrated');
+  const tip = integrationPosition(batch, ctx.records);
+  if (integrated.length || integration.state === 'prepared') {
+    if (commitOf(ctx.project, headsRef + integration.branch) !== tip) throw blocked('position-changed');
+    if (!retainedAncestor(ctx, tip, base)) throw blocked('not-promoted');
+  }
+  for (const record of integrated) {
+    const { attempt, candidateOid, targetOid, previousOid } = record;
+    const received = ctx.receipts.find(item => item.resultId === record.resultId);
+    if (!received) throw blocked('receipt-missing');
+    if (attempt?.verdict !== 'passed' || attempt.candidateOid !== candidateOid || record.reasons.length ||
+        received.batchId !== batch.batchId || !sameTask(received.task, record.task) ||
+        !retainedAncestor(ctx, previousOid, candidateOid) || !retainedAncestor(ctx, targetOid, candidateOid) ||
+        !retainedAncestor(ctx, candidateOid, tip)) throw blocked('integration-mismatch');
+    retentionEvidence(ctx, record.evidence, 'worktrees/integrations/evidence/' + attempt.id + '.md');
+  }
+  const promotions = [...ctx.promotions.values()].filter(item => item.batchId === batch.batchId && item.state === 'applied');
+  for (const record of promotions) retainedPromotion(ctx, batch, record, base);
+  if (integrated.length && !promotions.some(record => record.integrationOid === tip)) throw blocked('promotion-missing');
+  return { base, tip, integrated, promotions };
+}
+
+/** 1개 Task의 커밋과 함께 확인받은 앞 커밋도 실제로 통합·반영됐어야 한다. */
+function retainedWork(ctx, batch, place, integration, allowed) {
+  const outbox = readOutbox(place.control), accepted = new Set(), known = new Map();
+  const { space } = place;
+  for (const { key } of orderedTasks(space)) {
+    const latest = retentionTask(ctx, place, key, outbox, accepted, allowed);
+    const receipts = ctx.receipts.filter(row => sameTask(row.task, key));
+    for (const item of receipts) {
+      if (!outbox.some(out => out.value.resultId === item.resultId && digest(out.bytes) === item.result)) throw blocked('result-pending');
+      const record = ctx.records.get(item.resultId);
+      if (record && record.state !== 'integrated') throw blocked('integration-pending');
+      if (item.commitOid) known.set(item.commitOid, key);
+      for (const oid of record?.confirmed?.commits ?? []) known.set(oid, key);
+    }
+    if (latest.commitOid && !integration.integrated.some(record => record.resultId === latest.resultId)) throw blocked('integration-missing');
+  }
+  for (const [oid, key] of known) {
+    if (!retainedAncestor(ctx, oid, integration.tip) || !retainedAncestor(ctx, oid, integration.base) ||
+        !integration.promotions.some(record => record.results.some(item => sameTask(item.key, key) && item.commits.includes(oid)))) {
+      throw blocked('not-promoted');
+    }
+  }
+  if (place.root) return;
+  for (const out of outbox) {
+    if (!space.tasks.some(item => sameTask(item.key, out.value.task)) ||
+        !ctx.receipts.some(item => item.resultId === out.value.resultId && item.workspaceId === space.workspaceId)) throw blocked('result-pending');
+    allowed.add('worktrees/outbox/' + out.name);
+  }
+  retainedEvents(place, accepted, allowed);
+  if (!retainedAncestor(ctx, batch.baseOid, place.head) || !retainedAncestor(ctx, place.head, integration.base) ||
+      [...commitsBeyond(ctx, place.head, batch.baseOid)].some(oid => !known.has(oid))) throw blocked('extra-commit');
+}
+
+/** 외부 기록이나 예외의 본문은 결과로 내보내지 않는다. */
+function retentionReason(error) {
+  if (error instanceof Hold) return error.reasons[0] ?? 'unknown';
+  if (error instanceof BatchHold) return error.reasons[0]?.code ?? 'batch-unknown';
+  return error instanceof Outcome || error instanceof Stop ? error.reason : 'inspection-failed';
+}
+
+function previewBatch(ctx, batch, offset) {
+  const rows = batch.spaces.map((space, i) => ({
+    number: offset + i + 1, batchId: batch.batchId, workspaceId: space.workspaceId, role: space.role,
+    path: null, branch: null, head: null, eligible: false, reasons: [], estimateBytes: null, snapshotHash: null, preapproved: false,
+  }));
+  let assigned, integration;
+  try {
+    assigned = retentionAssignment(ctx, batch);
+    integration = retainedIntegration(ctx, batch, assigned);
+  } catch (error) {
+    for (const row of rows) row.reasons.push(retentionReason(error));
+  }
+  let remaining = false;
+  for (const [index, space] of batch.spaces.entries()) {
+    const row = rows[index], reasons = new Set(row.reasons);
+    const root = space.role === 'root';
+    if (root) reasons.add('root');
+    if (space.state !== 'prepared') reasons.add('not-prepared');
+    if (!assigned || space.state !== 'prepared') {
+      if (space.role !== 'integration') remaining = true;
+      row.reasons = [...reasons];
+      continue;
+    }
+    row.preapproved = space.autoRemove;
+    try {
+      const place = root ? { ...ctx, space, root: true, workspaceId: ctx.rootId, batchId: batch.batchId, baseOid: batch.baseOid }
+        : retentionPlace(ctx, batch, space, row, ctx.watch);
+      if (root) {
+        const entry = ctx.entries.find(item => item.path === ctx.project);
+        Object.assign(row, { path: ctx.project, branch: entry.branch, head: entry.head });
+      }
+      if (!integration) { row.reasons = [...reasons]; continue; }
+      const allowed = new Set();
+      if (space.role !== 'integration') retainedWork(ctx, batch, place, integration, allowed);
+      else if (place.head !== integration.tip || !integration.promotions.length) throw blocked('promotion-missing');
+      if (!root) {
+        retainedMemory(ctx, batch, place, allowed);
+        retentionFiles(place, allowed, reasons);
+      }
+    } catch (error) {
+      reasons.add(retentionReason(error));
+      if (space.role !== 'integration') remaining = true;
+    }
+    row.reasons = [...reasons];
+  }
+  if (remaining) for (const row of rows) if (row.role === 'integration') row.reasons.push('work-remaining');
+  return rows;
+}
+
+function retentionRefs(project) {
+  const result = git(project, ['for-each-ref', '--format=%(refname) %(objectname) %(symref)', headsRef]);
+  if (result.status !== 0 || result.hasDiagnostics) throw blocked('git-error');
+  return hashOf(result.stdout);
+}
+
+/** 루트의 기록을 읽어 두고 점검 동안 판정에 쓰인 파일과 참조의 변동을 확인한다. */
+function retentionContext(project, control, watch) {
+  const memory = path.dirname(control);
+  const attributes = retentionBoundary(memory);
+  // 작업 공간에서 잘못 호출하면 실제 루트의 공유 index에도 접근하지 않는다.
+  if (controlFile(control) !== 'registry.json') throw blocked('not-root');
+  const marker = pinGit(project);
+  if (!marker.stat) throw blocked('not-git-worktree');
+  watch.observe(project);
+  watch.observe(marker.file);
+  const tree = retentionTree(memory, watch, attributes);
+  if ([...tree.files.keys()].some(name => name.startsWith('worktrees/') && name.endsWith('.pending'))) throw blocked('journal-conflict');
+  const location = gitLocation(project);
+  if (!location || location.top !== project) throw blocked('not-root');
+  retentionAdmin(location, watch);
+  const identity = inspect(['inspect', project]);
+  if (identity.exit) throw blocked(identity.result.reason);
+  const { rootId, mode } = identity.result;
+  if (mode !== 'root') throw blocked('not-root');
+  confirmGit(marker, 'git-identity');
+  retentionControl(control, rootId, watch, 'root');
+  const registry = progressRegistry(control, rootId);
+  checkRegistry(registry.value);
+  if (registry.value.rootId !== rootId || registry.value.rootPath !== project || registry.value.commonDir !== location.commonDir) {
+    throw blocked('identity-mismatch');
+  }
+  const { batches } = registry.value, spaces = batches.flatMap(batch => batch.spaces);
+  const entries = worktreeEntries(project), refs = retentionRefs(project);
+  const history = new Map();
+  for (const { text } of historyTexts(memory, () => blocked('history-unreadable'))) {
+    for (const event of historyBlocks(text)) history.set(event.record, history.has(event.record) ? null : event);
+  }
+  const receipts = readReceipts(control), { records } = readIntegrations(control), { promotions } = readPromotions(control, registry.value);
+  const oidLength = entries.find(item => item.path === project)?.head?.length;
+  return { project, memory, rootId, control, registry, spaces, entries, refs, history, watch, receipts, records, promotions, oidLength,
+    cache: { ...newCache(), plans: new Map() }, ancestry: new Map() };
+}
+
+/**
+ * 관리 루트에서 정리 가능 여부와 논리 크기만 점검한다. 실제 정리·승인·복구는 하지 않는다.
+ * @param {string[]} args ['preview', 루트 절대 경로, 선택한 배정 ID(생략하면 전체)]
+ * @param {{onStep?:(name:string)=>void}} [hooks] 시험에서 점검 도중의 변경을 만드는 콜백이다.
+ */
+export function preview(args, hooks = {}) {
+  const empty = { rootId: null, generation: null, rows: [], unregisteredCount: null, totals: null };
+  const finish = (status, reasons = [], found = {}) => ({ exit: ['listed', 'not-managed'].includes(status) ? 0 : status === 'error' ? 2 : 1,
+    result: { status, reasons, ...empty, ...found } });
+  try {
+    if (![2, 3].includes(args.length) || args[0] !== 'preview' || typeof args[1] !== 'string' || args[1].includes('\0') ||
+        !path.isAbsolute(args[1]) || args.length === 3 && !isId(args[2])) throw broken('usage');
+    const project = projectPath(args[1]), control = controlFolder(project);
+    if (!control) return finish('not-managed');
+    const watch = retentionWatch();
+    const ctx = retentionContext(project, control, watch);
+    const { rootId, entries, refs, registry: { value: { batches, generation }, bytes } } = ctx;
+    if (args[2] && !batches.some(batch => batch.batchId === args[2])) throw blocked('batch-not-found');
+    const rows = [], watches = [watch], marks = new Map();
+    let offset = 0;
+    for (const batch of batches) {
+      if (!args[2] || batch.batchId === args[2]) {
+        const local = retentionWatch();
+        rows.push(...previewBatch({ ...ctx, watch: local }, batch, offset));
+        watches.push(local);
+        marks.set(batch.batchId, local.snapshot());
+      }
+      offset += batch.spaces.length;
+    }
+    hooks.onStep?.('read');
+    // 루트 연결이 바뀌었으면 Git이나 registry를 다시 읽기 전에도 멈춘다.
+    if (!watch.unchanged() || refs !== retentionRefs(project) || hashOf(entries) !== hashOf(worktreeEntries(project)) ||
+        !bytes.equals(readRegistry(control).bytes) || !watches.every(item => item.unchanged())) return finish('changed', ['changed']);
+    const unregisteredCount = entries.filter(entry => entry.path !== project && !ctx.spaces.some(space => space.path === entry.path)).length;
+    const state = hashOf([rootId, generation, digest(bytes), refs, entries, watch.snapshot(), ctx.receipts,
+      [...ctx.records.values()], [...ctx.promotions.values()]]);
+    const totals = { eligible: 0, held: 0, unmeasured: 0, estimateBytes: 0 };
+    for (const row of rows) {
+      if (row.estimateBytes === null) totals.unmeasured++;
+      row.eligible = row.reasons.length === 0 && row.estimateBytes !== null;
+      if (row.eligible) {
+        totals.eligible++;
+        totals.estimateBytes += row.estimateBytes;
+        if (!Number.isSafeInteger(totals.estimateBytes)) throw blocked('size-limit');
+      } else totals.held++;
+      row.snapshotHash = hashOf(['prj-memory-preview', 1, state, marks.get(row.batchId), row]);
+    }
+    return finish('listed', [], { rootId, generation, rows, unregisteredCount, totals });
+  } catch (error) {
+    const reason = retentionReason(error);
+    return finish(reason === 'changed' ? 'changed' : reason === 'usage' || reason === 'internal' ? 'error' : 'blocked', [reason]);
+  }
+}
+
 // 가져오기만 하면 실행하지 않는다. 링크·junction으로 설치된 경로에서 직접 실행해도 실제 경로로 대조한다.
 const invoked = (() => {
   try {
@@ -9646,7 +10296,7 @@ const invoked = (() => {
 })();
 if (invoked) {
   const args = process.argv.slice(2);
-  const commands = { write, status, propose, impact, assign, provision, readiness, result, 'result-status': resultStatus, collect, integrate, promote, progress };
+  const commands = { write, status, propose, impact, assign, provision, readiness, result, 'result-status': resultStatus, collect, integrate, promote, progress, preview };
   const { exit, result: output } = (Object.hasOwn(commands, args[0]) ? commands[args[0]] : inspect)(args);
   process.stdout.write(JSON.stringify(output) + '\n');
   process.exitCode = exit;
