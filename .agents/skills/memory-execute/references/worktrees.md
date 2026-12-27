@@ -2,7 +2,7 @@
 
 사용자가 승인한 병렬 작업에서만 쓰는 공통 계약이다. [State Ownership](conventions.md#state-ownership)의 예외는 이 문서에 정의된 범위뿐이다. `.memory/worktrees/`가 없는 프로젝트에는 적용하지 않으며 기존 단일 흐름이 그대로 동작한다. 예외는 둘이다. 읽기 전용 [제안](#proposal)은 배정하기 전에 후보를 보여 주는 분석이라, 계획 때와 [명시 분리 요청](#명시-분리-요청) 때 모두 제어 폴더가 없어도 쓴다. 사용자가 승인한 첫 [배정](#assignment)은 제어 폴더와 registry를 만든다([최초 등록](#최초-등록)).
 
-- 이 문서에 정의된 절차만 루트와 참여 작업 공간 사이의 기록·통합·반영 작업에 쓴다. 아직 절이 없는 정리·이관은 해당 절이 생기기 전까지 수행하지 않는다. 완료한 배정 Task는 [결과 기록](#result)을 남기고 루트가 [수집](#collection)한다. 수집한 커밋은 [통합](#integration)이 검증해 통합 브랜치에 모은다. 기준 브랜치에는 사용자가 전체 검증 결과를 보고 승인했을 때만 [반영](#promotion)한다. [배정](#assignment)은 예약만 기록하고, [준비](#provision)가 승인된 공간을 만든다. 그 공간의 Task는 시작과 각 단계 진입 전에 [재개 판정](#readiness)을 한다.
+- 이 문서에 정의된 절차만 루트와 참여 작업 공간 사이의 기록·통합·반영 작업에 쓴다. 아직 절이 없는 정리·이관은 해당 절이 생기기 전까지 수행하지 않는다. 완료한 배정 Task는 [결과 기록](#result)을 남기고 루트가 [수집](#collection)한다. 수집한 커밋은 [통합](#integration)이 검증해 통합 브랜치에 모은다. 기준 브랜치에는 사용자가 전체 검증 결과를 보고 승인했을 때만 [반영](#promotion)한다. 얼마나 끝났고 통합됐는지는 루트에서 [진행률](#progress)로 쓰기 없이 센다. [배정](#assignment)은 예약만 기록하고, [준비](#provision)가 승인된 공간을 만든다. 그 공간의 Task는 시작과 각 단계 진입 전에 [재개 판정](#readiness)을 한다.
 - 각 작업 공간의 `.memory`는 자기 current 하나를 유지한다. 제어 폴더가 있는 공간의 `.memory`는 [쓰기 관문](#writes)으로 한 번에 하나씩 쓰고, Task 실행은 그 공간의 [실행 세션](#실행-세션) 하나가 한다.
 - 설치된 스킬 위치는 읽기 전용이다. 프로젝트는 [작업공간 경계](project-profile.md#skill-installation-and-workspace)로 확인한 Git 작업 루트다.
 
@@ -1726,7 +1726,7 @@ node "<이 문서가 있는 디렉터리>/worktrees.mjs" integrate "<프로젝�
 - 다시 완료한 Task의 옛 결과 기록은 고치지 않고 둔다. 다만 그 결과의 시도가 아직 열려 있었으면, 시도를 닫을 때 판정과 사유를 그 기록에 적는다. 그 Task의 상태는 가장 늦은 결과의 기록으로 본다. 커밋 없는 완료의 커밋이 다른 결과와 함께 들어가면 그 기록도 고치지 않는다. 이때 심사 결과는 `not-required`이고, targetOid는 통합 브랜치나 기준 브랜치에 들어 있다.
 - 사용자의 확인으로 통합할 것이 없게 된 결과(`not-required`)는 확인을 남기려고 기록한다. state는 `queued`, reasons와 affectedKeys는 `[]`, targetOid는 null이다. 남기지 않으면 다음 심사가 같은 사유로 다시 보류한다.
 - 보류한 결과를 다시 통합할 때의 검증 범위는 previousOid와 targetOid 사이의 변경과 affectedKeys의 Task다.
-- 통합률과 진행 상태는 기록의 state만으로 정하지 않는다. candidateOid가 통합 브랜치에 실제로 들어 있는지 함께 본다.
+- [통합률](#progress)과 진행 상태는 기록의 state만으로 정하지 않는다. candidateOid가 통합 브랜치에 실제로 들어 있는지 함께 본다.
 - 통합 기록·근거와, 통합이 필요하거나 통합했지만 아직 [기준 브랜치에 반영](#promotion)하지 않은 결과의 출처 기록(`outbox/`)·작업 공간·브랜치는 작업 파일이 아니다. 완료 정리와 tidy 정리의 대상이 아니다.
 
 ### 통합 결과
@@ -2087,3 +2087,139 @@ tasks의 state는 아래와 같고, `not-required`·`queued`·`held`·`uncollect
 | `receipt-unreadable`·`integration-unreadable`·`promotion-unreadable` | 루트의 수신·통합·반영 기록을 읽을 수 없거나 형식이 다르다. 반영 기록의 기준 브랜치가 배정과 다르거나 한 묶음에 끝나지 않은 반영 시도가 둘 이상이어도 `promotion-unreadable`이다. 사용자가 확인한다 |
 | `external-change` | 근거를 둘 파일에 다른 내용이 있거나, [쓰기 결과](#결과)의 같은 사유다. 앞의 것이면 그 파일을 덮지 않는다. replaces에 그 시도를 넣어 새 시도로 다시 검증한다 |
 | `journal-conflict`·`owner-unknown`·`recovery-data-missing`·`request-mismatch` | [쓰기 결과](#결과)의 같은 사유다 |
+
+## Progress
+
+배정한 Plan이 얼마나 끝났는지를 루트에서 쓰기 없이 센다(진행률). 작업 완료율과 코드 통합률은 분모가 다르므로 따로 센다. [Plan별 진행률 설명](../../memory-explain/SKILL.md#병렬-배정이-있는-plan)이 이 결과를 읽어 채팅으로 알린다.
+
+- 제어 폴더가 없는 프로젝트에는 쓰지 않는다. 기존 [Plan 집계](../../memory-explain/SKILL.md#plan-progress)가 그대로 맡는다.
+- 비율은 물을 때마다 다시 센다. 통합률은 Plan·Phase·current나 제어 기록에 적지 않는다.
+- 조회는 잠금을 잡지 않고, 수집·통합·복구·테스트를 실행하지 않는다. 빠진 것을 찾으면 사유와 푸는 방법만 알린다.
+- 완료율이 높거나 100%여도 선행이 풀렸거나 기준 브랜치에 반영됐다는 뜻이 아니다. 다음 Task를 시작할 수 있는지는 [재개 판정](#readiness)이 정한다.
+
+### 진행률 요청
+
+```text
+node "<이 문서가 있는 디렉터리>/worktrees.mjs" progress "<루트 프로젝트 절대 경로>" "<Plan ID>"
+```
+
+[Git 조회 전제](#git-조회-전제)를 확인한 뒤 실행한다. 내용을 읽는 곳은 루트의 `.memory`, 그 Plan의 Task를 배정한 공간 가운데 [수집 순서](#수집-순서) 5와 같은 확인을 통과한 공간의 `.memory`, 이 저장소의 커밋과 브랜치다.
+
+읽기 앞뒤에 대조하는 것은 루트와 그 배정 공간의 current·Plan·결정·제어 기록, 그 Plan과 같은 묶음에 배정한 다른 Plan의 Phase 폴더, 로컬 브랜치와 Git 작업 목록이다. 그 밖의 선행 기록이 읽는 동안 바뀐 것은 알아채지 못하므로, 다음 Task의 판정은 시작할 때 [다시 확인한다](#readiness).
+
+### 두 비율
+
+각 집계는 `{numerator,denominator,unknownKeys}`다. 수는 0 이상의 정수이고, 총수를 정할 수 없으면 denominator가 null이다. unknownKeys는 판단할 수 없는 [Task 키](#제어-경로와-형식)다.
+
+| 집계 | 분자 | 분모 |
+| :--- | :--- | :--- |
+| `work` 작업 완료율 | 루트에서 완료 근거를 확인한 Task | 그 범위의 전체 Task. 배정하지 않은 Task와 시작하지 않은 Task도 든다 |
+| `integration` 코드 통합률 | 커밋이 통합 브랜치에 들어 있음을 확인한 Task | 통합이 필요한 전체 Task. 아직 끝나지 않은 Task도 든다 |
+
+- 대상은 Plan 파일의 Phases 표 → phase.md의 Tasks 표 → task.md로 찾은 Task다. 같은 Task를 두 번 가리켜도 한 번만 센다. Phase 폴더에 있는데 표에 없거나, 표에 있는데 찾거나 읽을 수 없거나, 소속 ID가 다르거나, 같은 키가 둘이면 총수를 정할 수 없다. 그 Phase와 Plan의 두 denominator가 null이고 위치는 issues에 있다.
+- Plan 집계는 전체 Task로 센다. Phase별 비율을 평균하지 않는다.
+- 루트가 맡은 Task와 그 수집 결과처럼 같은 Task의 기록이 여러 곳에 있어도 하나로 센다.
+
+**작업 상태**는 Task마다 하나다.
+
+| work | 뜻 |
+| :--- | :--- |
+| `done` | 루트 기록이 done이고 [완료 근거](#판정-순서)가 있다. 작업 공간에 배정한 Task는 가장 늦은 [수신 기록](#수신-기록)의 Revision·커밋도 루트 기록과 같아야 한다 |
+| `uncollected` | 작업 공간에서는 done인데 루트가 아직 받지 않았다. 분자에 넣지 않으며 미확인도 아니다 |
+| `open` | 끝나지 않았다. 수집한 뒤 루트가 다시 연 Task(`reopened`)도 같다 |
+| `unknown` | 완료 여부를 확인할 수 없다. unknownKeys에 든다 |
+
+수집한 결과의 설계가 루트의 지금 계약과 다르면(`contract-changed`) `unknown`이다. 기록 당시에는 완료였으나 지금 설계로는 다시 확인해야 한다. 출처 공간의 기록을 읽지 못해 설계만 대조하지 못했으면 루트의 근거로 `done`을 유지하고 그 사유를 남긴다.
+
+**통합이 필요한지**는 아래 순서로 정한다. 파일 종류나 Task의 이름으로 추측하지 않는다.
+
+1. 지금 완료를 수집했으면 그 결과가 정한다. 커밋이 있으면 필요하다. 변경을 커밋하지 않기로 한 완료(`no-commit`)도 필요하다. 바꾼 것이 없어 커밋하지 않은 완료면 [통합 심사](#통합-심사) 2에서 통합할 것이 없을 때(`not-required`)만 분모에서 뺀다. 앞서 받은 커밋이 이미 들어갔으면 통합된 것으로, 받지 않은 앞 커밋이 작업 브랜치에 남아 있으면(`unapproved-commit`이거나 사용자가 확인한 커밋) 필요한 것으로 센다. 심사에 필요한 기록을 읽을 수 없으면 미확인이다.
+2. 배정했지만 지금 완료를 수집하지 않았으면(끝나지 않은 Task 포함), 완료 커밋이나 앞서 받은 커밋이 있을 때 필요하다. 없으면 배정할 때 승인한 integrationRequired다. 받은 적이 있거나 루트에서 done인 Task의 작업 상태가 `unknown`이고 커밋이나 승인한 값으로 필요함을 알 수 없으면 미확인이다.
+3. 배정하지 않은 Task가 done이면 완료 커밋이 있는지로 정한다. `auto` 정책의 커밋 없는 완료는 필요 없다. 병렬 배정으로 바꾸기 전에 끝낸 Task도 같다.
+4. 배정하지 않았고 끝나지도 않은 Task는 계약의 Workflow로 정한다. `commit` 행이 `해당 없음`이면 필요 없다. `implementation` 행이 `필수`이고 `commit` 행이 `필수`나 `필요 시`이며 Commit Policy가 `auto`면 필요하다.
+5. 그 밖에는 미확인이다. 분모를 정할 수 없으므로 denominator가 null이다.
+
+| integration | 뜻 |
+| :--- | :--- |
+| `integrated` | [통합 기록](#통합-기록)이 `integrated`이고 그 후보가 통합 브랜치나 기준 브랜치에 실제로 들어 있다. 배정하지 않은 Task는 완료 커밋이 그 묶음의 통합 브랜치나 기준 브랜치에 들어 있다 |
+| `not-required` | 통합할 변경이 없다. 분모에서 뺀다 |
+| `pending` | 필요하지만 Task가 끝나지 않았다 |
+| `uncollected` | 필요하고 Task는 끝났지만 루트가 그 결과를 받지 않았다. 루트가 맡은 Task도 결과를 기록하고 수집하기 전에는 같다 |
+| `queued`·`held` | 받은 결과가 통합을 기다리거나 보류됐다. 사유는 [통합 결과](#통합-결과)와 같다. 다시 심사하지 않고는 정해지지 않는 상태는 마지막 통합 기록의 것이며 그 시각이 judgedAt이다 |
+| `not-integrated` | 배정하지 않은 Task의 완료 커밋이 어느 쪽에도 없다 |
+| `unknown` | 확인할 수 없다. unknownKeys에 든다 |
+
+- 통합 기록과 실제 브랜치가 어긋난 묶음(`position-changed`·`base-changed`)에서는 받은 결과의 통합 여부를 `unknown`으로 둔다. 기록의 state로 채우지 않는다.
+- 이 Plan의 Task를 배정한 묶음이 없으면 integration은 null이다. 통합률을 말하지 않는다.
+- 기준 브랜치 반영은 통합률에 섞지 않는다. Task의 promoted가 따로 알린다. 원격에 보냈는지는 확인하지 않는다.
+
+### 진행률 결과
+
+출력은 JSON 하나 `{"status","reasons","observedAt","generation","plan","phases","tasks","spaces","batches","issues"}`다. 기록 원문은 옮기지 않는다.
+
+| 키 | 값 |
+| :--- | :--- |
+| observedAt·generation | 읽기를 마친 시각과 그때 registry의 세대 |
+| plan | `{planId,path,work,integration}`. path는 프로젝트 기준 상대 경로다 |
+| phases | 표 순서의 `{phaseId,path,work,integration}` 배열 |
+| tasks | `{key,path,status,workspaceId,localStatus,work,integration,promoted,commit,evidence}` 배열. status는 루트 task.md의 상태, localStatus는 작업 공간의 상태(루트가 맡았거나 배정하지 않았거나 읽지 않았으면 null)다. work와 integration은 `{state,reasons}`이고 reasons는 `{code,keys}` 배열이다. promoted는 통합한 커밋이 모두 기준 브랜치에 있는지이고, 통합하지 않았으면 null이다. evidence는 `{receipt,receivedAt,integration,judgedAt}`로, 근거로 쓴 기록의 상대 경로와 그 시각이다. 없으면 null |
+| spaces | 이 Plan의 Task를 맡은 공간 `{batchId,workspaceId,role,path,branch,state,reasons,current,session,lastCollectedAt,next}` 배열. current는 그 공간의 current가 가리키는 진행 중 Task `{key,status,stage}`이고 stage는 그 Task의 Resume Stage다. session은 실행 세션 `{key,startedAt}`, next는 순서상 다음 Task의 재개 판정 `{key,status,reasons,affectedKeys}`다. 없으면 null |
+| batches | `{batchId,baseRef,integrationBranch,integrationOid,reasons,promotion}` 배열. 승인한 배정과 달라 확인하지 못한 묶음의 baseRef는 null이다. integrationOid는 기록으로 확인한 통합 위치, promotion은 끝나지 않은 [반영](#promotion) 시도 `{attempt,state}` 또는 null이다 |
+| issues | 총수나 중복에 관한 `{code,path}` 배열. 가리킨 곳이 `.memory` 밖이거나 경로로 보이기에 알맞지 않으면 path는 그 표가 있는 문서다 |
+
+| exit | status | 뜻 |
+| :--- | :--- | :--- |
+| 0 | `listed` | 셌다. 미확인과 issues가 있어도 같다 |
+| 0 | `not-managed` | 제어 폴더가 없다. 기존 집계를 쓴다 |
+| 1 | `changed` | 읽는 동안 기록이나 브랜치가 바뀌었다. 한 번 더 읽어도 같아 수치를 내지 않는다. 진행 중인 쓰기가 끝난 뒤 다시 조회한다 |
+| 1 | `blocked` | 정책상 멈췄다. 수치를 내지 않는다 |
+| 2 | `error` | 사용·판독 오류다. 수치를 내지 않는다 |
+
+| 멈춘 사유 | 뜻과 다음 행동 |
+| :--- | :--- |
+| 판별 사유 | [판별](#identity)이 막혔다. 그 사유의 행동을 따른다 |
+| `not-root` | 작업 공간이나 통합 공간에서 불렀다. 루트에서 조회한다 |
+| `assignment-unreadable` | registry의 배정을 읽을 수 없다 |
+| `journal-conflict` | 적용 중이거나 적용하다 멈춘 쓰기가 있어 기록이 섞였을 수 있다. 진행 중인 명령이 있으면 끝난 뒤 다시 조회하고, 중단됐으면 그 명령을 다시 실행해 마친 뒤 조회한다([중단과 복구](#중단과-복구)) |
+| `receipt-unreadable`·`integration-unreadable`·`promotion-unreadable` | 루트의 그 기록을 읽을 수 없다. 사용자가 확인한다 |
+| `plan-unreadable` | 그 Plan 파일을 하나로 찾거나 Phases 표를 읽을 수 없다 |
+
+| Task·공간·묶음 사유 | 뜻과 다음 행동 |
+| :--- | :--- |
+| `evidence-missing` | 루트 기록은 done인데 완료 근거가 없다. [이미 done인 Task](conventions.md#이미-done인-task)를 따른다 |
+| `receipt-missing`·`receipt-mismatch` | 작업 공간에 배정한 Task가 루트에서 done인데 수신 기록이 없거나 다르다. 완료 처리를 확인하고 [수집](#collection)한다 |
+| `reopened` | 받은 뒤 루트가 다시 열었다. 새 Revision을 마치고 수집해야 한다 |
+| `unrecorded` | 작업 공간에서 완료했지만 [결과 기록](#result)이 없다. 그 공간에서 `result`를 실행한다 |
+| `new-completion` | 받은 결과와 다른 새 완료가 작업 공간에 있다. 수집한다 |
+| `contract-changed`·`contract-unreadable` | 결과의 설계가 루트의 지금 계약과 다르거나 대조할 수 없다 |
+| `status-unknown`·`task-unreadable`·`current-unreadable` | 상태 값이나 그 공간의 Task 기록·current를 읽을 수 없다 |
+| `unreachable`·`source-mismatch`·`record-changed`·`session-active` | 출처 공간이나 그 기록을 확인할 수 없거나 세션이 아직 쥐고 있다([수집 결과](#수집-결과)·[통합 결과](#통합-결과)) |
+| `already-assigned` | 같은 Task가 배정 둘에 있다 |
+| `integration-unclear` | 통합이 필요한지 정할 근거가 없다 |
+| 배정·위치 사유 | `assignment-changed`·`base-changed`·`position-changed` 등이다. 같은 이름의 [준비 결과](#준비-결과)·[통합 결과](#통합-결과)를 따른다 |
+
+| issues | 총수 | 뜻 |
+| :--- | :--- | :--- |
+| `phase-link`·`task-link` | 불명 | 표의 행에서 대상을 하나로 찾을 수 없다 |
+| `phase-unlisted`·`task-unlisted` | 불명 | 폴더에 있는데 표에 없다 |
+| `phase-unreadable`·`task-unreadable`·`task-missing` | 불명 | 표가 가리킨 기록을 읽거나 찾을 수 없다 |
+| `phase-mismatch`·`task-mismatch` | 불명 | 상위 Plan 링크나 소속 ID가 다르다 |
+| `task-ambiguous` | 불명 | 같은 Task 키가 둘 이상이다 |
+| `duplicate-row` | 그대로 | 같은 대상을 두 번 적었다. 한 번만 셌다 |
+
+### 진행률 표시
+
+- 분수를 먼저 적는다. denominator가 양수이고 unknownKeys가 비었을 때만 백분율을 소수 첫째 자리까지 덧붙인다.
+- denominator가 0이면 ‘해당 없음’, null이면 ‘확인한 N건, 전체 수 불명’으로 적는다. 0%나 100%로 바꾸지 않는다.
+- unknownKeys는 건수와 함께 Task·사유를 적고, 확인한 분수가 확정된 비율이 아님을 밝힌다.
+- 두 비율이 다르면 차이를 만든 Task를 `uncollected`·`queued`·`held`·`not-required`로 나눠 적는다. 수집 대기, 확인 불가, 통합 불필요를 한데 묶지 않는다.
+
+```text
+작업 완료 2/4 (50.0%) · 코드 통합 1/3 (33.3%) · 2026-12-27T16:00:00+09:00 확인
+- P01-T01 조사: 완료, 통합할 변경 없음
+- P01-T02: 완료, 통합됨(기준 브랜치에는 아직 반영하지 않음)
+- P01-T03: 작업 공간에서 완료, 루트 수집 대기 → 루트에서 수집
+- P01-T04: 시작 전. 같은 공간의 P01-T03 다음이라 이어서 할 수 있음
+```
+
+이 예에서 P01-T02의 커밋만 통합됐으므로 통합률의 분모는 코드 Task 셋이다.

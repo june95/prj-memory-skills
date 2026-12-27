@@ -25,6 +25,8 @@ description: Explain recorded decisions, designs, plans, progress and completed 
 
 사용자가 다른 worktree의 절대 경로를 지정했다면 [작업공간 경계](references/bundled/memory-execute/references/project-profile.md#skill-installation-and-workspace)에 따라 요청한 worktree의 `.memory` 범위만 읽는다. 출처에는 그 worktree 절대 경로와 확인한 브랜치를 적는다. 다른 worktree 참조를 현재 worktree 기준 상대 링크로 바꾸거나 기록·포인터를 쓰지 않는다.
 
+진행률을 물은 Plan이 [병렬로 배정돼](references/bundled/memory-execute/references/worktrees.md#assignment) 있으면 사용자가 worktree를 지정하지 않아도 루트에서 [배정 공간까지 센다](#병렬-배정이-있는-plan). 읽는 범위는 그 명령이 배정과 신원을 확인한 공간뿐이다. 폴더 이름이나 `git worktree list`로 공간을 찾아 직접 읽지 않는다.
+
 결정을 찾는 요청은 아래 Decision Search를 적용한다. 주제·키워드가 명시됐는데도 current의 활성 Task로 대상을 바꾸지 않는다. 이미 확인한 같은 작업공간·자료를 반복 조사하지 않는다.
 
 ## Wiki Questions
@@ -51,6 +53,7 @@ Wiki 자료에 대한 명시 질의는 [prj-memory-wiki](references/bundled/memo
 | decision / Decision Summary / Change Log | 문서/Decision ID·DNN별 선택·기록된 이유·확인·적용 범위·조건부 재검토·기록된 대안·변경/대체 근거(Supersedes/Superseded by 포함) |
 | 실행 보고 | 당시 수행·검증 범위/환경·snapshot·한계 |
 | 코드 / Git | 필요한 현재 구현 또는 특정 시점 변경, 실제 tree와 의도 구분 |
+| 병렬 배정의 [진행률](references/bundled/memory-execute/references/worktrees.md#진행률-결과) | 확인한 시각의 두 비율, Task별 수집·통합·기준 브랜치 반영, 공간별 현재 위치와 다음 Task의 재개 판정, 근거 기록의 경로와 시각 |
 
 단계별 시간·리뷰 차수·토큰을 물으면 [측정 기준](references/bundled/memory-execute/references/templates.md#단계별-측정)에 따라 기존 보고와 요청자가 지정한 로컬 집계만 읽는다. 확인한 범위와 출처를 밝히고, 단계에 귀속할 수 없는 세션 합계·추정값·미확인 항목을 실측값과 구분한다. 중복 호출을 합산하거나 누락된 보고를 채우지 않는다.
 
@@ -109,7 +112,17 @@ Wiki 자료에 대한 명시 질의는 [prj-memory-wiki](references/bundled/memo
 4. **현재 단계**는 해당 Plan의 Active Task·Active Stage와 task.md의 Workflow·Resume Stage를 대조한다. 수행 중과 다음 대기를 구분하고 불일치는 양쪽을 표시한다. 비활성 Plan에 다른 Plan의 현재 단계를 붙이지 않는다. Blocker·Next Step과 current의 해당 보류 기록에서 이유·재개 조건을 찾고, 없으면 미기록으로 둔다. 보류는 실제 상태에 덧붙이며 별도 건수로 합산하지 않는다.
 5. **다음 행동**은 미완료 Task의 Dependencies와 Phase의 Depends On을 대조해 정한다. 선행이 없거나 모두 done으로 확인된 작업 중 차단·보류되지 않은 것만 Plan 순서대로 제시한다. 미완료 선행은 먼저 표시하고 뒤의 일은 조건부로 구분한다. 순환·누락·범위 밖 선행·의존 충돌은 확인할 조건으로 남긴다. 후보가 없으면 완료인지 무엇을 먼저 풀어야 하는지 밝힌다. 조회로 작업을 시작하거나 보류를 해제하지 않는다.
 
-Plan마다 **전체 Plan ID와 완료율 → 상태별 수와 남은 일 → 현재 단계·차단·보류 사유 → 다음 후보와 선행 순서**를 담는다. 수치 옆에 Plan·Phase를, 현재·차단·다음 행동 옆에 실제 Task ID와 상대 링크를 둔다. 누락된 파일은 확인한 상위 표의 행을 출처로 쓴다.
+Plan마다 **전체 Plan ID와 완료율(병렬 배정이 있으면 통합률도) → 상태별 수와 남은 일 → 현재 단계·차단·보류 사유 → 다음 후보와 선행 순서**를 담는다. 수치 옆에 Plan·Phase를, 현재·차단·다음 행동 옆에 실제 Task ID와 상대 링크를 둔다. 누락된 파일은 확인한 상위 표의 행을 출처로 쓴다.
+
+#### 병렬 배정이 있는 Plan
+
+프로젝트에 `.memory/worktrees/`가 없으면 위 순서만 쓴다. 있으면 루트에서 [진행률 요청](references/bundled/memory-execute/references/worktrees.md#진행률-요청)을 Plan마다 한 번 실행한다. 이 명령은 읽기만 한다. 수집·통합·반영·복구나 다른 명령은 실행하지 않는다.
+
+1. 결과가 `listed`가 아니면 사유와 [다음 행동](references/bundled/memory-execute/references/worktrees.md#진행률-결과)만 알린다. 직접 센 수나 기록의 요약으로 비율을 대신 내지 않는다. `not-managed`면 위 순서를 쓴다. 작업 공간에서 물었으면(`not-root`) 루트에서 물어야 한다고 알리고, 요청한 범위가 그 공간이면 그 공간의 current와 Task만 설명한다.
+2. 작업 완료율과 코드 통합률을 [표시 규칙](references/bundled/memory-execute/references/worktrees.md#진행률-표시)대로 나란히 적고, 확인한 시각을 붙인다. Phase별로 묻거나 Phase마다 차이가 클 때만 Phase 수치를 더한다. integration이 null이면 작업 완료율만 적는다.
+3. 두 수가 다른 까닭을 Task로 설명한다. 작업 공간에서 끝났지만 루트가 받지 않은 것, 통합을 기다리는 것, 보류된 것, 통합할 변경이 없는 것, 확인할 수 없는 것을 구분한다. 기준 브랜치 반영은 따로 말하고, 원격 전송은 확인하지 않았다고 밝힌다.
+4. 공간별로 현재 Task와 단계, 실행 세션, 마지막 수집 시각, 막힌 사유를 적는다. 실행 세션이 있다는 것은 지금 실행 중이라는 뜻이 아니라 기록이 남아 있다는 뜻이다. 다음 Task는 next의 판정을 따른다. `ready`면 루트가 앞 결과를 받기 전이어도 그 공간에서 이어 할 수 있고, `waiting`·`stale`·`blocked`면 [사유](references/bundled/memory-execute/references/worktrees.md#readiness)와 먼저 풀 일을 적는다. 배정하지 않은 Task만 위 5의 의존 대조로 정한다. 비율로 다음 Task의 시작 여부를 정하지 않는다.
+5. 설계가 바뀌었거나(`contract-changed`) 브랜치가 옮겨졌으면(`position-changed`·`base-changed`) 기록 당시의 완료·통합과 지금 확인한 범위를 나눠 말한다. 당시 기록은 evidence의 경로와 시각으로 가리킨다. 어느 쪽이 맞는지 정하지 않고 불일치와 복구 경로만 알린다.
 
 ## Explanation Depth
 
@@ -119,7 +132,7 @@ Plan마다 **전체 Plan ID와 완료율 → 상태별 수와 남은 일 → 현
 
 ## Boundaries
 
-설명 호출은 읽기 전용이다. memory/history/current·Task·`work/`·옛 state·Revision·제품·Git 쓰기, 새 Task 등록, 테스트 실행, staging/commit/push·복구를 하지 않는다. 발견·차이·권고는 채팅에만 남기며 실제 변경 요청이면 적절한 기존 진입점으로 연결한다. 사용자 working/index와 과거 증거를 보존하고 비밀 원문을 노출하지 않는다.
+설명 호출은 읽기 전용이다. memory/history/current·Task·`work/`·옛 state·Revision·제품·Git 쓰기, 새 Task 등록, 테스트 실행, staging/commit/push·복구를 하지 않는다. 발견·차이·권고는 채팅에만 남기며 실제 변경 요청이면 적절한 기존 진입점으로 연결한다. 사용자 working/index와 과거 증거를 보존하고 비밀 원문을 노출하지 않는다. 병렬 배정에서도 같다. 실행하는 도우미 명령은 읽기 전용 `progress` 하나이고, 수집 대기나 보류를 찾아도 수집·통합·반영을 대신 실행하지 않는다.
 
 `.memory` 전체의 점검(비표준·미인용 파일, 링크, 용량, 증거 예산, current 크기, 미해결 Task 목록, 상태 불일치)과 승인 항목 정리는 [prj-memory-tidy](references/bundled/memory-tidy/guide.md)가 맡는다. explain은 결정·계획·진행·완료의 설명을 맡는다. `.memory` 전체 점검·정리 요청을 받으면 tidy로 안내하고, 점검 목록 작성이나 정리를 하지 않는다.
 
@@ -133,6 +146,7 @@ Plan마다 **전체 Plan ID와 완료율 → 상태별 수와 남은 일 → 현
 $prj-memory-explain 현재 계획을 짧게 설명해줘
 $prj-memory-explain 현재 계획의 완료율과 막힌 일, 다음에 진행할 수 있는 작업을 알려줘
 prj-memory-explain 2026-08-22-product-api와 2026-08-23-product-ui의 진행률을 계획별로 나눠 보여줘
+prj-memory-explain 병렬로 진행 중인 계획의 작업 완료율과 코드 통합률, 공간별 현재 작업을 알려줘
 $prj-memory-explain 마지막 완료 작업은 무엇이 바뀌었어?
 $prj-memory-explain 지정한 Codex와 Claude Code 설치본을 이 저장소의 공개 폴더와 비교하고 개발 입력도 확인해 줘. 업데이트는 하지 마.
 prj-memory-explain 설계를 선택한 이유와 계획 대비 결과를 알려줘

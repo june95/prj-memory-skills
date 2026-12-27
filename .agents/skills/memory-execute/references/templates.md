@@ -307,6 +307,11 @@ AC가 `fail`로 남은 Task를 [Failed Criteria Closure](conventions.md#failed-c
 
 Plan `Next Step`, Phase `Progress`, Task `Progress`와 current의 진행 필드는 현재 상태·차단 사항·다음 행동만 담는다. Task 사건 이력은 [History](conventions.md#history)에, 단계별 실제 결과는 해당 단계 보고에 둔다. 승인된 계약 변경의 근거는 Task `Change Log`에 남긴다.
 
+### Plan Counts
+
+- Phases 표 Summary의 `(done 수/전체 수)`와 Phase의 `- done: N/M`은 task.md를 센 요약이다. 어긋나면 task.md를 따른다.
+- 병렬로 배정한 Plan도 이 수는 작업 완료만 뜻한다. 코드 통합률과 기준 브랜치 반영은 Plan·Phase에 적지 않고 물을 때마다 [진행률](worktrees.md#progress)로 센다. 통합됐다는 이유로 Task·Phase·Plan의 Status를 바꾸지 않는다.
+
 ### Parallel Proposal
 
 계획 때 [병렬 배정 제안](worktrees.md#proposal)을 분석했으면([명시 분리 요청](worktrees.md#명시-분리-요청) 포함) Plan의 `## Dependencies and Sequencing` 끝에 `### Parallel Proposal` 절을 둔다. 다시 분석하면 이 절을 새 결과로 바꾼다. 승인과 배정 결과는 이 절에 적지 않는다.
@@ -356,7 +361,7 @@ Plan `Next Step`, Phase `Progress`, Task `Progress`와 current의 진행 필드�
 - active: 없음
 ```
 
-active Plan/Phase는 in_progress로 표시할 수 있어도 Task가 실제 시작하지 않았다면 pending으로 유지한다. Phase 표는 Task의 실제 상태와 맞춘다.
+active Plan/Phase는 in_progress로 표시할 수 있어도 Task가 실제 시작하지 않았다면 pending으로 유지한다. Phase 표는 Task의 실제 상태와 맞춘다. 수의 뜻은 [Plan Counts](#plan-counts)와 같다.
 
 ### Shared Environments
 

@@ -16,7 +16,7 @@ import { planAppend, planAppendAll, readHistoryBody, parseHistoryBody } from './
 // Git을 찾아 셸 없이 읽기 명령만 실행한다. 관리 공간의 쓰기(write)와 상태 읽기(status)는 아래 쓰기 관문 절에, 병렬 배정 제안(propose)과
 // 영향 확인(impact)은 그 뒤 Proposal 절에, 승인한 배정의 예약(assign)은 Assignment 절에, 예약한 공간의 준비(provision)는 Provision 절에, 재개 판정(readiness)은
 // Readiness 절에, 완료 결과의 기록(result)과 상태 확인(result-status)은 Result 절에, 루트의 결과 수집(collect)은 Collection 절에, 수집한 결과의
-// 통합(integrate)은 Integration 절에, 통합한 결과를 승인받아 기준 브랜치에 반영하는 것(promote)은 마지막 Promotion 절에 있다.
+// 통합(integrate)은 Integration 절에, 통합한 결과를 승인받아 기준 브랜치에 반영하는 것(promote)은 Promotion 절에, 완료율과 통합률의 조회(progress)는 마지막 Progress 절에 있다.
 
 const recordLimit = 1024 * 1024;
 const hex32 = /^[0-9a-f]{32}$/;
@@ -9155,6 +9155,485 @@ export function promote(args, hooks = {}) {
     } });
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// 진행률(worktrees.md의 Progress). 루트에서 Plan 하나의 작업 완료율과 코드 통합률을 쓰기 없이 센다. ‘Git 조회 전제’를 확인한 뒤 읽기만 한다.
+// 사용법: node worktrees.mjs progress <루트 프로젝트 절대 경로> <Plan ID>
+// 출력: JSON 하나 {"status","reasons","observedAt","generation","plan","phases","tasks","spaces","batches","issues"}. 기록 원문은 옮기지 않는다.
+//   exit 0: listed·not-managed, exit 1: changed·blocked, exit 2: error
+// 잠금을 잡지 않으므로 읽기 앞뒤의 표시(progressMark)를 대조하고, 달라졌으면 한 번만 다시 읽는다.
+
+const taskStatuses = ['pending', 'in_progress', 'blocked', 'done'];
+// 총수를 바꾸지 않는 issues다. 그 밖의 것은 전체 Task 수를 정할 수 없게 한다.
+const harmlessIssues = new Set(['duplicate-row']);
+const progressExit = { listed: 0, 'not-managed': 0, changed: 1, blocked: 1 };
+
+/** 배정에서 그 Plan의 Task를 하나라도 맡은 묶음인지다. */
+const assignsPlan = (batch, planId) => batch.spaces.some(space => space.tasks.some(task => task.key.planId === planId));
+/** 묶음의 worker·root 공간들이다. */
+const workSpaces = batch => batch.spaces.filter(space => space.role !== 'integration');
+
+/** 루트의 registry다. 배정한 Task를 읽을 수 없는 묶음이 있으면 어느 Plan의 것인지 알 수 없으므로 멈춘다. */
+function progressRegistry(control, rootId) {
+  const registry = readRegistry(control);
+  const { value } = registry;
+  if (value.rootId !== rootId || !Array.isArray(value.batches) || !value.batches.every(batch => plainObject(batch) && isId(batch.batchId) &&
+      Array.isArray(batch.spaces) && batch.spaces.every(space => plainObject(space) && isId(space.workspaceId) && spaceRoles.includes(space.role) &&
+        tasksReadable(space)))) throw blocked('assignment-unreadable');
+  return registry;
+}
+
+/**
+ * 읽을 기록과 브랜치의 지금 표시다. 읽기 앞뒤에 같으면 그동안 바뀌지 않은 것으로 본다. 파일은 번호·크기·수정 시각만 본다. 다른 공간은 준비를 마쳤고
+ * 이 저장소의 Git 작업 목록에 있는 것만 본다. 링크가 낀 폴더는 그 아래를 보지 않는다.
+ */
+function progressMark(project, control, rootId, planId) {
+  const marks = [];
+  const mark = file => {
+    let stat = null;
+    try { stat = lstat(file, { bigint: true }); }
+    catch { marks.push([file, 'unreadable']); return null; }
+    marks.push([file, stat && [stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':')]);
+    return stat;
+  };
+  const list = (folder, depth) => {
+    try { rejectLinks(folder); }
+    catch { marks.push([folder, 'link']); return; }
+    if (!mark(folder)?.isDirectory()) return;
+    let names;
+    try { names = fs.readdirSync(folder).sort(); }
+    catch { marks.push([folder, 'unreadable']); return; }
+    for (const name of names) (depth ? list : mark)(path.join(folder, name), depth - 1);
+  };
+  const { batches } = progressRegistry(control, rootId).value;
+  const spaces = batches.filter(batch => assignsPlan(batch, planId)).flatMap(workSpaces), entries = worktreeEntries(project);
+  const others = spaces.filter(space => space.role === 'worker' && space.state === 'prepared').map(space => space.path)
+    .filter(place => entries.some(entry => entry.path !== null && entry.path === place));
+  // 다음 Task의 판정은 같은 공간에 배정한 다른 Plan의 기록도 읽는다.
+  const plans = [...new Set([planId, ...spaces.flatMap(space => space.tasks.map(task => task.key.planId))])].filter(id => relativeParts(id)?.length === 1);
+  for (const root of [project, ...others]) {
+    const memory = path.join(root, '.memory');
+    try { rejectLinks(memory); }
+    catch { marks.push([memory, 'link']); continue; }
+    mark(path.join(memory, 'current.md'));
+    for (const [name, depth] of [['plans', 0], ['decisions', 2], ['worktrees', 0]]) list(path.join(memory, name), depth);
+    for (const name of ['outbox', 'receipts', 'integrations', 'promotions']) list(path.join(memory, 'worktrees', name), 0);
+    for (const id of plans) list(path.join(memory, 'phases', id), 2);
+  }
+  const refs = git(project, ['for-each-ref', '--format=%(refname) %(objectname) %(symref)', headsRef]);
+  if (refs.status !== 0) throw fail('git-error');
+  return hashOf([marks, entries, refs.stdout]);
+}
+
+/** 절의 첫 표에서 행마다 Blueprint 칸(그 머리가 없으면 행 전체)의 링크 대상들이다. 절이나 표를 하나로 찾지 못하면 null이다. */
+function blueprintRows(doc, title, dir) {
+  const headings = doc.headings.filter(heading => heading.level === 2 && heading.title === title);
+  if (headings.length !== 1) return null;
+  let at = null, ended = false;
+  const rows = [];
+  sectionLines(doc, headings[0]).forEach((line, offset) => {
+    const cells = offset > 0 && doc.plain.has(headings[0].index + offset) ? tableCells(line) : null;
+    if (ended || !cells) { ended ||= at !== null; return; }
+    if (at === null) { at = cells.indexOf('Blueprint'); return; }
+    if (cells.every(cell => /^:?-+:?$/.test(cell))) return;
+    rows.push(linkTargets([at < 0 ? line : cells[at] ?? ''], dir));
+  });
+  return at === null ? null : rows;
+}
+
+const foldedPath = file => file.toUpperCase().toLowerCase();
+/** issues에 싣는 경로다. `.memory` 밖이거나 숨은 문자가 있거나 너무 길면, 그것을 적은 기록(owner)의 경로를 대신 싣는다. */
+function issuePath(memory, file, owner) {
+  const text = insideFolder(memory, file) ? shownPath(memory, file) : null;
+  return text !== null && text.length <= shownLimit && !hiddenText.test(text) ? text : shownPath(memory, owner);
+}
+
+/**
+ * Plan 파일 → phase.md → task.md로 찾은 Task들이다: {file, phases, issues}. phases는 {phaseId, file, tasks, ambiguous(같은 키가 둘 이상인 키들),
+ * known(전체 수를 정할 수 있는지)}이고, plan 전체의 known은 plan에 있다.
+ */
+function planTasks(memory, planId, cache) {
+  const unreadable = () => blocked('plan-unreadable');
+  const file = planFileOf(memory, planId, unreadable);
+  const text = readSource(file, sourceLimit), doc = text === null ? null : markdownDoc(text);
+  const planRows = doc && blueprintRows(doc, 'Phases', path.dirname(file));
+  if (!planRows) throw unreadable();
+  const issues = [], home = path.join(memory, 'phases', planId), phases = [];
+  /** 행마다 이름이 name인 파일 하나를 가리키는지 보고, 같은 대상을 다시 적은 행은 뺀다. */
+  const targetsOf = (rows, name, owner, code, note) => {
+    const found = new Map();
+    for (const row of rows) {
+      const files = row.filter(target => !target.broken && path.basename(target.file) === name).map(target => target.file);
+      const [first] = files;
+      if (!first || files.some(other => !samePath(other, first))) note(code, owner);
+      else if (found.has(foldedPath(first))) note('duplicate-row', first, owner);
+      else found.set(foldedPath(first), first);
+    }
+    return found;
+  };
+  let planKnown = true;
+  const planNote = (code, at, owner = file) => {
+    issues.push({ code, path: issuePath(memory, at, owner) });
+    if (!harmlessIssues.has(code)) planKnown = false;
+  };
+  for (const phaseFile of targetsOf(planRows, 'phase.md', file, 'phase-link', planNote).values()) {
+    const folder = path.dirname(phaseFile), phaseId = path.basename(folder);
+    if (path.dirname(folder) !== home || relativeParts(phaseId)?.length !== 1) { planNote('phase-mismatch', phaseFile); continue; }
+    const phase = { phaseId, file: phaseFile, tasks: [], ambiguous: [], known: true };
+    phases.push(phase);
+    const note = (code, at, owner = phaseFile) => {
+      issues.push({ code, path: issuePath(memory, at, owner) });
+      if (!harmlessIssues.has(code)) phase.known = false;
+    };
+    const phaseText = readSource(phaseFile, sourceLimit), phaseDoc = phaseText === null ? null : markdownDoc(phaseText);
+    const rows = phaseDoc && blueprintRows(phaseDoc, 'Tasks', folder);
+    const scanned = phaseTasks(memory, planId, phaseId, cache);
+    const unreadable = new Set(scanned.unreadable.map(at => foldedPath(path.join(path.dirname(memory), at))));
+    for (const at of scanned.unreadable) note('task-unreadable', path.join(path.dirname(memory), at));
+    const taskFileOf = task => path.join(task.dir, 'task.md'), known = new Set(scanned.tasks.map(task => foldedPath(taskFileOf(task))));
+    let listed = null;
+    if (!rows) note('phase-unreadable', phaseFile);
+    else {
+      const above = linkTargets(phaseDoc.lines.filter((line, index) => phaseDoc.plain.has(index) && line.startsWith('- Plan:')), folder);
+      if (above.some(target => target.broken || !samePath(target.file, file))) note('phase-mismatch', phaseFile);
+      listed = targetsOf(rows, 'task.md', phaseFile, 'task-link', note);
+    }
+    for (const [folded, taskFile] of listed ?? []) {
+      if (known.has(folded)) continue;
+      if (path.dirname(path.dirname(taskFile)) !== folder) note('task-mismatch', taskFile);
+      else if (!unreadable.has(folded)) note('task-missing', taskFile);
+    }
+    for (const task of scanned.tasks) {
+      const taskFile = taskFileOf(task);
+      if (listed && !listed.has(foldedPath(taskFile))) note('task-unlisted', taskFile);
+      if (task.key.planId !== planId || task.key.phaseId !== phaseId) { note('task-mismatch', taskFile); continue; }
+      if (scanned.tasks.filter(other => sameTask(other.key, task.key)).length === 1) { phase.tasks.push(task); continue; }
+      note('task-ambiguous', taskFile);
+      if (!phase.ambiguous.some(key => sameTask(key, task.key))) phase.ambiguous.push(taskKeyOf(task.key));
+    }
+    // 표의 순서로 보인다. 표에 없는 것은 뒤에 둔다.
+    const order = new Map([...listed?.keys() ?? []].map((folded, at) => [folded, at]));
+    const place = task => order.get(foldedPath(taskFileOf(task))) ?? order.size;
+    phase.tasks.sort((a, b) => place(a) - place(b));
+  }
+  let entries = [];
+  try {
+    rejectLinks(home);
+    entries = lstat(home) ? fs.readdirSync(home) : [];
+  }
+  catch { planNote('phase-unreadable', home); }
+  for (const name of entries) {
+    const phaseFile = path.join(home, name, 'phase.md');
+    if (presentOrUnknown(phaseFile) && !phases.some(phase => samePath(phase.file, phaseFile))) planNote('phase-unlisted', phaseFile);
+  }
+  return { file, phases, issues, known: planKnown && phases.every(phase => phase.known) };
+}
+
+/**
+ * 묶음 하나를 쓰기 없이 확인한 것이다. judge는 통합 심사가 쓰는 문맥이고, 배정을 승인한 그대로 읽지 못하면 null이다. reason은 배정이나 통합 위치를
+ * 확인하지 못한 사유다. 그때 judge가 있어도 tip과 base는 믿지 않는다.
+ */
+function progressBatch(scope, batch) {
+  const { project, memory, control, rootId, registry, receipts, records, promotions, cache } = scope;
+  const [space] = batch.spaces.filter(item => item.role === 'integration');
+  const found = { batch, space: space ?? null, judge: null, reason: null };
+  try {
+    provisionBatch(registry.value, { batchId: batch.batchId, fingerprint: batch.approval?.fingerprint }, rootId);
+    if (batch.spaces.filter(item => item.role === 'integration').length !== 1) throw blocked('assignment-unreadable');
+    found.judge = { project, memory, control, rootId, batch, receipts, records, promotions, tip: null, base: null, rootWork: [], named: null, confirmed: null,
+      mergeLimit: 0, timeouts: [], cache, judged: new Map(), fixed: new Map() };
+    checkBase(project, batch);
+    const tip = integrationPosition(batch, records), head = commitOf(project, headsRef + space.branch);
+    const passed = [...records.values()].find(record => record.batchId === batch.batchId && isOpen(record) && record.attempt.verdict === 'passed');
+    if ((space.state === 'prepared' || tip !== batch.baseOid) && head !== tip && !(passed && head === passed.attempt.candidateOid)) {
+      throw blocked('position-changed');
+    }
+    Object.assign(found.judge, { tip, base: commitOf(project, batch.baseRef) });
+  } catch (caught) {
+    if (unexpected(caught) && !(caught instanceof BatchHold)) throw caught;
+    found.reason = caught instanceof BatchHold ? caught.reasons[0].code : outcomeOf(caught).reason;
+  }
+  return found;
+}
+
+/** 루트에서 읽은 것을 모은다. 적용하다 멈춘 쓰기가 있으면 기록이 섞였을 수 있어 멈춘다. */
+function progressScope(project, control, rootId, planId) {
+  const memory = path.dirname(control), registry = progressRegistry(control, rootId);
+  if (readJournal(control)?.step === 'prepared') throw blocked('journal-conflict');
+  const { records } = readIntegrations(control);
+  const scope = { project, memory, control, rootId, registry, receipts: readReceipts(control), records,
+    promotions: readPromotions(control, registry.value).promotions, cache: newCache(), caches: new Map() };
+  scope.batches = registry.value.batches.filter(batch => assignsPlan(batch, planId)).map(batch => progressBatch(scope, batch));
+  scope.assigned = new Map();
+  for (const found of scope.batches) for (const space of workSpaces(found.batch)) for (const task of space.tasks) {
+    remember(scope.assigned, taskText(task.key), () => []).push({ found, space, task });
+  }
+  return scope;
+}
+
+/** 작업 공간에서 그 Task의 기록이다: {task}, 또는 출처를 확인하거나 읽을 수 없는 사유 {code}다. held는 그 공간의 세션이 이 Task를 쥐고 있는지다. */
+function spaceTask(scope, { found, space }, key) {
+  const source = integrationSource(found.judge, space);
+  if (source.code) return { code: source.code };
+  const { task } = locateTask(path.join(source.project, '.memory'), key, remember(scope.caches, space.workspaceId, newCache));
+  return task ? { task, held: sameTask(source.session, key) } : { code: 'task-unreadable' };
+}
+
+/** 기록이 적은 완료 커밋이다. 커밋 없는 완료나 형식이 다른 값이면 null이다. */
+const recordedCommit = task => {
+  const value = taskField(task, 'Progress', 'Commit Hash');
+  return value !== null && oidText.test(value) ? value : null;
+};
+const sameCompletion = (receipt, revision, commit) => receipt !== null && receipt.revision === revision && receipt.commitOid === commit;
+
+/** Task 하나의 작업 상태다: {state, reasons(코드들), local(작업 공간의 상태), commit, receipt(지금 완료의 수신 기록), last(가장 늦은 수신 기록)}. */
+function workState(scope, task, places) {
+  const [place] = places;
+  const out = { state: 'open', reasons: [], local: null, commit: null, receipt: null, last: null };
+  const settle = (state, ...reasons) => { out.reasons.push(...reasons); return { ...out, state }; };
+  if (places.length > 1) return settle('unknown', 'already-assigned');
+  if (place && !place.found.judge) return settle('unknown', place.found.reason);
+  const worker = place?.space.role === 'worker', prepared = place?.space.state === 'prepared';
+  out.last = place ? latestOf(place.found.judge, task.key) : null;
+  if (!taskStatuses.includes(task.status)) return settle('unknown', 'status-unknown');
+  const local = worker && prepared ? spaceTask(scope, place, task.key) : null;
+  if (local?.task && taskStatuses.includes(local.task.status)) out.local = local.task.status;
+  const localNew = out.local === 'done' && !sameCompletion(out.last, local.task.revision, recordedCommit(local.task));
+
+  if (task.status === 'done') {
+    const evidence = completionEvidence(scope.project, task);
+    if (!evidence) return settle('unknown', 'evidence-missing');
+    out.commit = evidence.commit;
+    if (sameCompletion(out.last, task.revision, evidence.commit)) out.receipt = out.last;
+    if (worker && !out.receipt) return settle('unknown', out.last ? 'receipt-mismatch' : 'receipt-missing');
+    if (localNew) out.reasons.push('new-completion');
+    if (out.receipt) {
+      // 출처를 읽지 못하면 설계만 대조하지 못한 것이다. 완료는 루트에 받은 근거로 확인했다.
+      const received = receivedResult(place.found.judge, task.key);
+      if (received.code) out.reasons.push(received.code);
+      else {
+        const contract = rootContract(place.found.judge, task.key);
+        if (contract?.hash !== received.value.contractHash) return settle('unknown', contract ? 'contract-changed' : 'contract-unreadable');
+      }
+    }
+    return settle('done');
+  }
+  if (out.last) out.reasons.push('reopened');
+  if (!local) return settle('open');
+  if (local.code) return settle('unknown', local.code);
+  if (out.local === null) return settle('unknown', 'status-unknown');
+  if (!localNew) return settle('open');
+  out.commit = recordedCommit(local.task);
+  if (local.held) return settle('uncollected', 'session-active');
+  let outbox;
+  try { outbox = readOutbox(integrationSource(place.found.judge, place.space).control); }
+  catch (caught) {
+    if (unexpected(caught)) throw caught;
+    return settle('uncollected', 'record-changed');
+  }
+  const recorded = outbox.some(({ value }) => sameTask(value.task, task.key) && value.revision === local.task.revision && value.commitOid === out.commit);
+  return recorded ? settle('uncollected') : settle('uncollected', 'unrecorded');
+}
+
+/** 배정하지 않은, 끝나지 않은 Task가 통합할 변경을 만들지를 계약의 Workflow로 정한다. 정할 수 없으면 null이다. */
+function plansCommit(task) {
+  const commit = workflowRow(task, 'commit')?.applicability, implementation = workflowRow(task, 'implementation')?.applicability;
+  if (commit === '해당 없음') return false;
+  return implementation === '필수' && ['필수', '필요 시'].includes(commit) && commitPolicy(task) === 'auto' ? true : null;
+}
+
+/** Task 하나의 통합 상태다: {state, reasons({code,keys}들), needed(통합이 필요한지. 모르면 null), record(통합 기록), targets(들어간 커밋들), env}. */
+function codeState(scope, task, places, work) {
+  const [place] = places;
+  const coded = list => list.map(item => typeof item === 'string' ? { code: item, keys: [] } : { code: item.code, keys: item.keys.map(taskKeyOf) });
+  const settle = (state, needed, reasons = [], more = {}) => ({ state, needed, reasons: coded(reasons), record: null, targets: [], env: null, ...more });
+  const unclear = reasons => settle('unknown', null, reasons.length ? reasons : ['integration-unclear']);
+  /** 완료 커밋이 확인한 묶음의 통합 브랜치나 기준 브랜치에 있는지다. 있으면 그 문맥이다. */
+  const holding = (envs, commit) => envs.find(env => isInside(env, commit)) ?? null;
+
+  if (!place) {
+    if (work.state === 'unknown') return unclear(work.reasons);
+    if (work.state !== 'done') {
+      const needed = plansCommit(task);
+      return needed === null ? unclear([]) : needed ? settle('pending', true) : settle('not-required', false);
+    }
+    if (work.commit === null) return commitPolicy(task) === 'auto' ? settle('not-required', false) : unclear([]);
+    const env = holding(scope.batches.filter(({ judge, reason }) => judge && !reason).map(({ judge }) => judge), work.commit);
+    if (env) return settle('integrated', true, [], { targets: [work.commit], env });
+    const broken = scope.batches.find(({ reason }) => reason)?.reason;
+    return broken ? settle('unknown', true, [broken]) : settle('not-integrated', true);
+  }
+  if (places.length > 1 || !place.found.judge) return unclear(work.reasons);
+  const { found: { judge, reason } } = place;
+  const declared = typeof place.task.integrationRequired === 'boolean' ? place.task.integrationRequired : null;
+  const committed = receiptsOf(judge, task.key).some(({ commitOid }) => commitOid !== null);
+  if (work.state === 'unknown') {
+    // 받은 결과가 없으면 통합되지 않은 것은 분명하다. 필요한지는 배정이 정한다.
+    if (work.last === null && task.status !== 'done' && declared !== null) return declared ? settle('pending', true, work.reasons) : settle('not-required', false);
+    return settle('unknown', committed || work.commit !== null || declared === true ? true : null, work.reasons);
+  }
+  if (!work.receipt) {
+    // 받기 전에는 커밋이 있으면 필요하고, 없으면 배정이 정한다. 작업 브랜치에 남은 커밋은 받은 뒤의 심사가 본다.
+    const needed = work.commit !== null || committed || declared;
+    if (needed === null) return unclear([]);
+    if (!needed) return settle('not-required', false);
+    return settle(work.state === 'open' ? 'pending' : 'uncollected', true);
+  }
+
+  // 받은 결과다. 커밋 없는 완료여도 받지 않은 앞 완료의 커밋이 작업 브랜치에 남아 있을 수 있으므로, 통합할 것이 없는지는 심사가 정한다.
+  const record = scope.records.get(work.receipt.resultId) ?? null;
+  const open = openResult(judge, task.key);
+  const bare = work.commit === null && !committed;
+  if (open.state === 'not-required' && (bare || !reason)) {
+    // 앞 완료의 커밋이 이미 들어갔으면 이 Task의 코드는 통합돼 있다. 통합 위치를 모르면 남은 커밋이 없다는 것만 안다.
+    const targets = reason ? [] : ownCommits(judge, task.key).filter(commit => isInside(judge, commit));
+    return targets.length ? settle('integrated', true, [], { record, targets, env: judge }) : settle('not-required', false, [], { record });
+  }
+  // 심사가 통합할 커밋을 찾았거나(확인받은 커밋 포함), 이미 통합했거나, 변경을 커밋하지 않은 완료면 필요하다. 아니면 심사에 필요한 것을 읽지 못한
+  // 것이라 필요한지도 모른다.
+  const has = code => open.reasons.some(item => item.code === code);
+  const found = !bare || open.state === 'integrated' || open.target !== null || has('no-commit');
+  if (reason) return settle('unknown', found ? true : null, [reason], { record });
+  if (!found && !has('unapproved-commit')) return settle('unknown', null, open.reasons, { record });
+  if (open.state === 'integrated') {
+    return isInside(judge, record.candidateOid) ? settle('integrated', true, [], { record, targets: [record.targetOid ?? record.candidateOid], env: judge })
+      : settle('unknown', true, ['position-changed'], { record });
+  }
+  return open.state ? settle(open.state, true, open.reasons, { record }) : settle(record?.state ?? 'queued', true, record?.reasons ?? [], { record });
+}
+
+const noteOf = code => ({ code, keys: [] });
+const controlPath = (kind, resultId) => `.memory/worktrees/${kind}/${resultId}.json`;
+const stampOrNull = value => stampText(value) ? value : null;
+
+/** Task 하나의 행이다. needed는 집계에만 쓴다. */
+function progressRow(scope, task) {
+  const places = scope.assigned.get(taskText(task.key)) ?? [];
+  const work = workState(scope, task, places);
+  let code = null;
+  if (scope.batches.length) {
+    try { code = codeState(scope, task, places, work); }
+    catch (caught) {
+      // 이 Task의 커밋이나 이력을 Git이 읽지 못했다. 다른 Task는 이어서 센다.
+      if (!resultFailure(caught)) throw caught;
+      code = { state: 'unknown', needed: work.commit !== null ? true : null, reasons: [noteOf(caught.reason)], record: null, targets: [], env: null };
+    }
+  }
+  const { record = null, targets = [], env = null } = code ?? {};
+  return { needed: code?.needed ?? null, row: {
+    key: taskKeyOf(task.key), path: shownPath(scope.memory, path.join(task.dir, 'task.md')), status: taskStatuses.includes(task.status) ? task.status : null,
+    workspaceId: places.length === 1 ? places[0].space.workspaceId : null, localStatus: work.local,
+    work: { state: work.state, reasons: [...new Set(work.reasons)].map(noteOf) }, integration: code && { state: code.state, reasons: code.reasons },
+    promoted: code?.state === 'integrated' ? env.base !== null && targets.every(commit => holdsCommit(env, commit, env.base)) : null, commit: work.commit,
+    evidence: { receipt: work.last && controlPath('receipts', work.last.resultId), receivedAt: work.last && stampOrNull(work.last.receivedAt),
+      integration: record && controlPath('integrations', record.resultId), judgedAt: record && stampOrNull(record.updatedAt) },
+  } };
+}
+
+/** 행들의 두 집계다. known이 false면 전체 수를 정할 수 없다. ambiguous는 어느 기록인지 정할 수 없는 키들이다. */
+function countRows(found, known, ambiguous, managed) {
+  const keysOf = pick => [...found.filter(pick).map(({ row }) => row.key), ...ambiguous].sort(keyOrder);
+  const count = pick => found.filter(pick).length;
+  return {
+    work: { numerator: count(({ row }) => row.work.state === 'done'), denominator: known ? found.length : null,
+      unknownKeys: keysOf(({ row }) => row.work.state === 'unknown') },
+    integration: managed ? { numerator: count(({ row }) => row.integration.state === 'integrated'),
+      denominator: known && found.every(({ needed }) => needed !== null) ? count(({ needed }) => needed) : null,
+      unknownKeys: keysOf(({ row }) => row.integration.state === 'unknown') } : null,
+  };
+}
+
+/** 공간 하나의 지금 위치와 다음 Task의 재개 판정이다. */
+function spaceProgress(scope, found, space) {
+  const { batch, judge, reason } = found, prepared = space.state === 'prepared';
+  const out = { batchId: batch.batchId, workspaceId: space.workspaceId, role: space.role, path: space.path, branch: space.branch,
+    state: ['reserved', 'preparing', 'prepared'].includes(space.state) ? space.state : null, reasons: [], current: null, session: null,
+    lastCollectedAt: null, next: null };
+  const received = scope.receipts.filter(receipt => receipt.batchId === batch.batchId && receipt.workspaceId === space.workspaceId);
+  if (received.length) out.lastCollectedAt = stampOrNull(latestReceipt(received).receivedAt);
+  if (!judge) return { ...out, reasons: [noteOf(reason)] };
+  if (!prepared) return out;
+  const source = integrationSource(judge, space);
+  if (source.code) return { ...out, reasons: [noteOf(source.code)] };
+  const memory = path.join(source.project, '.memory');
+  const cache = space.role === 'root' ? scope.cache : remember(scope.caches, space.workspaceId, newCache);
+  const active = activeKeys(memory), session = readSession(source.control)?.record ?? null;
+  if (active === null) out.reasons.push(noteOf('current-unreadable'));
+  const { task: current } = active?.length ? locateTask(memory, active[0], cache) : {};
+  if (current && isTaskKey(current.key) && taskStatuses.includes(current.status)) {
+    out.current = { key: taskKeyOf(current.key), status: current.status, stage: resumeStage(current) };
+  }
+  if (session) out.session = { key: taskKeyOf(session.task), startedAt: stampOrNull(session.startedAt) };
+  // 루트가 다시 연 Task는 이 공간의 기록이 옛 완료여도 끝난 것이 아니다.
+  const finished = ({ key }) => locateTask(memory, key, cache).task?.status === 'done' &&
+    !(space.role === 'worker' && latestOf(judge, key) && ['pending', 'in_progress', 'blocked'].includes(locateTask(scope.memory, key, scope.cache).task?.status));
+  const next = orderedTasks(space).find(task => !finished(task));
+  if (next) {
+    const { key } = next, { result } = readiness(['readiness', source.project, key.planId, key.phaseId, key.taskId, 'start']);
+    out.next = { key: taskKeyOf(key), ...result };
+  }
+  return out;
+}
+
+/** 한 번 읽어 만든 결과다. */
+function readProgress(project, control, rootId, planId) {
+  const scope = progressScope(project, control, rootId, planId), managed = scope.batches.length > 0;
+  const { file, phases, issues, known } = planTasks(scope.memory, planId, scope.cache);
+  const counted = phases.map(phase => ({ phase, found: phase.tasks.map(task => progressRow(scope, task)) }));
+  const all = counted.flatMap(({ found }) => found);
+  return {
+    generation: scope.registry.value.generation,
+    plan: { planId, path: shownPath(scope.memory, file), ...countRows(all, known, phases.flatMap(phase => phase.ambiguous), managed) },
+    phases: counted.map(({ phase, found }) => ({ phaseId: phase.phaseId, path: shownPath(scope.memory, phase.file),
+      ...countRows(found, phase.known, phase.ambiguous, managed) })),
+    tasks: all.map(({ row }) => row),
+    spaces: scope.batches.flatMap(found => workSpaces(found.batch).filter(space => space.tasks.some(task => task.key.planId === planId))
+      .map(space => spaceProgress(scope, found, space))),
+    batches: scope.batches.map(({ batch, space, judge, reason }) => {
+      const live = livePromotion(scope, batch.batchId);
+      return { batchId: batch.batchId, baseRef: judge ? batch.baseRef : null, integrationBranch: space?.branch ?? null, integrationOid: judge?.tip ?? null,
+        reasons: reason ? [noteOf(reason)] : [], promotion: live && { attempt: live.attempt, state: live.state } };
+    }),
+    issues,
+  };
+}
+
+/**
+ * 루트에서 Plan 하나의 작업 완료율과 코드 통합률을 쓰기 없이 센다(worktrees.md의 Progress).
+ * @param {string[]} args ['progress', 루트 프로젝트 절대 경로, Plan ID]
+ * @param {{onStep?:(name:string)=>void}} [hooks] 테스트가 읽는 도중의 변경을 만들려고 넘기는 콜백이다.
+ */
+export function progress(args, hooks = {}) {
+  const empty = { observedAt: null, generation: null, plan: null, phases: [], tasks: [], spaces: [], batches: [], issues: [] };
+  const finish = (status, reasons = [], found = {}) => ({ exit: progressExit[status] ?? 2, result: { status, reasons, ...empty, ...found } });
+  try {
+    const planId = args[2];
+    if (analysisUsage(args, 'progress') || relativeParts(planId)?.length !== 1) throw broken('usage');
+    const project = projectPath(args[1]), control = controlFolder(project);
+    if (!control) return finish('not-managed');
+    const { exit, result: { mode, rootId, reason } } = inspect(['inspect', project]);
+    if (exit !== 0) throw exit === 1 ? blocked(reason) : broken(reason);
+    if (mode !== 'root') throw blocked('not-root');
+    for (let left = 2; left > 0; left--) {
+      const before = progressMark(project, control, rootId, planId);
+      let found = null, failure = null;
+      try { found = readProgress(project, control, rootId, planId); }
+      catch (caught) {
+        if (unexpected(caught) && !(caught instanceof Hold)) throw caught;
+        failure = caught;
+      }
+      hooks.onStep?.('read');
+      // 다른 명령이 쓰는 도중에 읽었으면 판독 오류도 그 때문일 수 있다. 그동안 바뀌지 않았을 때만 그 오류로 멈춘다.
+      if (progressMark(project, control, rootId, planId) !== before) continue;
+      if (failure) throw failure;
+      return finish('listed', [], { observedAt: stampOf(new Date()), ...found });
+    }
+    return finish('changed', ['changed']);
+  } catch (caught) {
+    const outcome = caught instanceof Hold ? (caught.status === 'blocked' ? blocked : broken)(caught.reasons[0]) : outcomeOf(caught);
+    return finish(outcome.status === 'error' ? 'error' : 'blocked', [outcome.reason]);
+  }
+}
+
 // 가져오기만 하면 실행하지 않는다. 링크·junction으로 설치된 경로에서 직접 실행해도 실제 경로로 대조한다.
 const invoked = (() => {
   try {
@@ -9167,7 +9646,7 @@ const invoked = (() => {
 })();
 if (invoked) {
   const args = process.argv.slice(2);
-  const commands = { write, status, propose, impact, assign, provision, readiness, result, 'result-status': resultStatus, collect, integrate, promote };
+  const commands = { write, status, propose, impact, assign, provision, readiness, result, 'result-status': resultStatus, collect, integrate, promote, progress };
   const { exit, result: output } = (Object.hasOwn(commands, args[0]) ? commands[args[0]] : inspect)(args);
   process.stdout.write(JSON.stringify(output) + '\n');
   process.exitCode = exit;
