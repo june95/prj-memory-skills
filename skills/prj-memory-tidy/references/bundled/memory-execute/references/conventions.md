@@ -9,7 +9,7 @@ Project Memory의 인터뷰, 등록, 계획, 실행이 공유하는 계약이다
 | 공통 규칙 | 상세 소유자 | 소비자가 남길 요약 |
 | :--- | :--- | :--- |
 | ID·로컬 경로·상태·활성 위치 | [Paths](#paths), [Task Fields](#task-fields), [State Ownership](#state-ownership) | 실제 대상과 현재/마지막 완료를 구분, 사용자 위치 보존 |
-| 병렬 작업 공간 신원·제어 기록·쓰기·완료 결과 기록·수집·통합·기준 브랜치 반영 | [Parallel Worktrees](worktrees.md#identity)·[Writes](worktrees.md#writes)·[Result](worktrees.md#result)·[Collection](worktrees.md#collection)·[Integration](worktrees.md#integration)·[Promotion](worktrees.md#promotion) | 제어 폴더가 없으면 단일 흐름. 있으면 판별 뒤 모든 `.memory` 쓰기를 쓰기 관문으로 하고, 판별이 막히면 쓰지 않음. 배정 Task는 완료 처리 뒤 결과 기록과 그 Task의 수집·통합, 루트는 실행 시작 때 전체 수집·통합. 통합은 통합 브랜치까지만, 기준 브랜치는 전체 검증 결과를 본 별도 승인으로만 |
+| 병렬 작업 공간 신원·제어 기록·쓰기·완료 결과 기록·수집·통합·기준 브랜치 반영·공간 정리 | [Parallel Worktrees](worktrees.md#identity)·[Writes](worktrees.md#writes)·[Result](worktrees.md#result)·[Collection](worktrees.md#collection)·[Integration](worktrees.md#integration)·[Promotion](worktrees.md#promotion)·[Cleanup](worktrees.md#cleanup) | 제어 폴더가 없으면 단일 흐름. 있으면 판별 뒤 모든 `.memory` 쓰기를 쓰기 관문으로 하고, 판별이 막히면 쓰지 않음. 배정 Task는 완료 처리 뒤 결과 기록과 그 Task의 수집·통합, 루트는 실행 시작 때 전체 수집·통합. 통합은 통합 브랜치까지만, 기준 브랜치는 전체 검증 결과를 본 별도 승인으로만 |
 | 작업 파일·증거 예산·완료 시 정리 | [Working Files](#working-files), [Working File Cleanup](commit-check.md#working-file-cleanup) | 작업 파일은 `.memory` 밖 OS 임시 폴더, 재개 상태만 `work/`, 인용 증거는 `evidence/`·`captures/`와 그 합계 예산, `.memory` 안 코드 실행·링크·인증 정보 금지, 완료 때 소유 확인된 작업 항목만 정리, 기록·인용 증거·미확인 항목 보존, 링크 미추적 |
 | 등록·분할·확정 선택 | [Registration and Planning](#registration-and-planning), [Change Boundaries](#change-boundaries) | 계획/등록 구현 금지, 미결정만 질문, 충돌 선택은 한 번 지적 |
 | 단계 선택·단독 실행 경계 | [Workflow](#workflow), [Stage Isolation](#stage-isolation) | 요청한 단계만 수행, 자동 완료/전진 금지 |
@@ -483,7 +483,7 @@ AC가 `fail`로 남은 Task를 그 상태로 마무리하는 길은 하나다. �
 
 - 같은 `.memory`를 변경하는 실행 담당은 한 번에 한 명이다. 제품·Git·보고·Task/current/history 쓰기는 실행 담당이 수행하며, 별도 읽기 전용 리뷰어는 결과만 반환한다. Codex/Claude Code 등 도구를 교체할 때 기존 실행을 끝내거나 멈추고 기록을 확인해 순차 재개한다. 각 `.memory`는 current 하나를 유지하며 같은 폴더의 다중 current·상시 잠금 엔진·승인 없는 worktree 생성으로 구현하지 않는다. 리뷰 권한·결과 기록은 [Review Delegation](review.md#review-delegation)을 따른다.
 - 현재 실행은 자기 worktree의 `.memory`에 쓴다. 같은 Git 저장소의 다른 브랜치나 linked worktree의 기록은 명시 경로로 읽기만 한다. 이 참조를 근거로 다른 worktree에 기록을 쓰거나 포인터를 전환하지 않는다.
-- 예외는 사용자가 승인해 `.memory/worktrees/`로 등록한 병렬 작업뿐이다. 그 작업 공간은 쓰기 전에 [Parallel Worktrees](worktrees.md#identity)의 판별을 따른다. 판별이 막히면 쓰지 않으며 제어 기록을 지워 단일 흐름으로 우회하지 않는다. 각 공간은 자기 current를 두고, 다른 공간의 기록에는 그 문서에 정의된 절차만 쓴다. 그 공간의 `.memory` 쓰기(current·Task·보고·Plan·Phase·결정·프로젝트 설정·Wiki·캡처·정리·history)는 [쓰기 관문](worktrees.md#writes)으로만 하고, Task 실행은 그 문서의 [실행 세션](worktrees.md#실행-세션)을 따른다. 승인한 병렬 배정(예약)은 루트 registry의 batches에 한 번만 두고 [배정](worktrees.md#assignment)으로만 쓴다. 예약은 current·Task 상태를 바꾸지 않는다. 작업 공간이 완료한 배정 Task의 기록과 루트 Phase·Plan 진행률은 루트의 [수집](worktrees.md#collection)만 루트에 반영한다. 수집은 루트 current를 바꾸지 않는다. [통합](worktrees.md#integration)과 [기준 브랜치 반영](worktrees.md#promotion)은 루트의 통합·반영 기록과 registry만 같은 쓰기 잠금으로 쓰고, Task 기록과 current를 바꾸지 않는다. 제어 폴더가 없는 작업 공간은 위 단일 규칙 그대로다.
+- 예외는 사용자가 승인해 `.memory/worktrees/`로 등록한 병렬 작업뿐이다. 그 작업 공간은 쓰기 전에 [Parallel Worktrees](worktrees.md#identity)의 판별을 따른다. 판별이 막히면 쓰지 않으며 제어 기록을 지워 단일 흐름으로 우회하지 않는다. 각 공간은 자기 current를 두고, 다른 공간의 기록에는 그 문서에 정의된 절차만 쓴다. 그 공간의 `.memory` 쓰기(current·Task·보고·Plan·Phase·결정·프로젝트 설정·Wiki·캡처·정리·history)는 [쓰기 관문](worktrees.md#writes)으로만 하고, Task 실행은 그 문서의 [실행 세션](worktrees.md#실행-세션)을 따른다. 승인한 병렬 배정(예약)은 루트 registry의 batches에 한 번만 두고 [배정](worktrees.md#assignment)으로만 쓴다. 예약은 current·Task 상태를 바꾸지 않는다. 작업 공간이 완료한 배정 Task의 기록과 루트 Phase·Plan 진행률은 루트의 [수집](worktrees.md#collection)만 루트에 반영한다. 수집은 루트 current를 바꾸지 않는다. [통합](worktrees.md#integration)과 [기준 브랜치 반영](worktrees.md#promotion)은 루트의 통합·반영 기록과 registry만 같은 쓰기 잠금으로 쓰고, Task 기록과 current를 바꾸지 않는다. [공간 정리](worktrees.md#cleanup)는 고른 항목이나 따로 받은 사전 동의가 있는 공간만 제거하고, 정리 기록·결과 사본·registry와 history만 쓴다. 제어 폴더가 없는 작업 공간은 위 단일 규칙 그대로다.
 - 역할: current는 활성 위치, task.md는 Task 상태·재개 지점·Commit Status, history는 일지다. Plan별 state는 두지 않는다(옛 state는 [Paths](#paths) 아래 설명).
 - Task의 Status·Workflow·Completion Check·Progress가 작업 상태의 정본이다. 커밋 의도는 그 Task의 `work/commit-intent.json`이다.
 - current는 활성 Plan·Phase·Task와 Active Stage·Blocker·Next Step·정책의 책갈피다. 상세 청사진을 중복 보관하지 않는다.
@@ -589,7 +589,7 @@ memory-execute 실행 시작(재개 포함)에 한 번, 그리고 tidy 삭제·c
 | 결정 | `activity-decision-<decision-id>` | 결정 문서를 저장하거나 기존 결정에 항목을 더한 뒤 |
 | push | `activity-push-<브랜치>` | 사용자 요청으로 push한 뒤 |
 | 설치 | `activity-install-<패키지 이름>` | 설치본을 갱신한 뒤 |
-| 정리 | `activity-tidy-memory` | [prj-memory-tidy](../../../../SKILL.md) 정리를 실행할 때. 그 스킬의 기록 순서를 따른다 |
+| 정리 | `activity-tidy-memory` | [prj-memory-tidy](../../../../SKILL.md) 정리를 실행할 때. 그 스킬의 기록 순서를 따른다. [관리 워크트리 정리](worktrees.md#정리-순서)는 도우미가 시작 기록과 `Status`를 쓴다 |
 | 압축 | `activity-compaction-current` | [current 압축](resume.md#current-compaction)의 원문 보존·압축·확인 기록 |
 | 이관 | `activity-migration-<plan-id>` | [옛 Plan state](resume.md#legacy-plan-state)의 이관과 해결 확인. Plan ID는 그 state의 Plan이다 |
 | 제품 변경 | `activity-change-<짧은 이름>` | 에이전트가 Task 없이 제품 변경·커밋·배포·운영 작업을 한 뒤. 사용자가 직접 한 커밋은 남기지 않는다 |

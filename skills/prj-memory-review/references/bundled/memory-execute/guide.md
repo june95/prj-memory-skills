@@ -85,4 +85,4 @@ Workflow에서 운영 반영용 `deploy`를 선언했으면 [반영 Task](refere
 
 ## Report
 
-[Reporting](references/conventions.md#reporting)과 [Stage Report](references/templates.md#stage-report)로 실제 수행만 기록한다. 채팅에는 완료 범위·검증/한계·commit 결과·다음 행동과 범위 밖 발견을 간결히 설명한다. 통합이나 [기준 브랜치 반영](references/worktrees.md#promotion)을 했으면 포함한 Task, 남은 Task와 그 사유, 실패하거나 제외한 검증, 기준 브랜치를 실제로 옮겼는지와 그 커밋을 함께 알린다. 보류나 확인하지 못한 반영을 완료로 적지 않고, 원격에는 보내지 않았다고 구분한다.
+[Reporting](references/conventions.md#reporting)과 [Stage Report](references/templates.md#stage-report)로 실제 수행만 기록한다. 채팅에는 완료 범위·검증/한계·commit 결과·다음 행동과 범위 밖 발견을 간결히 설명한다. 통합이나 [기준 브랜치 반영](references/worktrees.md#promotion)을 했으면 포함한 Task, 남은 Task와 그 사유, 실패하거나 제외한 검증, 기준 브랜치를 실제로 옮겼는지와 그 커밋을 함께 알린다. 보류나 확인하지 못한 반영을 완료로 적지 않고, 원격에는 보내지 않았다고 구분한다. 이어서 [정리 후보](references/worktrees.md#정리-후보-조회)와 보류 사유를 보여 준다. 제거는 사용자가 고른 항목이나 배정 때 따로 받은 사전 동의가 있을 때만 [정리 승인](references/worktrees.md#정리-승인)대로 한다.

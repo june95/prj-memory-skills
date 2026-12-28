@@ -18,7 +18,7 @@ import { treeAttributes } from './working-files.mjs';
 // 영향 확인(impact)은 그 뒤 Proposal 절에, 승인한 배정의 예약(assign)은 Assignment 절에, 예약한 공간의 준비(provision)는 Provision 절에, 재개 판정(readiness)은
 // Readiness 절에, 완료 결과의 기록(result)과 상태 확인(result-status)은 Result 절에, 루트의 결과 수집(collect)은 Collection 절에, 수집한 결과의
 // 통합(integrate)은 Integration 절에, 통합한 결과를 승인받아 기준 브랜치에 반영하는 것(promote)은 Promotion 절에, 완료율과 통합률의 조회(progress)는 Progress 절에,
-// 정리 후보 조회(preview)는 마지막 Retention 절에 있다.
+// 정리 후보 조회(preview)는 Retention 절에, 승인한 공간의 제거(remove)는 마지막 Cleanup 절에 있다.
 
 const recordLimit = 1024 * 1024;
 const hex32 = /^[0-9a-f]{32}$/;
@@ -958,7 +958,7 @@ const journalKeys = ['version', 'operationId', 'kind', 'workspaceId', 'step', 't
 const sessionKeys = ['version', 'workspaceId', 'sessionId', 'task', 'startedAt', 'startOperation'];
 const writeKinds = ['task', 'result', 'plan', 'wiki', 'capture', 'history', 'cleanup', 'session-start', 'session-end'];
 // journal의 종류다. 배정(assign)과 준비(provision)는 쓰기 요청의 종류가 아니며 각 절차만 쓴다.
-const journalKinds = [...writeKinds, 'assign', 'provision', 'collect', 'integrate'];
+const journalKinds = [...writeKinds, 'assign', 'provision', 'collect', 'integrate', 'remove'];
 // 적용 원장에 남기는 최근 요청 수다. 그보다 오래된 요청 파일의 재실행은 세대·지문 대조만 적용된다(보장 밖).
 const ledgerLimit = 1024;
 const journalSteps = ['preparing', 'prepared', 'done'];
@@ -1716,6 +1716,12 @@ function finishApplied(ctx, journal) {
   return { status: 'applied', reason: null, operation: null, record: journal.history ? journal.history.record : null, generation, files: null };
 }
 
+/** 루트의 정리가 이 공간을 제거하는 중이거나 제거했다고 적었는지다. 이때 쓴 기록은 공간과 함께 사라진다. */
+function removingSpace({ result: { workspaceId }, detail: { rootPath } }) {
+  const { batches } = readRegistry(path.join(rootPath, '.memory', 'worktrees')).value;
+  return batches.some(batch => batch.spaces.some(space => space.workspaceId === workspaceId && ['removing', 'removed'].includes(space.state)));
+}
+
 /** 잠금을 잡은 뒤의 처리 순서(3~7)다. */
 function runLocked(ctx) {
   const { project, memory, control, request, body, own, step } = ctx;
@@ -1764,6 +1770,8 @@ function runLocked(ctx) {
 
   // 3. 잠금 뒤 확인: generation, 세션, Task 폴더·Plan 파일, before 지문, source 지문.
   let registry = null;
+  // 정리는 removing을 적은 뒤 이 공간의 잠금을 본다. 여기서는 잠금을 잡은 뒤 그 표시를 보므로 어느 순서로 겹쳐도 한쪽이 멈춘다.
+  if (!ctx.root && removingSpace(identity)) throw blocked('not-prepared');
   if (ctx.root) {
     registry = readRegistry(control);
     if (registry.value.generation !== request.generation) throw stale('generation', { generation: registry.value.generation });
@@ -1967,7 +1975,8 @@ function abandon(ctx) {
       removeCreated(ctx.created);
       const journal = readJournal(ctx.control);
       if (journal && journal.operationId === ctx.request.operationId && journal.step === 'preparing') {
-        unlinkIfPresent(path.join(ctx.control, 'journal.json'));
+        if (ctx.idleJournal) writeJournal(ctx.control, ctx.idleJournal);
+        else unlinkIfPresent(path.join(ctx.control, 'journal.json'));
       }
     }
     ctx.step('releasing');
@@ -4321,7 +4330,8 @@ export function assign(args, hooks = {}) {
 
 const provisionKeys = ['version', 'operationId', 'batchId', 'fingerprint'];
 const provisionTarget = 'worktrees/registry.json';
-const spaceStates = ['reserved', 'preparing', 'prepared'];
+// removing·removed는 정리(Cleanup 절)만 쓴다. removed는 제거를 확인한 공간이고 준비가 다시 만들지 않는다.
+const spaceStates = ['reserved', 'preparing', 'prepared', 'removing', 'removed'];
 const commitPolicies = ['auto', 'none', 'check_only'];
 // 새 `.memory`에 옮기는 루트 기록의 맨 위 폴더다.
 const seedTops = ['phases', 'plans', 'decisions'];
@@ -4653,7 +4663,7 @@ const unbornBranches = env => env.entries.map(entry => entry.branch).filter(name
 
 /** worker 공간의 판정이다(공간별 판정). 통합 공간을 만들 때도 쓴다. {go, seed}는 만들 공간, {reason, changes}는 보류, {}는 이미 준비된 공간이다. */
 function judgeWorker(env, batch, space) {
-  if (space.state === 'prepared') return {};
+  if (space.state === 'prepared' || space.state === 'removed') return {};
   if (space.state !== 'reserved' && space.state !== 'preparing') return { reason: 'state-unknown' };
   let stat;
   try { stat = lstat(space.path); }
@@ -5074,7 +5084,7 @@ function provisionLocked(ctx) {
   const spaces = current.spaces.map((space, index) => spaceRow(env, space, items[index]));
   const changes = changeSet();
   for (const item of items) for (const change of item.changes ?? []) changes.add(change.code, change);
-  const done = spaces.every(space => space.role === 'integration' || space.state === 'prepared');
+  const done = spaces.every(space => space.role === 'integration' || space.state === 'prepared' || space.state === 'removed');
   return { status: done ? 'prepared' : 'blocked', reason: done ? null : 'space-blocked', batchId: batch.batchId,
     generation: registry.value.generation, operation: null, spaces, changes: changes.list() };
 }
@@ -6297,6 +6307,15 @@ function collectLocked(ctx, scope, item, entry) {
   if (root.result.mode !== 'root' || root.result.rootId !== scope.rootId) throw blocked('root-mismatch');
   const registry = readRegistry(control);
   const space = registeredSpace(registry.value, item);
+  if (space.state === 'removed') {
+    // 정리가 모든 결과를 받은 것을 확인하고 제거했다. 없는 출처를 찾지 않는다.
+    const kept = readReceipts(control).filter(receipt => sameTask(receipt.task, item.key) && receipt.workspaceId === item.workspaceId &&
+      receipt.batchId === item.batchId);
+    if (kept.length) {
+      entry.resultId = latestReceipt(kept).resultId;
+      throw new Hold('duplicate', ['removed']);
+    }
+  }
   if (space.state !== 'prepared') throw holdOn('retry', 'not-prepared');
   const session = readSession(control);
   if (session && sameTask(session.record.task, item.key)) throw holdOn('blocked', 'root-session');
@@ -7096,9 +7115,13 @@ function receivedIndex(env) {
 const receiptsOf = (env, key) => receivedIndex(env).tasks.get(taskText(key)) ?? [];
 const latestOf = (env, key) => receiptsOf(env, key).length ? latestReceipt(receiptsOf(env, key)) : null;
 
-/** 심사 1의 출처 공간이다: {project, control, session(그 공간의 실행 세션이 쥔 Task 키 또는 null)}. 판별이 막히면 {code}다. */
+/**
+ * 심사 1의 출처 공간이다: {project, control, session(그 공간의 실행 세션이 쥔 Task 키 또는 null)}. 판별이 막히면 {code}다.
+ * 정리로 제거한 공간이면 removed이고, 결과는 루트에 남긴 사본(results)으로 읽는다. 모든 커밋이 반영된 뒤에만 제거한다.
+ */
 function integrationSource(env, space) {
   return remember(readsOf(env), `source ${space.workspaceId}`, () => {
+    if (space.state === 'removed') return { project: env.project, control: null, session: null, removed: true };
     try {
       // 세션은 Task마다 따로 보므로 여기서는 키 없이 공간만 확인한다. 읽을 수 없는 세션은 sourceSpace와 같이 session-active다.
       const scope = { rootProject: env.project, rootId: env.rootId };
@@ -7115,6 +7138,9 @@ function integrationSource(env, space) {
   });
 }
 
+/** 제거한 공간의 결과를 루트에 남긴 사본의 경로다. 내용은 수신 기록의 result 지문과 같아야 한다. */
+const keptResult = (control, { resultId }) => path.join(control, 'results', `${resultId}.json`);
+
 /** 가장 늦게 받은 결과의 출처 기록이다: {value}. 출처를 읽을 수 없으면 그 사유, 기록이 없거나 수신 때와 다르면 record-changed인 {code}다. */
 function receivedResult(env, key) {
   return remember(readsOf(env), `result ${taskText(key)}`, () => {
@@ -7122,7 +7148,8 @@ function receivedResult(env, key) {
     if (source.code) return { code: source.code };
     const receipt = latestOf(env, key);
     let bytes;
-    try { bytes = readPlain(path.join(source.control, 'outbox', `${receipt.resultId}.json`), recordLimit, () => blocked('record-changed')); }
+    try { bytes = readPlain(source.removed ? keptResult(env.control, receipt) : path.join(source.control, 'outbox', `${receipt.resultId}.json`),
+      recordLimit, () => blocked('record-changed')); }
     catch (caught) { return { code: caught.cause === undefined ? 'record-changed' : 'unreachable' }; }
     const value = bytes && digest(bytes) === receipt.result ? parseStrict(bytes, resultKeys) : null;
     return value ? { value } : { code: 'record-changed' };
@@ -7227,6 +7254,8 @@ function sourceHolds(env, item, reasons) {
   if (sameTask(source.session, item.key)) { reasons.add('session-active'); return false; }
   const { branch } = item.space, tip = branchTip(env, item.space);
   if (!received.value.integrationRequired) {
+    // 제거할 때 남은 커밋이 없음을 확인했다. 그 뒤 사용자가 브랜치를 지웠어도 끝난 작업이다.
+    if (source.removed && tip === null) return true;
     // 브랜치에서 남은 커밋을 확인할 수 없으면 통합할 것이 없다고 보지 않는다.
     if (tip === null && !tipHolds(env, item.space, reasons)) return false;
     try { item.target = earlierCommit(env, item, tip, reasons); }
@@ -7863,17 +7892,18 @@ const sameIntegration = (a, b) => Boolean(a) && JSON.stringify({ ...a, updatedAt
 
 /**
  * 통합 기록·검증 근거·registry를 관문의 처리 순서 5~7로 쓴다(journal kind integrate, 적용 원장 없음). 잠금은 요청을 마칠 때까지 잡는다.
- * files는 {path, before(지금 지문 또는 null), bytes} 배열이다. 내용이 그대로인 대상은 뺀다.
+ * files는 {path, before(지금 지문 또는 null), bytes, limit(기본은 제어 기록의 판독 한도)} 배열이다. 내용이 그대로인 대상은 뺀다.
+ * 정리도 이 쓰기와 아래 복구를 journalKind(remove)와 자기 대상(journalTargets)으로 쓴다.
  */
 function writeIntegration(ctx, files) {
   const { memory, control, request, step } = ctx;
   const changes = files.map(file => ({ ...file, after: digest(file.bytes) })).filter(file => file.after !== file.before);
   if (!changes.length) return;
   const targets = changes.map(file => ({ path: file.path, before: file.before, after: file.after }));
-  const journal = { version: 1, operationId: request.operationId, kind: 'integrate', workspaceId: request.workspaceId, step: 'preparing',
+  const journal = { version: 1, operationId: request.operationId, kind: ctx.journalKind ?? 'integrate', workspaceId: request.workspaceId, step: 'preparing',
     targets, history: null };
   // 쓴 뒤 읽지 못하면 이후 통합과 루트의 모든 기록 쓰기가 멈추므로, 판독 한도를 넘으면 쓰지 않는다.
-  if (targets.length > maxEntries * 2 + 4 || changes.some(file => file.bytes.length > recordLimit) ||
+  if (targets.length > maxEntries * 2 + 4 || changes.some(file => file.bytes.length > (file.limit ?? recordLimit)) ||
       Buffer.byteLength(JSON.stringify(journal, null, 2) + '\n') > recordLimit) throw stopBatch('record-too-large');
   ctx.phase = 'preparing';
   ctx.targets = targets;
@@ -7918,8 +7948,8 @@ function recoverIntegration(ctx) {
     if (journal.step !== 'done') throw blocked('journal-conflict');
     return;
   }
-  if (journal.kind !== 'integrate' || journal.workspaceId !== request.workspaceId || journal.history !== null ||
-      journal.targets.some(target => !integrationTarget.test(target.path))) throw blocked('request-mismatch');
+  if (journal.kind !== (ctx.journalKind ?? 'integrate') || journal.workspaceId !== request.workspaceId || journal.history !== null ||
+      journal.targets.some(target => !(ctx.journalTargets ?? integrationTarget).test(target.path))) throw blocked('request-mismatch');
   if (journal.step === 'prepared') {
     ctx.phase = 'prepared';
     finishIntegrationJournal(ctx, journal);
@@ -8093,7 +8123,7 @@ function openSpace(ctx, work) {
   }
   // 처음 만들거나, 중단된 생성을 잇거나, 없어진 폴더를 다시 만든다. 판정과 생성은 worker 공간과 같고 기준은 통합 위치다.
   const placed = { ...env, baseOid: tip };
-  const item = judgeWorker(placed, work.batch, state === 'prepared' ? { ...work.space, state: 'preparing' } : work.space);
+  const item = judgeWorker(placed, work.batch, state === 'prepared' || state === 'removed' ? { ...work.space, state: 'preparing' } : work.space);
   if (item.reason) throw new BatchHold([...stopSpace(work, item.reason).reasons, ...item.changes ?? []]);
   // 다시 만들 때도 먼저 적는다. 만들다 끊기면 다음 start가 이어 만든다.
   if (state !== 'preparing') writeSpaceState(ctx, work, 'preparing');
@@ -9218,7 +9248,7 @@ function progressMark(project, control, rootId, planId) {
     catch { marks.push([memory, 'link']); continue; }
     mark(path.join(memory, 'current.md'));
     for (const [name, depth] of [['plans', 0], ['decisions', 2], ['worktrees', 0]]) list(path.join(memory, name), depth);
-    for (const name of ['outbox', 'receipts', 'integrations', 'promotions']) list(path.join(memory, 'worktrees', name), 0);
+    for (const name of ['outbox', 'receipts', 'results', 'integrations', 'promotions']) list(path.join(memory, 'worktrees', name), 0);
     for (const id of plans) list(path.join(memory, 'phases', id), 2);
   }
   const refs = git(project, ['for-each-ref', '--format=%(refname) %(objectname) %(symref)', headsRef]);
@@ -9548,7 +9578,7 @@ function countRows(found, known, ambiguous, managed) {
 function spaceProgress(scope, found, space) {
   const { batch, judge, reason } = found, prepared = space.state === 'prepared';
   const out = { batchId: batch.batchId, workspaceId: space.workspaceId, role: space.role, path: space.path, branch: space.branch,
-    state: ['reserved', 'preparing', 'prepared'].includes(space.state) ? space.state : null, reasons: [], current: null, session: null,
+    state: spaceStates.includes(space.state) ? space.state : null, reasons: [], current: null, session: null,
     lastCollectedAt: null, next: null };
   const received = scope.receipts.filter(receipt => receipt.batchId === batch.batchId && receipt.workspaceId === space.workspaceId);
   if (received.length) out.lastCollectedAt = stampOrNull(latestReceipt(received).receivedAt);
@@ -9640,10 +9670,11 @@ export function progress(args, hooks = {}) {
 // 관리 루트의 정리 후보 조회(worktrees.md의 Retention). 번호·지문은 점검 결과이고 삭제 권한이 아니다.
 // 사용법: node worktrees.mjs preview <관리 루트 절대 경로> [<batchId>]
 
+const retentionMark = stat => stat && [stat.dev, stat.ino, stat.mode, stat.nlink, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
 /** 읽은 경로의 교체·변경과 새로 생긴 잠금을 마지막에 다시 본다. 경로와 파일명은 지문 안에서만 쓴다. */
 function retentionWatch() {
   const seen = new Map();
-  const mark = stat => stat && [stat.dev, stat.ino, stat.mode, stat.nlink, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+  const mark = retentionMark;
   const observe = file => {
     const stat = lstat(file, { bigint: true });
     const value = mark(stat);
@@ -9653,6 +9684,7 @@ function retentionWatch() {
   };
   return {
     observe,
+    entries: () => [...seen],
     snapshot: () => hashOf([...seen]),
     unchanged() {
       for (const [file, value] of seen) {
@@ -9767,11 +9799,13 @@ function retentionFiles(place, allowed, reasons) {
   }
 }
 
-/** 잠금은 소유자가 이미 끝난 것처럼 보여도 복구 전까지 보존한다. */
-function retentionControl(control, workspaceId, watch, role) {
+/** 잠금은 소유자가 이미 끝난 것처럼 보여도 복구 전까지 보존한다. own은 정리가 스스로 잡은 루트 잠금이다. */
+function retentionControl(control, workspaceId, watch, role, own = null) {
   rejectLinks(control);
   if (!watch.observe(control)?.isDirectory()) throw blocked('control-unreadable');
-  const names = fs.readdirSync(control);
+  if (own) checkOwn(own);
+  const mine = own ? ['writer.lock', ...own.markers.map(file => path.basename(file))] : [];
+  const names = fs.readdirSync(control).filter(name => !mine.includes(name));
   if (names.some(name => name === 'writer.lock' || name.startsWith('takeover-'))) throw blocked('writer-lock');
   if (watch.observe(path.join(control, 'session.json'))) throw blocked('session-active');
   for (const name of ['journal.json', 'applied.json']) watch.observe(path.join(control, name));
@@ -9828,6 +9862,7 @@ function retentionPlace(ctx, batch, space, row, watch) {
   if (!ownsAdmin(project, { gitDir, commonDir }, ctx.entries.map(item => item.path))) throw blocked('git-identity');
   const location = candidateLocation(project, commonDir);
   if (location.gitDir !== gitDir) throw blocked('git-identity');
+  ctx.admins.set(space.workspaceId, gitDir);
   retentionAdmin(location, watch);
   // 다른 루트의 index는 조사하지 않는다. inspect가 루트로 올라가기 전에 예상 신원을 확인한다.
   const bad = () => blocked('identity-mismatch');
@@ -10137,6 +10172,17 @@ function retentionReason(error) {
   return error instanceof Outcome || error instanceof Stop ? error.reason : 'inspection-failed';
 }
 
+/** 이미 제거한 작업 공간의 Task가 루트의 기록만으로도 끝났는지다. 다시 열렸거나 결과 사본이 없으면 통합 공간이 더 필요할 수 있다. */
+function retainedRemoval(ctx, batch, space) {
+  return orderedTasks(space).every(({ key }) => {
+    const receipts = ctx.receipts.filter(item => item.batchId === batch.batchId && item.workspaceId === space.workspaceId && sameTask(item.task, key));
+    if (!receipts.length || locateTask(ctx.memory, key, ctx.cache).task?.status !== 'done') return false;
+    const latest = latestReceipt(receipts);
+    return contentDigest(keptResult(ctx.control, latest), () => blocked('evidence-missing')) === latest.result &&
+      (latest.commitOid === null || ctx.records.get(latest.resultId)?.state === 'integrated');
+  });
+}
+
 function previewBatch(ctx, batch, offset) {
   const rows = batch.spaces.map((space, i) => ({
     number: offset + i + 1, batchId: batch.batchId, workspaceId: space.workspaceId, role: space.role,
@@ -10153,9 +10199,16 @@ function previewBatch(ctx, batch, offset) {
   for (const [index, space] of batch.spaces.entries()) {
     const row = rows[index], reasons = new Set(row.reasons);
     const root = space.role === 'root';
+    if (space.state === 'removed') {
+      try { if (!retainedRemoval(ctx, batch, space)) remaining = true; }
+      catch { remaining = true; }
+      continue;
+    }
+    // 정리가 막 표시한 공간(ctx.removing)만 표시하기 전과 같이 다시 판정한다.
+    const ready = space.state === 'prepared' || space.state === 'removing' && ctx.removing === space.workspaceId;
     if (root) reasons.add('root');
-    if (space.state !== 'prepared') reasons.add('not-prepared');
-    if (!assigned || space.state !== 'prepared') {
+    if (!ready) reasons.add(space.state === 'removing' ? 'removal-incomplete' : 'not-prepared');
+    if (!assigned || !ready) {
       if (space.role !== 'integration') remaining = true;
       row.reasons = [...reasons];
       continue;
@@ -10183,7 +10236,7 @@ function previewBatch(ctx, batch, offset) {
     row.reasons = [...reasons];
   }
   if (remaining) for (const row of rows) if (row.role === 'integration') row.reasons.push('work-remaining');
-  return rows;
+  return rows.filter((_, index) => batch.spaces[index].state !== 'removed');
 }
 
 function retentionRefs(project) {
@@ -10193,7 +10246,7 @@ function retentionRefs(project) {
 }
 
 /** 루트의 기록을 읽어 두고 점검 동안 판정에 쓰인 파일과 참조의 변동을 확인한다. */
-function retentionContext(project, control, watch) {
+function retentionContext(project, control, watch, own = null) {
   const memory = path.dirname(control);
   const attributes = retentionBoundary(memory);
   // 작업 공간에서 잘못 호출하면 실제 루트의 공유 index에도 접근하지 않는다.
@@ -10212,7 +10265,7 @@ function retentionContext(project, control, watch) {
   const { rootId, mode } = identity.result;
   if (mode !== 'root') throw blocked('not-root');
   confirmGit(marker, 'git-identity');
-  retentionControl(control, rootId, watch, 'root');
+  retentionControl(control, rootId, watch, 'root', own);
   const registry = progressRegistry(control, rootId);
   checkRegistry(registry.value);
   if (registry.value.rootId !== rootId || registry.value.rootPath !== project || registry.value.commonDir !== location.commonDir) {
@@ -10227,7 +10280,50 @@ function retentionContext(project, control, watch) {
   const receipts = readReceipts(control), { records } = readIntegrations(control), { promotions } = readPromotions(control, registry.value);
   const oidLength = entries.find(item => item.path === project)?.head?.length;
   return { project, memory, rootId, control, registry, spaces, entries, refs, history, watch, receipts, records, promotions, oidLength,
-    cache: { ...newCache(), plans: new Map() }, ancestry: new Map() };
+    cache: { ...newCache(), plans: new Map() }, ancestry: new Map(), admins: new Map() };
+}
+
+/**
+ * 조회와 정리가 함께 쓰는 판정이다. 도중에 바뀌었으면 null이다. own은 정리가 잡은 루트 잠금, removing은 정리가 지금 제거하는 공간이다.
+ * watches는 루트와 묶음마다 본 파일 표시다.
+ */
+function assessRetention(project, control, { batchId = null, own = null, removing = null, onRead } = {}) {
+  const watch = retentionWatch();
+  const ctx = { ...retentionContext(project, control, watch, own), removing };
+  const { rootId, entries, refs, registry: { value: { batches, generation }, bytes } } = ctx;
+  if (batchId && !batches.some(batch => batch.batchId === batchId)) throw blocked('batch-not-found');
+  const rows = [], watches = [watch], marks = new Map();
+  let offset = 0;
+  for (const batch of batches) {
+    if (!batchId || batch.batchId === batchId) {
+      const local = retentionWatch();
+      rows.push(...previewBatch({ ...ctx, watch: local }, batch, offset));
+      watches.push(local);
+      marks.set(batch.batchId, local.snapshot());
+    }
+    offset += batch.spaces.length;
+  }
+  onRead?.();
+  // 루트 연결이 바뀌었으면 Git이나 registry를 다시 읽기 전에도 멈춘다.
+  if (!watch.unchanged() || refs !== retentionRefs(project) || hashOf(entries) !== hashOf(worktreeEntries(project)) ||
+      !bytes.equals(readRegistry(control).bytes) || !watches.every(item => item.unchanged())) return null;
+  // 제거를 확인한 공간의 경로에 다시 생긴 작업 트리는 등록한 공간이 아니다.
+  const unregisteredCount = entries.filter(entry => entry.path !== project &&
+    !ctx.spaces.some(space => space.state !== 'removed' && space.path === entry.path)).length;
+  const state = hashOf([rootId, generation, digest(bytes), refs, entries, watch.snapshot(), ctx.receipts,
+    [...ctx.records.values()], [...ctx.promotions.values()]]);
+  const totals = { eligible: 0, held: 0, unmeasured: 0, estimateBytes: 0 };
+  for (const row of rows) {
+    if (row.estimateBytes === null) totals.unmeasured++;
+    row.eligible = row.reasons.length === 0 && row.estimateBytes !== null;
+    if (row.eligible) {
+      totals.eligible++;
+      totals.estimateBytes += row.estimateBytes;
+      if (!Number.isSafeInteger(totals.estimateBytes)) throw blocked('size-limit');
+    } else totals.held++;
+    row.snapshotHash = hashOf(['prj-memory-preview', 1, state, marks.get(row.batchId), row]);
+  }
+  return { ctx, watches, found: { rootId, generation, rows, unregisteredCount, totals } };
 }
 
 /**
@@ -10244,43 +10340,489 @@ export function preview(args, hooks = {}) {
         !path.isAbsolute(args[1]) || args.length === 3 && !isId(args[2])) throw broken('usage');
     const project = projectPath(args[1]), control = controlFolder(project);
     if (!control) return finish('not-managed');
-    const watch = retentionWatch();
-    const ctx = retentionContext(project, control, watch);
-    const { rootId, entries, refs, registry: { value: { batches, generation }, bytes } } = ctx;
-    if (args[2] && !batches.some(batch => batch.batchId === args[2])) throw blocked('batch-not-found');
-    const rows = [], watches = [watch], marks = new Map();
-    let offset = 0;
-    for (const batch of batches) {
-      if (!args[2] || batch.batchId === args[2]) {
-        const local = retentionWatch();
-        rows.push(...previewBatch({ ...ctx, watch: local }, batch, offset));
-        watches.push(local);
-        marks.set(batch.batchId, local.snapshot());
-      }
-      offset += batch.spaces.length;
-    }
-    hooks.onStep?.('read');
-    // 루트 연결이 바뀌었으면 Git이나 registry를 다시 읽기 전에도 멈춘다.
-    if (!watch.unchanged() || refs !== retentionRefs(project) || hashOf(entries) !== hashOf(worktreeEntries(project)) ||
-        !bytes.equals(readRegistry(control).bytes) || !watches.every(item => item.unchanged())) return finish('changed', ['changed']);
-    const unregisteredCount = entries.filter(entry => entry.path !== project && !ctx.spaces.some(space => space.path === entry.path)).length;
-    const state = hashOf([rootId, generation, digest(bytes), refs, entries, watch.snapshot(), ctx.receipts,
-      [...ctx.records.values()], [...ctx.promotions.values()]]);
-    const totals = { eligible: 0, held: 0, unmeasured: 0, estimateBytes: 0 };
-    for (const row of rows) {
-      if (row.estimateBytes === null) totals.unmeasured++;
-      row.eligible = row.reasons.length === 0 && row.estimateBytes !== null;
-      if (row.eligible) {
-        totals.eligible++;
-        totals.estimateBytes += row.estimateBytes;
-        if (!Number.isSafeInteger(totals.estimateBytes)) throw blocked('size-limit');
-      } else totals.held++;
-      row.snapshotHash = hashOf(['prj-memory-preview', 1, state, marks.get(row.batchId), row]);
-    }
-    return finish('listed', [], { rootId, generation, rows, unregisteredCount, totals });
+    const view = assessRetention(project, control, { batchId: args[2], onRead: () => hooks.onStep?.('read') });
+    return view ? finish('listed', [], view.found) : finish('changed', ['changed']);
   } catch (error) {
     const reason = retentionReason(error);
     return finish(reason === 'changed' ? 'changed' : reason === 'usage' || reason === 'internal' ? 'error' : 'blocked', [reason]);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 승인한 공간의 제거(worktrees.md의 Cleanup). 관리 루트에서만 쓴다. 지우는 명령은 강제 옵션 없는 git worktree remove 하나뿐이다. 폴더를 직접
+// 지우거나 브랜치·잠금·등록을 따로 정리하지 않는다.
+// 사용법: node worktrees.mjs remove <관리 루트 절대 경로> <요청 파일 절대 경로>
+// 출력: JSON 하나 {"status","reason","operation","generation","record","items"}.
+//   exit 0: removed, exit 1: partial·held·busy·blocked·invalid, exit 2: error
+
+const removeKeys = ['version', 'operationId', 'rootId', 'items'];
+const removeItemKeys = ['batchId', 'workspaceId', 'path', 'snapshotHash', 'approval'];
+const removalKeys = ['version', 'operationId', 'fingerprint', 'status', 'root', 'history', 'items', 'startedAt', 'updatedAt'];
+const removalItemKeys = ['batchId', 'workspaceId', 'role', 'path', 'branch', 'head', 'admin', 'folder', 'estimateBytes', 'snapshotHash',
+  'approval', 'state', 'reasons', 'mark', 'seen', 'proof'];
+const removalStates = ['pending', 'removing', 'removed', 'held', 'failed', 'unknown'];
+const removalTarget = /^(?:worktrees\/(?:registry|results\/[0-9a-f]{64}|removals\/[0-9a-f]{32})\.json|history\/\d{4}-\d{2}-\d{2}\.md)$/;
+const removalLimit = 64;
+const removalShown = ['batchId', 'workspaceId', 'role', 'path', 'branch', 'state', 'reasons', 'estimateBytes'];
+const removalText = { removed: '제거함', held: '보류', failed: '실패', unknown: '확인하지 못함' };
+
+const consentShape = value => plainObject(value) && exactKeys(value, cleanupKeys) && evidenceText(value.evidence) && stampText(value.checkedAt);
+
+/** 정리 요청 파일이다. 승인 글은 기록에 남으므로 비밀 형태를 받지 않는다. */
+function readRemoveRequest(file) {
+  const request = parseStrict(requestBytes(file), removeKeys);
+  const bad = () => invalid('request');
+  if (!request || !isId(request.operationId) || !isId(request.rootId) || !Array.isArray(request.items) || !request.items.length ||
+      request.items.length > removalLimit) throw bad();
+  for (const item of request.items) {
+    if (!plainObject(item) || !exactKeys(item, removeItemKeys) || !isId(item.batchId) || !isId(item.workspaceId) || !nativeAbsolute(item.path) ||
+        hiddenText.test(item.path) || !isDigest(item.snapshotHash) || !(item.approval === null || consentShape(item.approval))) throw bad();
+    if (item.approval && hasSecret(item.approval.evidence)) throw invalid('approval');
+  }
+  if (new Set(request.items.map(item => item.workspaceId)).size !== request.items.length) throw bad();
+  return request;
+}
+
+/** 이 요청의 정리 기록이다. 없으면 null이다. 삭제를 이어 갈 근거이므로 형식이 하나라도 다르면 쓰지 않는다. */
+function readRemoval({ control, operationId }) {
+  const bad = () => blocked('removal-unreadable');
+  rejectLinks(path.join(control, 'removals'));
+  const bytes = readPlain(path.join(control, 'removals', `${operationId}.json`), contentLimit, bad);
+  if (!bytes) return null;
+  const value = parseStrict(bytes, removalKeys);
+  if (!value || value.operationId !== operationId || !isDigest(value.fingerprint) || !['open', 'closed'].includes(value.status) ||
+      !isDigest(value.root) || !plainObject(value.history) || !exactKeys(value.history, ['date', 'record']) ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(value.history.date) || !Number.isSafeInteger(value.history.record) || !Array.isArray(value.items)) throw bad();
+  for (const item of value.items) {
+    if (!plainObject(item) || !exactKeys(item, removalItemKeys) || !isId(item.batchId) || !isId(item.workspaceId) || !nativeAbsolute(item.path) ||
+        !removalStates.includes(item.state) || !Array.isArray(item.reasons)) throw bad();
+    // 제거를 시도할 수 있는 항목은 처음 본 신원이 모두 있어야 한다.
+    if (item.state !== 'held' && (!['worker', 'integration'].includes(item.role) || !branchName(item.branch) || !oidShape(item.head) ||
+        !nativeAbsolute(item.admin) || typeof item.folder !== 'string' || !isDigest(item.mark) ||
+        typeof item.seen !== 'string' || item.seen.length % seenLength !== 0 ||
+        !Array.isArray(item.proof) || !item.proof.length || !item.proof.every(isDigest))) throw bad();
+  }
+  return { value, digest: digest(bytes) };
+}
+
+/** 폴더가 지워진 뒤 다시 만들어졌는지 가르는 표시다. 번호(ino)는 재사용될 수 있어 만든 시각을 함께 본다. */
+const folderMark = stat => `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
+/** 공간 안의 경로 하나를 줄인 표시다. 목록이 커도 정리 기록에 담을 수 있게 앞 48비트만 쓴다. */
+const seenLength = 8;
+const seenMark = relative => Buffer.from(digest(Buffer.from(relative, 'utf8')).slice(0, 12), 'hex').toString('base64');
+/** 처음 판정이 공간에서 본 경로 전체의 표시다. Git이 지우기 시작했는지를 중단 뒤에도 가른다. */
+const seenPaths = ({ watches }, space) => [...new Set(watches.flatMap(watch => watch.entries())
+  .filter(([file, mark]) => mark && nativeInside(file, space.path)).map(([file]) => seenMark(path.relative(space.path, file))))].sort().join('');
+/** 처음 본 경로가 모두 남아 있는지다. 그 사이 새 파일이 생기거나 내용이 바뀌었어도 지워진 것이 없으면 온전하다. 링크 안은 보지 않는다. */
+function removalIntact(item) {
+  const stat = lstat(item.path, { bigint: true });
+  if (!stat?.isDirectory() || folderMark(stat) !== item.folder) return false;
+  const left = new Set(item.seen.match(/.{8}/g) ?? []), queue = [''];
+  for (const folder of queue) {
+    for (const entry of fs.readdirSync(path.join(item.path, folder), { withFileTypes: true })) {
+      const relative = path.join(folder, entry.name);
+      left.delete(seenMark(relative));
+      if (entry.isDirectory()) queue.push(relative);
+    }
+    if (!left.size) return true;
+  }
+  return !left.size;
+}
+
+/** 한 공간의 파일과 Git 관리 기록에서 본 표시다. 다른 공간이나 루트가 바뀌어도 같다. */
+function removalMark({ ctx, watches }, space) {
+  const places = [space.path, ctx.admins.get(space.workspaceId)];
+  if (!places[1]) return null;
+  const seen = new Map(watches.flatMap(watch => watch.entries()).filter(([file]) => places.some(place => file === place || nativeInside(file, place))));
+  return hashOf([...seen].sort(([a], [b]) => a < b ? -1 : 1));
+}
+
+/**
+ * 정리하는 동안 그대로여야 하는 루트의 표시다. 이 요청이 스스로 쓰는 파일(잠금·journal·registry·정리 기록·결과 사본·오늘 history)과 그 폴더,
+ * 요청한 공간의 Git 등록만 뺀다. registry의 다른 변경은 쓰기 잠금과 journal의 지문 대조가 막는다. 마지막 공간을 제거하면 Git이 worktrees 폴더를
+ * 지워 .git 폴더의 시각이 바뀌므로 그 폴더는 같은 폴더인지만 본다. 안의 HEAD·index·참조는 따로 본다.
+ */
+function removalRoot(ctx, date, items) {
+  const { memory, control } = ctx, history = path.join(memory, 'history');
+  const own = new Set([memory, control, history, path.join(history, `${date}.md`),
+    ...['journal.json', 'registry.json', 'writer.lock'].map(name => path.join(control, name))]);
+  const folders = ['results', 'removals'].map(name => path.join(control, name));
+  const mine = file => own.has(file) || folders.some(folder => file === folder || file.startsWith(folder + path.sep)) ||
+    path.dirname(file) === control && path.basename(file).startsWith('takeover-');
+  return hashOf([ctx.refs, ctx.entries.filter(entry => !items.some(item => samePath(item.path, entry.raw))),
+    ctx.watch.entries().filter(([file]) => !mine(file)).sort(([a], [b]) => a < b ? -1 : 1)
+      .map(([file, mark]) => [file, file === path.join(ctx.project, '.git') ? mark?.split(':').slice(0, 3) : mark])]);
+}
+
+/** 정리 순서 1: 요청 항목을 최신 판정과 대조한다. 맞지 않는 항목만 held다. 처리 순서는 배정 순서(작업 공간 뒤에 통합 공간)다. */
+function matchRemoval(view, request) {
+  const { batches } = view.ctx.registry.value, { rows } = view.found;
+  const order = batches.flatMap(batch => batch.spaces.map(space => space.workspaceId));
+  const position = item => order.includes(item.workspaceId) ? order.indexOf(item.workspaceId) : order.length;
+  return [...request.items].sort((a, b) => position(a) - position(b)).map(asked => {
+    const { batchId, workspaceId, snapshotHash, approval } = asked;
+    const row = rows.find(item => item.workspaceId === workspaceId && item.batchId === batchId);
+    const batch = batches.find(item => item.batchId === batchId), space = batch?.spaces.find(item => item.workspaceId === workspaceId);
+    const item = { batchId, workspaceId, role: row?.role ?? null, path: asked.path, branch: row?.branch ?? null, head: row?.head ?? null,
+      admin: null, folder: null, estimateBytes: row?.estimateBytes ?? null, snapshotHash, approval: null, state: 'held', reasons: [], mark: null, seen: null,
+      proof: null };
+    const hold = (...reasons) => ({ ...item, reasons });
+    if (!row) return hold('not-listed');
+    if (!row.eligible) return hold(...row.reasons.length ? row.reasons : ['size-limit']);
+    if (row.path !== asked.path) return hold('path-changed');
+    if (row.snapshotHash !== snapshotHash) return hold('snapshot-changed');
+    // 배정 승인은 제거 승인이 아니다. 자동 정리는 배정 때 그 공간에 따로 받은 동의가 있어야 한다.
+    if (approval === null ? !row.preapproved || !consentShape(space.cleanupApproval) : false) return hold('approval-missing');
+    const consent = approval ?? space.cleanupApproval;
+    if (approval && batches.some(other => [other.approval, ...other.spaces.map(value => value.cleanupApproval)]
+      .some(value => value?.evidence === approval.evidence)) ||
+        Date.parse(consent.checkedAt) < Date.parse(batch.approval.checkedAt) && approval) return hold('approval-mismatch');
+    // 동의 글은 정리 기록과 history에 남는다.
+    if (hasSecret(consent.evidence)) return hold('approval-secret');
+    return { ...item, admin: view.ctx.admins.get(workspaceId), folder: folderMark(lstat(space.path, { bigint: true })), state: 'pending',
+      mark: removalMark(view, space), seen: seenPaths(view, space), proof: preservedProof(view.ctx, batch, space),
+      approval: { kind: approval ? 'selected' : 'preapproved', ...cleanupOf(consent) } };
+  });
+}
+
+const removalSpace = (ctx, item) => ctx.registry.value.batches.find(batch => batch.batchId === item.batchId)?.spaces
+  .find(space => space.workspaceId === item.workspaceId && space.role === item.role && space.path === item.path && space.branch === item.branch) ?? null;
+
+/** 작업 공간의 Task마다 가장 늦은 결과의 사본이다. 출처의 바이트를 수신 기록의 지문과 대조한다. */
+function removalResults(ctx, view, items) {
+  const files = [], bad = () => blocked('result-pending');
+  for (const item of items.filter(({ role, state }) => role === 'worker' && state === 'pending')) {
+    for (const { key } of orderedTasks(removalSpace(ctx, item))) {
+      const receipt = latestReceipt(view.ctx.receipts.filter(row => row.workspaceId === item.workspaceId && sameTask(row.task, key)));
+      const bytes = readPlain(targetPath(item.path, `.memory/worktrees/outbox/${receipt.resultId}.json`, bad), recordLimit, bad);
+      if (!bytes || digest(bytes) !== receipt.result) throw bad();
+      const target = `worktrees/results/${receipt.resultId}.json`;
+      files.push({ path: target, before: contentDigest(targetPath(ctx.memory, target, bad), bad), bytes });
+    }
+  }
+  return files;
+}
+
+/** 정리 기록을 registry·history 등 함께 바꿀 파일과 한 journal로 쓴다. */
+function saveRemoval(ctx, files = []) {
+  ctx.record.updatedAt = stampOf(new Date());
+  const bytes = Buffer.from(JSON.stringify(ctx.record, null, 2) + '\n');
+  writeIntegration(ctx, [...files, { path: `worktrees/removals/${ctx.operationId}.json`, before: ctx.saved, bytes, limit: contentLimit }]);
+  ctx.saved = digest(bytes);
+}
+
+/** 항목의 결과와, 바꿀 때만 그 공간의 state를 함께 적는다. */
+function settleRemoval(ctx, item, state, reasons = [], spaceState = null) {
+  Object.assign(item, { state, reasons });
+  const files = [];
+  if (spaceState) {
+    const batch = ctx.registry.value.batches.find(({ batchId }) => batchId === item.batchId);
+    const value = withStates(ctx.registry.value, item.batchId, new Map([[batch.spaces.indexOf(removalSpace(ctx, item)), spaceState]]));
+    files.push({ path: provisionTarget, before: digest(ctx.registry.bytes), bytes: Buffer.from(JSON.stringify(value, null, 2) + '\n') });
+  }
+  saveRemoval(ctx, files);
+  if (files.length) ctx.registry = readRegistry(ctx.control);
+}
+
+function planRemovalHistory(ctx, lines) {
+  let plan;
+  try { plan = planAppend(ctx.memory, ['title: activity-tidy-memory', ...lines, ''].join('\n'), ctx.now); }
+  catch { throw blocked('history-unreadable'); }
+  return { plan, file: { path: plan.file, before: plan.old ? digest(plan.old) : null, bytes: plan.bytes, limit: contentLimit } };
+}
+
+const removalLine = item => `  - ${item.role ?? 'unknown'} ${item.workspaceId} · ${removalText[item.state]}${item.reasons.length ? ` (${item.reasons.join(', ')})` : ''}`;
+const removalStatus = items => items.every(({ state }) => state === 'removed') ? '완료'
+  : items.some(({ state }) => ['failed', 'unknown'].includes(state)) ? '실패' : '중단';
+
+/** 정리 순서 2: 결과 사본·정리 기록·history 시작 기록을 함께 쓴다. 시작 기록에는 Status를 적지 않는다. */
+function beginRemoval(ctx, view, items, fingerprint) {
+  const targets = items.filter(({ state }) => state === 'pending');
+  const results = removalResults(ctx, view, items);
+  const { plan, file } = planRemovalHistory(ctx, [
+    `- Target: 관리 워크트리 ${targets.length}개`,
+    `- Operation: ${ctx.operationId}`,
+    '- Approval:',
+    ...targets.map(({ workspaceId, approval }) =>
+      `  - ${workspaceId} · ${approval.kind === 'selected' ? '사용자 선택' : '일회용 사전 동의'} · ${approval.checkedAt} · ${approval.evidence}`),
+    '- Planned:',
+    ...targets.map(item => `  - ${item.role} ${item.workspaceId} · ${item.path} · 예상 ${item.estimateBytes}바이트 · 지문 ${item.snapshotHash}`),
+    '- Preserved:',
+    ...targets.map(item => `  - ${item.workspaceId} · 브랜치 ${item.branch} (${item.head})`),
+    `  - 루트의 Task 기록·인용 증거, 수신·통합·반영 기록, 결과 사본 ${results.length}개`,
+  ]);
+  const date = plan.file.slice('history/'.length, -'.md'.length), startedAt = stampOf(ctx.now);
+  ctx.record = { version: 1, operationId: ctx.operationId, fingerprint, status: 'open', root: removalRoot(view.ctx, date, items),
+    history: { date, record: plan.record }, items, startedAt, updatedAt: startedAt };
+  saveRemoval(ctx, [...results, file]);
+  ctx.step('begun');
+}
+
+/** 정리 순서 7: 시작 기록의 끝에 결과와 Status를 덧붙이고 정리 기록을 닫는다. */
+function closeRemoval(ctx) {
+  const { record } = ctx, { date, record: number } = record.history;
+  const bad = () => blocked('history-unreadable'), relative = `history/${date}.md`;
+  const bytes = readPlain(targetPath(ctx.memory, relative, bad), contentLimit, bad);
+  if (!bytes) throw bad();
+  let text;
+  try { text = strictText.decode(bytes); }
+  catch { throw bad(); }
+  // 외부 편집으로 줄바꿈이 섞였을 수 있어 줄마다 따로 본다.
+  const raw = text.split('\n'), lines = raw.map(line => line.replace(/\r$/, ''));
+  const starts = lines.flatMap((line, index) => line.startsWith(`## [기록 ${number}] activity-tidy-memory`) ? [index] : []);
+  if (starts.length !== 1) throw bad();
+  const next = lines.findIndex((line, index) => index > starts[0] && line.startsWith('## [기록 '));
+  let end = next < 0 ? lines.length : next;
+  while (lines[end - 1].trim() === '') end--;
+  const own = lines.slice(starts[0], end);
+  if (!own.includes(`- Operation: ${ctx.operationId}`) || own.some(line => line.startsWith('- Status:'))) throw bad();
+  const eol = raw[starts[0]].endsWith('\r') ? '\r' : '';
+  raw.splice(end, 0, ...['- Result:', ...record.items.map(removalLine), `- Status: ${removalStatus(record.items)}`].map(line => line + eol));
+  record.status = 'closed';
+  saveRemoval(ctx, [{ path: relative, before: digest(bytes), bytes: Buffer.from(raw.join('\n')), limit: contentLimit }]);
+  ctx.step('closed');
+}
+
+/** 경로·Git 등록·관리 폴더의 지금 상태다: 모두 없으면 absent, 모두 있으면 present, 섞여 있으면 partial이다. */
+function observeRemoval(ctx, item) {
+  const there = [lstat(item.path) !== null, worktreeEntries(ctx.project).some(entry => samePath(entry.raw, item.path)), lstat(item.admin) !== null];
+  return there.every(Boolean) ? 'present' : there.some(Boolean) ? 'partial' : 'absent';
+}
+
+/** 남은 것이 처음 본 폴더인지로 사유를 가른다. */
+function leftoverReason(item) {
+  const stat = lstat(item.path, { bigint: true });
+  return stat && folderMark(stat) !== item.folder ? 'path-replaced' : 'removal-incomplete';
+}
+
+/**
+ * 공간의 결과가 루트에 남았다는 근거의 지문 목록이다. 그 Task(통합 공간은 묶음의 모든 Task)의 수신 기록 전부, 통합 기록, 결과를 담은 반영 기록과
+ * 이 공간에서 옮긴 이력 본문이다. 확정된 기록은 다시 쓰지 않으므로, 뒤에 새 기록이 더해져도 여기 있는 지문은 그대로 남아야 한다.
+ */
+function preservedProof(ctx, batch, space) {
+  const tasks = space.role === 'integration' ? batch.spaces.flatMap(value => value.tasks) : space.tasks;
+  const own = item => item.batchId === batch.batchId && tasks.some(task => sameTask(task.key, item.task));
+  const receipts = ctx.receipts.filter(own);
+  return [
+    ...receipts,
+    ...[...ctx.records.values()].filter(item => item.state === 'integrated' && own(item)),
+    ...[...ctx.promotions.values()].filter(({ batchId, state, results }) => state === 'applied' && results.some(({ key }) => own({ batchId, task: key }))),
+    ...receipts.filter(item => item.workspaceId === space.workspaceId).flatMap(item => item.events).map(({ rootRecord }) => {
+      const found = ctx.history.get(rootRecord);
+      return [rootRecord, found ? blockDigest(found.lines) : null];
+    }),
+  ].map(hashOf);
+}
+
+/**
+ * 제거한 작업 공간의 결과가 루트에 온전한지다. 공간에 있던 다른 사본은 없어졌으므로 받은 파일마다 지문까지 다시 본다. 기록과 이력은
+ * preservedProof가 본다.
+ */
+function receivedIntact(ctx, batch, space) {
+  const bad = () => blocked('evidence-missing');
+  return retainedRemoval(ctx, batch, space) && orderedTasks(space).every(({ key }) => {
+    const receipt = latestReceipt(ctx.receipts.filter(row => row.workspaceId === space.workspaceId && sameTask(row.task, key)));
+    const folder = path.relative(ctx.memory, locateTask(ctx.memory, key, ctx.cache).task.dir).split(path.sep).join('/');
+    return receipt.files.every(file => contentDigest(targetPath(ctx.memory, folder + '/' + file.path, bad), bad) === file.sha256);
+  });
+}
+
+/**
+ * 공간이 없어진 뒤 브랜치와 루트의 보존 근거를 확인한다. 모두 맞으면 null, 아니면 사유다. root가 null이면(닫힌 요청의 재확인) 그 사이의 다른 루트
+ * 기록 변경은 따지지 않고 근거만 다시 대조한다.
+ */
+function removalDoubt(ctx, item, root) {
+  try {
+    const found = retentionContext(ctx.project, ctx.control, retentionWatch(), ctx.own);
+    const batch = found.registry.value.batches.find(({ batchId }) => batchId === item.batchId), space = removalSpace(ctx, item);
+    if (commitOf(ctx.project, headsRef + item.branch) !== item.head) return 'branch-changed';
+    if (root !== null && removalRoot(found, ctx.record.history.date, ctx.record.items) !== root) return 'root-changed';
+    // 아래 함수들은 남아 있는 기록만 대조한다. 기록 자체가 없어졌는지는 승인 때 본 지문 목록으로 가른다.
+    const proof = new Set(preservedProof(found, batch, space));
+    if (!item.proof.every(value => proof.has(value))) return 'evidence-missing';
+    retainedIntegration(found, batch, batch.spaces.find(({ role }) => role === 'integration'));
+    return item.role === 'integration' || receivedIntact(found, batch, space) ? null : 'evidence-missing';
+  } catch (caught) { return retentionReason(caught); }
+}
+
+/** 정리 순서 3~5를 공간 하나에 한다. resumed는 앞 실행이 removing으로 적고 멈춘 항목이다. */
+function removeSpace(ctx, item) {
+  const { record } = ctx, resumed = item.state === 'removing', space = removalSpace(ctx, item);
+  if (!space || space.state !== (resumed ? 'removing' : 'prepared')) return settleRemoval(ctx, item, resumed ? 'unknown' : 'held', ['assignment-changed']);
+  if (!resumed) {
+    settleRemoval(ctx, item, 'removing', [], 'removing');
+    ctx.step('marked', { workspaceId: item.workspaceId });
+  }
+  const gone = () => {
+    const doubt = removalDoubt(ctx, item, record.root);
+    return doubt ? settleRemoval(ctx, item, 'unknown', ['unconfirmed', doubt]) : settleRemoval(ctx, item, 'removed', [], 'removed');
+  };
+  // 제거 명령을 부르지 않았으면 무엇이 달라졌든 이 정리가 지운 것이 아니다. 앞 실행이나 이번에 불렀으면 지워진 것이 없을 때만 쓸 수 있는 공간으로
+  // 되돌리고, 하나라도 없어졌으면 removing을 남긴다.
+  let called = resumed;
+  const kept = (state, reasons) => !called || removalIntact(item) ? settleRemoval(ctx, item, state, reasons, 'prepared')
+    : settleRemoval(ctx, item, 'failed', [...new Set([leftoverReason(item), ...reasons])]);
+  try {
+    const before = observeRemoval(ctx, item);
+    if (before === 'absent') return gone();
+    if (before === 'partial') return settleRemoval(ctx, item, 'failed', [leftoverReason(item)]);
+    let reasons;
+    try {
+      const view = assessRetention(ctx.project, ctx.control, { batchId: item.batchId, own: ctx.own, removing: item.workspaceId });
+      const row = view?.found.rows.find(({ workspaceId }) => workspaceId === item.workspaceId);
+      reasons = !view ? ['changed'] : !row.eligible ? row.reasons.length ? row.reasons : ['size-limit']
+        : removalMark(view, space) !== item.mark ? ['snapshot-changed']
+          : removalRoot(view.ctx, record.history.date, record.items) !== record.root ? ['root-changed'] : [];
+    } catch (caught) { reasons = [retentionReason(caught)]; }
+    if (reasons.length) return kept('held', reasons);
+    checkOwn(ctx.own);
+    ctx.step('removing', { workspaceId: item.workspaceId });
+    // Git은 링크를 따라가 다른 작업 트리를 고를 수 있다. 부르기 직전에 처음 본 폴더인지 다시 본다.
+    rejectLinks(space.path);
+    if (leftoverReason(item) === 'path-replaced') return settleRemoval(ctx, item, 'failed', ['path-replaced']);
+    // 사용자 설정이 미추적 파일을 숨기면 Git이 거부하지 않고 함께 지운다. 이 실행에서만 모두 보게 한다.
+    called = true;
+    gitWrite(ctx.project, ['-c', 'status.showUntrackedFiles=all', 'worktree', 'remove', space.path]);
+    ctx.step('git-done', { workspaceId: item.workspaceId });
+    const after = observeRemoval(ctx, item);
+    return after === 'absent' ? gone() : after === 'present' ? kept('failed', ['git-refused']) : settleRemoval(ctx, item, 'failed', [leftoverReason(item)]);
+  } catch (caught) {
+    // 기록 쓰기 실패는 요청을 멈추고 같은 요청의 재실행이 이어 간다. 그 밖의 판독 오류만 확인하지 못한 결과로 적는다.
+    if (!(caught instanceof Stop) && !systemError(caught)) throw caught;
+    const reason = caught instanceof Stop ? caught.reason : 'unreadable';
+    return called ? settleRemoval(ctx, item, 'unknown', ['unconfirmed', reason]) : settleRemoval(ctx, item, 'held', [reason], 'prepared');
+  }
+}
+
+/**
+ * 닫힌 요청에서 끝을 확인하지 못한 항목을 다시 본다. 제거하지 않는다. 모두 없어졌고 근거가 온전하면 removed, 지워진 것이 없으면 쓸 수 있는 공간으로
+ * 되돌린다. 바뀐 항목의 상태와 새 정리 기록은 한 번에 쓴다. 그대로인 항목은 지금 확인한 사유만 결과에 싣는다.
+ */
+function recheckRemoval(ctx) {
+  const settled = new Map(), shown = new Map();
+  for (const item of ctx.record.items.filter(value => unsettledRemoval(ctx, value))) {
+    const place = observeRemoval(ctx, item), doubt = place === 'absent' ? removalDoubt(ctx, item, null) : null;
+    if (place === 'absent' && !doubt) settled.set(item, ['removed', [], 'removed']);
+    else if (place === 'present' && removalIntact(item)) settled.set(item, ['held', ['still-present'], 'prepared']);
+    else shown.set(item, doubt ? ['unconfirmed', doubt] : [leftoverReason(item)]);
+  }
+  if (settled.size) {
+    let { value } = ctx.registry;
+    for (const [item, [state, reasons, spaceState]] of settled) {
+      const batch = value.batches.find(({ batchId }) => batchId === item.batchId);
+      value = withStates(value, item.batchId, new Map([[batch.spaces.findIndex(space => space.workspaceId === item.workspaceId), spaceState]]));
+      Object.assign(item, { state, reasons });
+    }
+    const { plan, file } = planRemovalHistory(ctx, ['- Target: 앞서 끝을 확인하지 못한 관리 워크트리 재확인', `- Operation: ${ctx.operationId}`,
+      `- Related: 기록 ${ctx.record.history.record}`, '- Result:', ...ctx.record.items.map(removalLine), `- Status: ${removalStatus(ctx.record.items)}`]);
+    ctx.record.history = { date: plan.file.slice('history/'.length, -'.md'.length), record: plan.record };
+    saveRemoval(ctx, [file, { path: provisionTarget, before: digest(ctx.registry.bytes), bytes: Buffer.from(JSON.stringify(value, null, 2) + '\n') }]);
+    ctx.registry = readRegistry(ctx.control);
+  }
+  for (const [item, reasons] of shown) item.reasons = reasons;
+}
+const unsettledRemoval = (ctx, item) => ['failed', 'unknown'].includes(item.state) && removalSpace(ctx, item)?.state === 'removing';
+
+function lockRemoval(ctx) {
+  ctx.own = acquire(ctx.memory, ctx.control, ctx.request, randomHex());
+  ctx.step('locked', { takeover: ctx.own.takeover });
+  recoverIntegration(ctx);
+  // 쓰다 멈춘 journal을 버리면 적용 원장만 남아 다음 판정이 세션 종료를 확인하지 못한다. 이 요청이 앞서 루트의 세션이 없음을 확인했으므로 빈
+  // journal로 채운다. 그 뒤 시작한 세션은 잠금 때문에 없고, 세션 기록이 있으면 판정이 따로 막는다.
+  // 쓰기에 실패해 스스로 정리할 때(abandon)도 같은 값을 남긴다.
+  ctx.idleJournal = { version: 1, operationId: ctx.operationId, kind: 'remove', workspaceId: ctx.request.workspaceId, step: 'done', targets: [],
+    history: null };
+  if (ctx.own.takeover && !readJournal(ctx.control)) writeJournal(ctx.control, ctx.idleJournal);
+  ctx.registry = readRegistry(ctx.control);
+  loadRemoval(ctx);
+}
+function loadRemoval(ctx) {
+  const found = readRemoval(ctx);
+  ctx.record = found?.value ?? null;
+  ctx.saved = found?.digest ?? null;
+}
+
+/**
+ * 승인한 공간만 제거한다(worktrees.md의 Cleanup). 중단되면 같은 요청 파일로 실제 상태부터 확인하고 이어 간다.
+ * @param {string[]} args ['remove', 관리 루트 절대 경로, 요청 파일 절대 경로]
+ * @param {{onStep?:(name:string, detail?:object)=>void}} [hooks] 테스트가 단계 경계에서 중단하거나 변경을 만들려고 넘기는 콜백이다.
+ */
+export function remove(args, hooks = {}) {
+  const ctx = { step: (name, detail) => hooks.onStep?.(name, detail), phase: 'checking', own: null, now: new Date(), record: null, saved: null,
+    journalKind: 'remove', journalTargets: removalTarget };
+  const finish = (status, reason, items = ctx.record?.items ?? [], operation = null) => ({ exit: status === 'removed' ? 0 : status === 'error' ? 2 : 1,
+    result: { status, reason, operation, generation: ctx.registry?.value.generation ?? null, record: ctx.record?.history.record ?? null,
+      items: items.map(item => Object.fromEntries(removalShown.map(name => [name, item[name]]))) } });
+  const outcome = () => finish(ctx.record.items.every(({ state }) => state === 'removed') ? 'removed' : 'partial', null);
+  const unlock = () => {
+    ctx.step('releasing');
+    release(ctx.own);
+    Object.assign(ctx, { phase: 'released' });
+  };
+  try {
+    if (analysisUsage(args, 'remove')) throw broken('usage');
+    const project = projectPath(args[1]);
+    const request = readRemoveRequest(args[2]);
+    const control = controlFolder(project);
+    if (!control) throw blocked('not-managed');
+    const { exit, result: { mode, rootId, reason } } = inspect(['inspect', project]);
+    if (exit !== 0) throw exit === 1 ? blocked(reason) : broken(reason);
+    if (mode !== 'root') throw blocked('not-root');
+    if (rootId !== request.rootId) throw blocked('root-mismatch');
+    const cwd = realOrNull(process.cwd());
+    if (!cwd || request.items.some(item => samePath(cwd, item.path) || nativeInside(cwd, item.path))) throw blocked('inside-target');
+    const { operationId } = request, fingerprint = hashOf([rootId, request.items.map(item => [item.workspaceId, ...removeItemKeys.slice(0, 4)
+      .map(name => item[name]), cleanupOf(item.approval)]).sort(([a], [b]) => a < b ? -1 : 1)]);
+    ctx.registry = readRegistry(control);
+    Object.assign(ctx, { project, memory: path.dirname(control), control, operationId,
+      request: { operationId, workspaceId: rootId, generation: ctx.registry.value.generation } });
+    loadRemoval(ctx);
+    const left = readContended(path.join(control, 'writer.lock'), lockKeys)?.operationId === operationId;
+    if (!ctx.record && left) {
+      // 첫 기록을 쓰다 멈췄다. 적용하던 기록이면 마치고, 아직 아무것도 바뀌지 않았으면 잠금만 풀고 처음부터 판정한다. 이때는 제어 폴더가 바뀌어
+      // 지문이 다르므로 새 승인을 받게 된다.
+      lockRemoval(ctx);
+      if (!ctx.record) {
+        unlock();
+        Object.assign(ctx, { phase: 'checking', own: null });
+      }
+    }
+    if (ctx.record && ctx.record.fingerprint !== fingerprint) throw blocked('request-mismatch');
+    if (!ctx.record) {
+      const view = assessRetention(project, control);
+      if (!view) throw blocked('changed');
+      const items = matchRemoval(view, request);
+      if (!items.some(({ state }) => state === 'pending')) return finish('held', null, items);
+      ctx.step('matched');
+      lockRemoval(ctx);
+      if (!ctx.registry.bytes.equals(view.ctx.registry.bytes)) throw blocked('changed');
+      // 판정과 잠금 사이에 시작한 세션이 있으면 첫 기록이 그 journal을 덮기 전에 멈춘다.
+      retentionControl(control, rootId, retentionWatch(), 'root', ctx.own);
+      beginRemoval(ctx, view, items, fingerprint);
+    } else if (!ctx.own) {
+      // 닫은 뒤 잠금을 풀기 전에 멈췄으면 잠금을 이어받아 푼다.
+      if (!left && ctx.record.status === 'closed' && !ctx.record.items.some(item => unsettledRemoval(ctx, item))) return outcome();
+      lockRemoval(ctx);
+    }
+    if (ctx.record.status === 'closed') recheckRemoval(ctx);
+    else {
+      for (const item of ctx.record.items) {
+        if (item.state === 'pending' && ctx.record.items.some(({ state }) => ['failed', 'unknown'].includes(state))) {
+          Object.assign(item, { state: 'held', reasons: ['stopped'] });
+        } else if (['pending', 'removing'].includes(item.state)) {
+          removeSpace(ctx, item);
+          ctx.step('settled', { workspaceId: item.workspaceId });
+        }
+      }
+      closeRemoval(ctx);
+    }
+    unlock();
+    return outcome();
+  } catch (caught) {
+    let stopped = caught instanceof BatchHold ? blocked(caught.reasons[0]?.code ?? 'blocked')
+      : caught instanceof Hold ? (caught.status === 'blocked' ? blocked : broken)(caught.reasons[0]) : outcomeOf(caught);
+    if (ctx.phase !== 'released' && !abandon(ctx)) stopped = broken('write-failed');
+    return finish(stopped.status === 'stale' ? 'blocked' : stopped.status, stopped.reason, undefined, stopped.extra.operation ?? null);
   }
 }
 
@@ -10296,7 +10838,7 @@ const invoked = (() => {
 })();
 if (invoked) {
   const args = process.argv.slice(2);
-  const commands = { write, status, propose, impact, assign, provision, readiness, result, 'result-status': resultStatus, collect, integrate, promote, progress, preview };
+  const commands = { write, status, propose, impact, assign, provision, readiness, result, 'result-status': resultStatus, collect, integrate, promote, progress, preview, remove };
   const { exit, result: output } = (Object.hasOwn(commands, args[0]) ? commands[args[0]] : inspect)(args);
   process.stdout.write(JSON.stringify(output) + '\n');
   process.exitCode = exit;
