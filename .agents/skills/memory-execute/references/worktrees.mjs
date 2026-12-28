@@ -5495,7 +5495,7 @@ const secretPatterns = [
   new RegExp(`(?:password|passwd|secret|api[_-]?key|private[_-]?key|credential)${secretSuffix}${secretAssign}${secretValue}`, 'i'),
   new RegExp(`token${secretSuffix}${secretAssign}${tokenCount}${secretValue}`, 'i'),
 ];
-// 글자를 다른 글자로 적은 표기다. escapes는 색 코드(CSI, ESC를 글자로 적은 것 포함)와 JSON·JS 이스케이프, percents는 ASCII의 %XX다.
+// 글자를 다른 글자로 적은 표기다. escaped는 색 코드(CSI, ESC를 글자로 적은 것 포함)와 JSON·JS 이스케이프, all은 거기에 ASCII의 %XX를 더한 것이다.
 const escaped = /((?:\x1b|\\u001[bB]|\\x1[bB]|\\033)\[[0-?]*[ -/]*[@-~])|\\(?:u([0-9A-Fa-f]{4})|x([0-9A-Fa-f]{2})|([nrtbf"'/\\]))/g;
 const wrappedText = { escaped, all: new RegExp(escaped.source + '|%([0-7][0-9A-Fa-f])', 'g') };
 const escapedLetters = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f' };

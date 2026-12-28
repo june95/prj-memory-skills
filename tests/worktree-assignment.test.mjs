@@ -689,6 +689,7 @@ test('a recorded batch whose task entry was changed is a conflict for a request 
     ['writes', item => { item.writes.push('src/z.js'); }], ['reads', item => { item.reads.push('docs/'); }],
     ['contracts', item => { item.contracts.push('api:z'); }], ['after', item => { item.after.push(T.E.key); }],
     ['integrationRequired', item => { item.integrationRequired = false; }], ['an unknown key', item => { item.note = 'x'; }],
+    ['generated', item => { item.generated.push('src/z.js'); }], ['no generated', item => { delete item.generated; }], ['no after', item => { delete item.after; }],
   ];
   for (const [names, mode] of [[['A', 'C'], separate], [['A', 'B'], separate], [['A', 'B'], {}]]) {
     const project = newProject();

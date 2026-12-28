@@ -117,7 +117,7 @@ function setup({ code = true, prepare = true, second, policy = 'auto', consent =
   const assigned = { operationId: id(), rootId, proposal, baseOid: proposed.base.oid, proposalHash: proposed.proposalHash,
     spaces: [
       { role: 'worker', path: space.path, branch: space.branch, tasks: tasks.map(({ key, revision, contractHash }) => ({ key, revision, contractHash })),
-        disposable: true, autoRemove: true, cleanupApproval: { checkedAt: '2026-12-18T10:00:00+09:00', evidence: consent } },
+        disposable: true, autoRemove: consent !== null, cleanupApproval: consent && { checkedAt: '2026-12-18T10:00:00+09:00', evidence: consent } },
       { role: 'integration', path: integration, branch: 'prj/integration/' + batchId, tasks: [],
         disposable: false, autoRemove: false, cleanupApproval: null },
     ], approval: null };
@@ -346,6 +346,18 @@ test('an automatic request needs the separate consent of a disposable workspace'
   const [record] = historyOf(ctx);
   assert.ok(record.includes('시험용 일회용 공간 정리에 별도 동의'));
   assert.ok(record.includes('- Status: 중단'));
+});
+
+test('a disposable workspace without the consent to automatic cleanup waits for the choice of the user', () => {
+  const ctx = restored('undecided', () => finished({ consent: null })), before = snapshot(ctx.root), space = snapshot(ctx.worker);
+  const { disposable, autoRemove, cleanupApproval } = registry(ctx).batches[0].spaces.find(({ role }) => role === 'worker');
+  assert.deepEqual([disposable, autoRemove, cleanupApproval], [true, false, null]);
+  const out = remove(ctx, ask(ctx, ['worker'], item => ({ ...item, approval: null })), 'held');
+  assert.deepEqual([states(out), out.record], [[['worker', 'held', ['approval-missing']]], null]);
+  assert.deepEqual([snapshot(ctx.root), snapshot(ctx.worker)], [before, space]);
+  assert.ok(alive(ctx, ctx.worker));
+  assert.deepEqual(states(remove(ctx, ask(ctx, ['worker']), 'removed')), [['worker', 'removed', []]]);
+  assert.ok(gone(ctx, ctx.worker) && alive(ctx, ctx.integration));
 });
 
 test('missing, borrowed, outdated or misdirected approval removes and writes nothing', () => {
