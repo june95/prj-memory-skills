@@ -1337,3 +1337,147 @@ test('every published copy of worktrees.mjs has append-history.mjs beside it wit
     assert.deepEqual(fs.readFileSync(path.join(path.dirname(file), 'append-history.mjs')), fs.readFileSync(historySource), file);
   }
 });
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 읽는 도중 바뀐 이력과 잠금 해제 도중의 중단
+
+test('a history file that changes while it is read is not reported as a wrong body, and the same request applies later', () => {
+  const req = request({ kind: 'history', history: bodyFile(decisionBody('changing')) });
+  const target = memoryFile('history/2026-01-01.md'), before = snapshot(fx.memory);
+  const { out, fired } = beforeRead('2026-01-01.md', () => {}, () => {
+    // 연 뒤 첫 읽기 직전에 수정 시각만 바꾼다. 내용은 그대로다.
+    const original = fs.readSync;
+    let changed = false;
+    fs.readSync = function readSync(fd, ...rest) {
+      if (!changed && fs.fstatSync(fd, { bigint: true }).ino === fs.statSync(target, { bigint: true }).ino) {
+        changed = true;
+        fs.utimesSync(target, 1, 1);
+      }
+      return original.call(this, fd, ...rest);
+    };
+    try { return run(req); } finally { fs.readSync = original; }
+  });
+  assert(fired, 'the history file was read');
+  assert.deepEqual([out.exit, out.result.status, out.result.reason], [2, 'error', 'history-unreadable']);
+  assert.deepEqual(snapshot(fx.memory), before);
+  assert.equal(applied(run(req)).record, 6);
+  // 본문의 형식 오류는 그대로 본문 오류다.
+  const wrong = run(request({ kind: 'history', history: bodyFile('title: activity-decision-x\n- Status: \n') }));
+  assert.deepEqual([wrong.exit, wrong.result.status, wrong.result.reason], [1, 'invalid', 'history-body']);
+});
+
+test('a history whose next number cannot be recorded stops the write before anything changes', () => {
+  const file = memoryFile('history/2026-01-03.md');
+  put(file, `# 2026-01-03\n\n## [기록 ${Number.MAX_SAFE_INTEGER}] activity-decision-demo\n\n- Status: 완료\n`);
+  const before = snapshot(fx.memory), req = request({ kind: 'history', history: bodyFile(decisionBody('large')) });
+  const out = run(req);
+  assert.deepEqual([out.exit, out.result.status, out.result.reason], [2, 'error', 'history-unreadable']);
+  assert.deepEqual(snapshot(fx.memory), before);
+  fs.unlinkSync(file);
+  assert.equal(applied(run(req)).record, 6);
+});
+
+/** 요청을 별도 프로세스에서 실행해, 제어 폴더의 name(정규식)에 맞는 파일을 count번째로 지운 직후 강제 종료한다. */
+function crashAfterUnlink(req, name, count = 1) {
+  const file = path.join(fx.requests, `u${++fx.counter}.mjs`);
+  put(file, `import fs from 'node:fs';
+import path from 'node:path';
+const { write } = await import(${JSON.stringify(helperUrl)});
+const original = fs.unlinkSync, pattern = new RegExp(${JSON.stringify(name)});
+let left = ${count};
+fs.unlinkSync = target => {
+  original(target);
+  if (pattern.test(path.basename(String(target))) && !--left) process.kill(process.pid, 'SIGKILL');
+};
+process.stdout.write(JSON.stringify(write(['write', ${JSON.stringify(fx.root)}, ${JSON.stringify(req.file)}])));
+`);
+  const out = spawnSync(process.execPath, [file], { env: fx.env, encoding: 'utf8', windowsHide: true, timeout: 120000 });
+  assert.equal(out.stdout, '', `not killed: ${out.stdout} ${out.stderr}`);
+  for (const left of leftovers()) {
+    const record = path.join(fx.memory, left);
+    fs.writeFileSync(record, json({ ...JSON.parse(fs.readFileSync(record, 'utf8')), pid: 2 ** 31 - 4 }));
+  }
+}
+const markersLeft = () => leftovers().filter(name => path.basename(name).startsWith('takeover-'));
+
+for (const [label, takeovers, name, count] of [
+  ['the lock after one takeover', 1, '^writer\\.lock$', 1],
+  ['the lock after two takeovers', 2, '^writer\\.lock$', 1],
+  ['the lock and one of two takeover records', 2, '^takeover-', 1],
+]) {
+  test(`a release stopped right after removing ${label} leaves nothing once the same request runs again`, () => {
+    const req = taskWrite(startSession());
+    crashAt(req, { step: 'journal-prepared' });
+    for (let i = 1; i < takeovers; i++) crashAt(req, { step: 'locked' });
+    for (const left of leftovers().filter(item => /takeover-|writer\.lock$/.test(item))) {
+      const record = path.join(fx.memory, left);
+      fs.writeFileSync(record, json({ ...JSON.parse(fs.readFileSync(record, 'utf8')), pid: 2 ** 31 - 4 }));
+    }
+    crashAfterUnlink(req, name, count);
+    assert.equal(exists('worktrees/writer.lock'), false);
+    assert.equal(markersLeft().length, name.startsWith('^writer') ? takeovers : takeovers - 1, 'the stopped release left its takeover records');
+    // 다른 요청은 막히지 않고, 남은 기록은 그 요청의 것이 아니므로 그대로 둔다.
+    const kept = markersLeft();
+    assert.equal(applied(run(request({ kind: 'history', history: bodyFile(decisionBody('between')) }))).record, 7);
+    assert.deepEqual(markersLeft(), kept);
+    assert.equal(applied(run(req)).record, 6);
+    assert.deepEqual(leftovers(), []);
+    assert.deepEqual(records().map(([n]) => n), [4, 5, 6, 7]);
+  });
+}
+
+test('a rerun that enters while the lock is being released cleans up without a second owner', () => {
+  const req = taskWrite(startSession());
+  crashAt(req, { step: 'journal-prepared' });
+  crashAt(req, { step: 'locked' });
+  for (const left of leftovers().filter(item => /takeover-|writer\.lock$/.test(item))) {
+    const record = path.join(fx.memory, left);
+    fs.writeFileSync(record, json({ ...JSON.parse(fs.readFileSync(record, 'utf8')), pid: 2 ** 31 - 4 }));
+  }
+  const original = fs.unlinkSync, seen = [];
+  let inner = null;
+  fs.unlinkSync = function unlinkSync(target, ...rest) {
+    original.call(this, target, ...rest);
+    if (inner || path.basename(String(target)) !== 'writer.lock') return;
+    // 잠금만 지운 자리다. 같은 요청이 들어와 새 잠금을 잡고, 그 실행이 잡은 동안 다시 들어온 실행은 기다려야 한다.
+    inner = true;
+    inner = run(req, fx.root, { onStep(name) {
+      if (name !== 'locked') return;
+      seen.push(markersLeft().map(file => JSON.parse(fs.readFileSync(path.join(fx.memory, file), 'utf8')).pid));
+      const third = run(req).result;
+      seen.push([third.status, third.reason]);
+    } });
+  };
+  let outer;
+  try { outer = run(req); } finally { fs.unlinkSync = original; }
+  assert.equal(applied(outer).record, 6);
+  assert.equal(applied(inner).record, 6);
+  // 끝난 소유자의 기록만 치웠고, 아직 해제 중인 실행의 것은 그 실행이 지웠다.
+  assert.deepEqual(seen, [[process.pid], ['busy', 'running']]);
+  assert.deepEqual(leftovers(), []);
+  assert.deepEqual(records().map(([n]) => n), [4, 5, 6]);
+});
+
+test('a leftover takeover record is kept unless it belongs to the same request and its owner has ended', () => {
+  const req = request({ kind: 'history', history: bodyFile(decisionBody('kept')) });
+  const record = extra => ({ version: 1, operationId: req.value.operationId, ownerNonce: id(), previousNonce: id(),
+    createdAt: '2026-01-01T00:00:00+09:00', pid: 2 ** 31 - 4, host: os.hostname(), ...extra });
+  const place = (value, name = value.previousNonce) => {
+    const file = memoryFile(`worktrees/takeover-${name}.json`);
+    put(file, typeof value === 'string' ? value : json(value));
+    return path.relative(fx.memory, file);
+  };
+  const kept = [place(record({ operationId: id() })), place(record({ pid: process.pid })), place(record({ host: 'another-computer' })),
+    place('{}\n', id()), place(record(), id())].sort();
+  // 새로 잡을 때와, 치우기 전에 다시 멈춘 실행의 잠금을 넘겨받을 때 모두 치운다.
+  for (const lock of [false, true]) {
+    const ended = place(record());
+    if (lock) {
+      put(memoryFile('worktrees/writer.lock'), json({ version: 1, operationId: req.value.operationId, workspaceId: fx.rootId, ownerNonce: id(),
+        createdAt: '2026-01-01T00:00:00+09:00', expectedGeneration: 0, pid: 2 ** 31 - 4, host: os.hostname() }));
+    }
+    assert(leftovers().includes(ended));
+    assert.equal(applied(run(req)).record, 6);
+    assert.deepEqual(leftovers(), kept);
+  }
+});

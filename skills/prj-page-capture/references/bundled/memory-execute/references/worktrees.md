@@ -259,7 +259,7 @@ files 항목의 규칙은 다음과 같다.
 | 1 | `stale` | 분석 때와 다르다. 대상을 다시 읽고 새 operationId로 요청한다. reason: `generation`(generation은 지금 세대), `changed`(files는 지문이 바뀐 요청 files 항목의 0부터 센 위치 배열), `folder`(지울 폴더가 폴더가 아니거나 요청 밖 항목이 있음) |
 | 1 | `blocked` | 정책상 보류나 복구 차단. 아래 사유 |
 | 1 | `invalid` | 요청 형식이나 대상 위반. reason: `request`·`target`·`history-body`·`source` |
-| 2 | `error` | 사용·판독 오류(registry·적용 원장을 읽을 수 없으면 `unreadable-control`), 또는 쓰기 도중 실패. 쓰기 도중 실패(`write-failed`)면 같은 요청 파일로 다시 실행해 복구한다 |
+| 2 | `error` | 사용·판독 오류(registry·적용 원장을 읽을 수 없으면 `unreadable-control`), 또는 쓰기 도중 실패. 있던 history가 읽는 사이 바뀌었거나 다음 기록 번호가 안전한 정수를 넘으면 `history-unreadable`이고 아무것도 쓰지 않는다. 읽는 사이 바뀐 것이면 같은 요청 파일로 다시 실행한다. 쓰기 도중 실패(`write-failed`)면 같은 요청 파일로 다시 실행해 복구한다 |
 
 | blocked reason | 뜻 |
 | :--- | :--- |
@@ -291,6 +291,8 @@ files 항목의 규칙은 다음과 같다.
     - 대상이 둘 다 아니면(지울 폴더가 비어 있지 않은 경우 포함) `external-change`다.
     - 차단하면 잠금·journal·pending을 그대로 둔다.
   - `done`: 잠금과 이양 기록만 정리하고 `applied`를 돌려준다.
+- 잠금을 풀 때는 잠금을 먼저, 거쳐 온 이양 기록을 나중에 지운다. 이양 기록을 먼저 지우면 끝난 소유자의 잠금만 남은 틈에 같은 요청의 다른 실행이 넘겨받아 소유자가 둘이 될 수 있다.
+- 잠금만 지우고 멈추면 이양 기록이 남는다. 같은 요청을 다시 실행하면 잠금을 얻은 직후(새로 잡았든 넘겨받았든) 남은 이양 기록을 지운다. 이미 끝난 요청이면 잠금 없이 답하는 배정과 정리도, 지울 이양 기록이 남아 있으면 잠금을 얻어 치운다. 형식이 맞고, operationId가 같고, 파일 이름이 이전 소유자의 nonce와 맞고, 만든 프로세스의 종료가 확인되고, 지금 잠금의 이양 사슬에 들지 않는 것만이다. 그 기록이 가리키는 잠금은 이미 없으므로 소유자를 정하는 데 쓰이지 않는다. 하나라도 확인할 수 없으면 그대로 두며, 그 때문에 요청을 멈추지는 않는다.
 - 같은 요청의 journal이 done이면 적용 원장의 요청 지문도 대조한다. 내용이 다르면 다른 요청이 지나갔는지와 관계없이 `request-mismatch`다. prepared journal을 이어 마칠 때는 journal에 적힌 원래 요청을 마치며, 종류·공간·대상 경로와 전후 지문·history 유무만 대조한다(요청 지문은 그 쓰기가 원장에 남긴다).
 - 다른 요청이 끝난 뒤 다시 실행하면 적용 원장으로 판정한다. 원장에 있으면 아무것도 쓰지 않고 `applied`(같은 record)다. 원장에 없고 세대나 대상이 바뀌었으면 `stale`이며, 대상을 다시 읽어 새 operationId로 요청한다.
 - 관문은 다른 요청의 잠금·이양 기록·journal을 지우지 않고 대상을 되돌리지 않는다. 차단된 상태는 사용자가 원인을 확인해 처리한다. 그동안 같은 `.memory`의 다른 요청은 `busy`(`interrupted`)이며, `status`의 journal(그 요청의 `prepared`)로 차단된 복구가 남아 있음을 확인한다. 대상을 요청의 before나 after 내용으로 맞추면 같은 요청 파일로 다시 실행해 마칠 수 있다.
@@ -1173,7 +1175,7 @@ Task 키 세 값은 [재개 판정](#판정-요청)과 같이 각각 개별 인�
    - 커밋한 Task는 그 커밋 메시지의 마지막 trailer 블록에 `Plan`·`Phase`·`Task`가 각각 하나이고 Task 키와 같아야 한다. trailer는 사용자의 Git 설정(`trailer.*` 등)이나 커밋의 인코딩 머리글과 관계없이 Git의 기본 규칙으로 읽는다. 또 배정 기준 커밋(baseOid)에 이미 들어 있는 커밋이 아니어야 한다(둘 다 `commit-mismatch`. 형식은 [Commit Message Identity](resume.md#commit-message-identity)의 신규 형식). 부모 커밋이 정확히 하나여야 하고(`commit-unsupported`), 실행 HEAD에 포함돼야 한다(`head-missing`). commitOid는 Task 기록의 Commit Hash이고 HEAD가 아니다. 같은 공간의 뒤 Task 커밋이 쌓여도 그대로다.
 6. 이 공간의 기록으로 [계약 지문](#계약-지문)을 계산한다(`contract-unreadable`). 루트 기록과의 대조는 수집 절차가 한다.
 7. [근거 목록](#근거-목록)을 만든다. 걸린 파일이 있으면 `files`이고, 파일마다 사유와 Task 기준 상대 경로를 issues에 둔다. 예산 초과와 폴더 판독 실패처럼 파일 하나에 묶이지 않는 사유는 path가 null이다.
-8. 이 Task의 history 기록으로 events를 만든다. 기록마다 [근거 목록](#근거-목록)과 같은 비밀 형태 검사를 하고, 걸린 기록이 있으면 `history-secret`이다. 값과 기록 원문은 출력하지 않는다. 수집은 이 기록을 루트로 옮기므로 기록 전에 막는다.
+8. 이 Task의 history 기록으로 events를 만든다. 기록마다 [근거 목록](#근거-목록)과 같은 비밀 형태 검사를 하고, 걸린 기록이 있으면 `history-secret`이다. 값과 기록 원문은 출력하지 않는다. 수집은 이 기록을 루트로 옮기므로 기록 전에 막는다. 이 Task 기록의 번호가 1 이상의 안전한 정수가 아니면(예: `[기록 0]`) 사유를 모으지 않고 `error`(`history-unreadable`)로 멈춘다. 수신 기록이 그 번호를 받지 않아, 적으면 루트의 이후 모든 수집이 `receipt-unreadable`로 멈추기 때문이다. 출처의 기록 제목을 고친 뒤 다시 실행한다. 이미 그 번호로 기록한 결과가 `outbox/`에 있으면 고친 뒤 `conflict`가 된다. [기록 결과](#기록-결과)의 옛 기록을 옮기는 절차를 따른다.
 9. 사유가 있으면 기록하지 않고 `blocked`로 멈춘다. 없으면 [결과 ID](#결과-기록)를 정하고 `outbox/`를 대조한다.
    - 대조하기 전에 기록할 크기를 확인한다. 결과 기록의 판독 한도(1 MiB)를 넘으면 `outbox/`에 쓰지 않고 `blocked`(`record-too-large`)로 멈춘다. 쓴 뒤 읽지 못하면 이 공간의 모든 결과 기록·상태 확인·수집이 `outbox-unreadable`로 멈추기 때문이다.
    - 같은 이름의 기록이 있으면 바이트가 같을 때 `exists`, 다를 때 `conflict`다.
@@ -1231,7 +1233,7 @@ files는 `{path,purpose,bytes,sha256}` 배열이다. path는 Task 폴더 기준 
 
 ### 결과 상태
 
-`result-status`는 이 공간의 배정 Task마다(배정 order 순) `result`의 순서 4~9를 쓰기 없이 실행한 결과를 돌려준다. 잠금을 잡지 않으므로 그 순간의 관측이다. 순서 1·2의 사유와 공간이 `prepared`가 아닌 경우(`not-prepared`)는 전체를 멈춘다. 루트의 수집은 결과를 옮기기 직전에 이 확인을 다시 한다.
+`result-status`는 이 공간의 배정 Task마다(배정 order 순) `result`의 순서 4~9를 쓰기 없이 실행한 결과를 돌려준다. 잠금을 잡지 않으므로 그 순간의 관측이다. 순서 1·2의 사유와 공간이 `prepared`가 아닌 경우(`not-prepared`)는 전체를 멈춘다. history를 읽지 못한 오류도 같다. 한 Task의 기록 번호만 잘못됐으면(순서 8) 그 Task만 `held`(`history-unreadable`)다. 루트의 수집은 결과를 옮기기 직전에 이 확인을 다시 한다.
 
 | state | 뜻 |
 | :--- | :--- |
@@ -1402,7 +1404,7 @@ node "<이 문서가 있는 디렉터리>/worktrees.mjs" collect "<프로젝트 
       - 한 줄 항목은 앞뒤 공백을 빼고 비교한다. 여러 줄 항목은 줄마다 끝 공백만 빼고 전체를 비교한다.
       - 항목은 통째로 덧붙인다(펜스 안의 빈 줄 포함). 도구가 다시 읽어도 글은 루트에서와 같이 펜스·주석의 안이나 밖에 남는다. 다만 목록 안에서 연 펜스에 들여쓰지 않은 주석 시작 표시가 있으면 화면에서는 뒤의 항목이 가려질 수 있다. 이때는 원문을 확인한다. 출처가 펜스나 주석 안의 글을 고쳤으면 루트의 옛 항목도 통째로 남는다.
     - 출처에 Change Log 절이 없는데 루트에 항목이 있으면 `local-change`다. 이 절이 없는 출처도 Task 기록 검사가 먼저 막으므로(`retry`(`record-check`)) 이중 확인이다.
-    - 루트 항목을 덧붙인 내용은 쓰기 전에 루트가 task.md를 읽는 규칙으로 다시 읽는다. 읽을 수 없거나 Change Log 밖의 `#`·`##` 절이 출처와 달라지면 `local-change`다. 합친 글을 루트의 해당 Task로 읽어 계산한 계약 지문도 결과의 contractHash와 같아야 한다. 지문을 구할 수 없거나 다르면 `local-change`다. Change Log에 덧붙인 참조 정의가 선행 Task를 바꿀 수 있기 때문이다. 예를 들어 출처가 U+FEFF 셋이나 넷으로 시작하고 `# Task:` 앞에 다른 제목이 있으면, 다시 읽을 때만 그 줄이 제목이 된다. 크기([수집 순서](#수집-순서) 9)보다 먼저 확인한다.
+    - 루트 항목을 덧붙인 내용은 쓰기 전에 루트가 task.md를 읽는 규칙으로 다시 읽는다. 읽을 수 없거나 Change Log 밖의 `#`·`##` 절이 출처와 달라지면 `local-change`다. 합친 글을 루트의 해당 Task로 읽어 계산한 계약 지문도 결과의 contractHash와 같아야 한다. 지문을 구할 수 없거나 다르면 `local-change`다. Change Log에 덧붙인 참조 정의가 선행 Task를 바꿀 수 있기 때문이다. 덧붙일 항목이 없어 출처 바이트를 그대로 둘 때도 이 계약 지문은 같은 방법으로 대조한다. 계약 절 밖의 참조 정의가 가리키는 선행 폴더 경로가 출처와 루트에서 다르면, 지금 루트 사본의 지문은 같아도 옮긴 글은 루트에서 선행을 풀 수 없기 때문이다. 예를 들어 출처가 U+FEFF 셋이나 넷으로 시작하고 `# Task:` 앞에 다른 제목이 있으면, 다시 읽을 때만 그 줄이 제목이 된다. 크기([수집 순서](#수집-순서) 9)보다 먼저 확인한다.
   - 그 밖의 파일(보고·증거·캡처):
     - 루트에 없으면 만든다. 내용이 같으면 그대로 둔다.
     - 루트 파일이 다음 지문 중 하나면 바꾼다. 출처 공간 `worktrees/seed.json`의 같은 경로 지문(준비 때 옮긴 그대로)이거나, 이 Task의 이전 수신 기록의 지문이다.
@@ -1411,7 +1413,7 @@ node "<이 문서가 있는 디렉터리>/worktrees.mjs" collect "<프로젝트 
 - history:
   - 결과의 events마다 루트의 대응 기록을 정한다.
   - 같은 출처(workspaceId·날짜·번호·지문)를 가리키는 기록이 있으면 그 번호를 다시 쓴다. 이 Task의 이전 수신 기록이 그 출처를 적었거나, 루트 history의 기록에 그 출처를 적은 `- Collected From:` 줄이 있는 경우다.
-  - 없으면 출처 공간의 그 날짜 history 파일에서 그 기록을 읽는다. 그 기록이 없거나 지문이 다르면 `source-changed`다. 읽을 수 없거나, 본문 형식이 [History](conventions.md#history)와 다르거나, 루트 오늘 파일에 덧붙일 수 없으면(크기 한도 등) `history-unreadable`이다.
+  - 없으면 출처 공간의 그 날짜 history 파일에서 그 기록을 읽는다. 그 기록이 없거나 지문이 다르면 `source-changed`다. 읽을 수 없거나, 본문 형식이 [History](conventions.md#history)와 다르거나, 루트 오늘 파일에 덧붙일 수 없으면(크기 한도 등) `history-unreadable`이다. 다시 쓸 루트 번호나 새로 정한 번호가 1 이상의 안전한 정수가 아니어도 같다.
   - 옮길 기록에 [근거 목록](#근거-목록)의 비밀 형태 값이 있으면 `blocked`(`history-secret`)다. 값은 출력하지 않는다. 출처 공간에서 그 기록을 확인한다. 결과 기록([기록 순서](#기록-순서) 8)과 수집 순서 6이 같은 검사를 먼저 하므로 이 검사는 이중 확인이다.
   - 새 기록은 루트 history의 오늘 파일에 events 순서대로 덧붙인다.
     - 번호는 루트가 정한다(History 도우미 규칙, 전체 최대 + 1). 원문 번호는 옮기지 않는다.
@@ -1500,8 +1502,8 @@ node "<이 문서가 있는 디렉터리>/worktrees.mjs" collect "<프로젝트 
 | `task-conflict` | `blocked` | 같은 Task가 다른 공간·묶음에서 이미 수집됐다 |
 | `root-task-unreadable` | `blocked` | 루트에서 Task를 찾거나 읽을 수 없거나 계약 지문을 계산할 수 없다 |
 | `path-mismatch` | `blocked` | 출처와 루트의 Task 폴더 상대 경로가 다르다 |
-| `local-change` | `blocked` | 루트의 Task 기록이나 같은 경로의 파일이 출처·준비 때·이전 수신과 다르다(`pending` task.md면 루트에만 있는 글이 Change Log 밖에 있다). 같은 이름의 실행 상태 절이 둘 이상이거나, 루트의 Change Log 항목을 덧붙인 task.md를 읽을 수 없거나 Change Log 밖의 절이 달라지거나 합친 글의 계약 지문을 확인할 수 없거나 결과와 달라도 같다([옮기는 기록](#옮기는-기록)). 루트 파일을 보존한다. [루트에서 바뀐 기록](#루트에서-바뀐-기록)대로 고친 뒤 다시 수집한다 |
-| `history-unreadable` | `blocked` | 옮길 history 기록을 읽을 수 없거나 형식이 다르다 |
+| `local-change` | `blocked` | 루트의 Task 기록이나 같은 경로의 파일이 출처·준비 때·이전 수신과 다르다(`pending` task.md면 루트에만 있는 글이 Change Log 밖에 있다). 같은 이름의 실행 상태 절이 둘 이상이거나, 루트의 Change Log 항목을 덧붙인 task.md를 읽을 수 없거나 Change Log 밖의 절이 달라지거나, 루트에 둘 글(덧붙일 항목이 없으면 출처 그대로)의 계약 지문을 확인할 수 없거나 결과와 달라도 같다([옮기는 기록](#옮기는-기록)). 루트 파일을 보존한다. [루트에서 바뀐 기록](#루트에서-바뀐-기록)대로 고친 뒤 다시 수집한다 |
+| `history-unreadable` | `blocked` | 옮길 history 기록을 읽을 수 없거나 형식이 다르다. 루트에서 대응하거나 새로 정한 기록 번호가 1 이상의 안전한 정수가 아니어도 같다. 출처 기록의 번호가 그러면 결과 기록 사유(`retry`(`history-unreadable`))로 먼저 멈춘다 |
 | `history-secret` | `blocked` | 옮길 history 기록에 비밀 형태 값이 있다(순서 8). 값은 출력하지 않는다. 결과를 다시 만드는 순서 6이 같은 기록을 먼저 검사하므로 결과 기록 사유(`retry`(`history-secret`))로 먼저 멈춘다. 순서 8은 이중 확인이다 |
 | `record-too-large` | `blocked` | 다시 만든 결과 기록(순서 6)이나 이 수집의 journal, 새 수신 기록, 병합한 task.md(순서 9)가 판독 한도를 넘는다. 출처 task.md에 루트에만 있는 Change Log 항목을 더해 2 MiB를 넘으면 병합한 task.md다. [루트에서 바뀐 기록](#루트에서-바뀐-기록)대로 그 항목을 줄이거나 옮긴다. 그 밖에는 근거 파일·기록 md 수나 경로 길이를 출처 공간에서 줄인다. 결과를 아직 기록하지 않았으면(결과 기록이 한도를 넘는 경우) 줄인 뒤 `result`부터 다시 한다. 이미 기록했으면 줄이기만 해서는 `changed`다. 루트에서 Revision을 먼저 올리고, 출처 공간이 [계약 사본 반영](#계약-사본-반영)을 한 뒤 줄여서 다시 완료한다. 바꿀 코드가 없으면 커밋 없이 완료한다. 이때 Workflow의 `commit` 행이 `필수`면 루트의 그 Revision에서 `필요 시`로 함께 바꾼다. 출처에서만 올리면 `contract-changed`다 |
 | `progress-unreadable` | `blocked` | Phase·Plan의 집계 행이나 줄을 하나로 찾을 수 없다 |
@@ -1521,6 +1523,7 @@ node "<이 문서가 있는 디렉터리>/worktrees.mjs" collect "<프로젝트 
    - `## Status:` 절과 Workflow·Completion Check·Progress에 남은 루트의 글은 수집하면 알림 없이 사라진다.
 4. 그 밖의 파일(보고·증거·캡처) 가운데 루트에서 쓰거나 고친 것과 이름의 대소문자만 다른 것은 출처에 없는 이름으로 옮긴다. 확실하지 않으면 옮긴다. 옮긴 파일의 링크도 3대로 Change Log에 적는다(있던 링크는 고친다). 같은 경로에 쓰기 관문이 다루지 못하는 것(링크·junction, 폴더, 이름의 대소문자만 다른 폴더, 32 MiB를 넘는 파일)이 있으면 사용자가 옮기거나 이름을 바꾸거나 치운다.
 5. 다시 수집한다.
+   - 덧붙일 항목이 없는데도 `local-change`면 선행 Task 폴더의 경로가 출처와 루트에서 다른지 본다. 출처의 참조 정의가 루트에서 풀리도록 루트의 폴더 이름과 루트 기록의 링크를 출처와 맞춘다. 이름을 되돌릴 수 없으면 루트에서 Revision을 올리고 출처가 [계약 사본 반영](#계약-사본-반영)에서 참조 정의와 선행 기록의 경로도 루트에 맞춰 다시 완료한다.
    - 위를 모두 맞춰도 `local-change`면 합친 뒤 선행을 바꾸는 참조 정의부터 출처에 없는 이름의 파일로 옮긴다. 루트의 선행을 정하는 참조 정의는 남긴다. 항목을 하나라도 덧붙이면 멈추는 경우에는 필요한 정의를 같은 요청에서 루트의 Progress 절로 옮기고, 루트에만 있는 Change Log 항목은 모두 별도 파일로 옮긴다. 옮기기 전과 같은 선행을 가리키는지 확인한다. Change Log에 링크도 덧붙이지 않고 파일 이름을 사용자에게 알린다. 병합한 크기가 한도를 넘으면 넘는 만큼만 옮기거나 줄인다.
    - 수집되면 복사해 둔 파일과 비교해 빠진 글이 없는지 확인한다.
    - 그 밖에 `collected`가 아니면 그 사유의 행을 따른다. `duplicate`여도 루트의 Status가 `pending`으로 남았으면 새 결과를 받은 것이 아니다.
@@ -2269,7 +2272,7 @@ node "<이 문서가 있는 디렉터리>/worktrees.mjs" preview "<관리 루트
 | `root` · `not-prepared` · `workspace-not-listed` | 루트 자체이거나 아직 준비되지 않았거나 Git 작업 목록에 없다. 다른 폴더로 추정하지 않는다 |
 | `removal-incomplete` | 앞선 [정리](#중단과-재시도)가 끝나지 않았다. 새로 승인받지 않고 그 요청의 결과를 먼저 확인한다 |
 | `approval-mismatch` · `assignment-changed` · `identity-mismatch` · `git-identity` · `path-changed` · `branch-changed` | 승인한 배정표와 실제 폴더·양방향 Git 연결·신원·브랜치를 확인한다 |
-| `writer-lock` · `journal-conflict` · `session-active` · `session-unknown` · `intent-open` · `git-busy` | 쓰기·세션·커밋·Git 작업이 끝났는지 확인한다. 조회가 이를 복구하지 않는다 |
+| `writer-lock` · `journal-conflict` · `session-active` · `session-unknown` · `intent-open` · `git-busy` | 쓰기·세션·커밋·Git 작업이 끝났는지 확인한다. 조회가 이를 복구하지 않는다. 잠금 없이 이양 기록만 남았으면 멈춘 그 요청을 다시 실행해 치운다([중단과 복구](#중단과-복구)). 어느 요청인지는 제어 폴더의 `takeover-*.json`에 적힌 operationId를 요청 파일, `result-status`와 `collect` 결과의 operation과 대조해 찾는다 |
 | `task-open` · `work-remaining` · `result-pending` · `no-commit` | 후속 작업, 최신 결과의 수집 여부, 커밋하지 않은 변경을 확인한다 |
 | `receipt-missing` · `receipt-mismatch` · `evidence-missing` · `copy-not-independent` · `completion-mismatch` · `history-mismatch` | 양쪽 Task와 수신 기록, 해당 보고·증거 및 이관한 이력 본문을 대조한다 |
 | `attempt-active` · `integration-pending` · `integration-missing` · `integration-mismatch` · `position-changed` | 통합 시도와 검증 결과, 통합 위치가 일치하는지 확인한다 |

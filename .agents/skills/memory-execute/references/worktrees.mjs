@@ -1174,7 +1174,10 @@ function acquire(memory, control, request, nonce) {
   for (let attempt = 0; attempt < 8; attempt++) {
     const record = { version: 1, operationId: request.operationId, workspaceId: request.workspaceId, ownerNonce: nonce,
       createdAt: stampOf(new Date()), expectedGeneration: request.generation, pid: process.pid, host: os.hostname() };
-    if (publish(memory, lockFile, record)) return { control, lock: record, lockNonce: nonce, nonce, markers: [], mine: null, takeover: false };
+    if (publish(memory, lockFile, record)) {
+      dropLeftMarkers(control, request.operationId, []);
+      return { control, lock: record, lockNonce: nonce, nonce, markers: [], mine: null, takeover: false };
+    }
     const held = readContended(lockFile, lockKeys);
     if (!held || held === changedOwner) continue;
     const state = ownerState(held);
@@ -1183,9 +1186,40 @@ function acquire(memory, control, request, nonce) {
     }
     if (state !== 'ended') throw busy('running', request.operationId);
     const own = takeover(memory, control, held, request, nonce);
-    if (own) return own;
+    if (own) {
+      dropLeftMarkers(control, request.operationId, own.markers);
+      return own;
+    }
   }
   throw busy('held', request.operationId);
+}
+
+/** 이 요청의 끝난 실행이 만든 이양 기록 파일들이다. 다른 요청의 것이거나 소유자 종료나 형식을 확인할 수 없으면 뺀다. */
+function endedMarkers(control, operationId) {
+  let names;
+  try { names = fs.readdirSync(control); }
+  catch { return []; }
+  return names.filter(name => {
+    if (!/^takeover-[0-9a-f]{32}\.json$/.test(name)) return false;
+    try {
+      const marker = readContended(path.join(control, name), markerKeys);
+      return Boolean(marker) && marker !== changedOwner && marker.operationId === operationId && name === `takeover-${marker.previousNonce}.json` &&
+        ownerState(marker) === 'ended';
+    } catch { return false; }
+  }).map(name => path.join(control, name));
+}
+
+/**
+ * 같은 요청의 앞선 실행이 잠금만 지우고 멈춰 남긴 이양 기록을 지운다. 잠금을 잡은 채 부르며 chain은 지금 잠금의 이양 사슬이다.
+ * 사슬 밖의 기록이 가리키는 잠금(previousNonce)은 이미 없고 nonce는 다시 쓰이지 않으므로, 지워도 소유자가 바뀌지 않는다.
+ * 지우지 못해도 멈추지 않는다. 다음 재실행이 다시 본다.
+ */
+function dropLeftMarkers(control, operationId, chain) {
+  for (const file of endedMarkers(control, operationId)) {
+    if (chain.includes(file)) continue;
+    try { fs.unlinkSync(file); }
+    catch { /* 남긴다 */ }
+  }
 }
 
 /**
@@ -1226,7 +1260,10 @@ function checkOwn(own) {
   return record;
 }
 
-/** 자기 nonce(넘겨받은 경우 넘겨받은 잠금의 nonce)가 적힌 잠금을 지우고, 이어 이양 기록을 지운다. */
+/**
+ * 자기 nonce(넘겨받은 경우 넘겨받은 잠금의 nonce)가 적힌 잠금을 지우고, 이어 이양 기록을 지운다. 순서를 바꾸면 끝난 소유자의 잠금만 남은 틈에
+ * 같은 요청의 다른 실행이 넘겨받아 소유자가 둘이 된다. 그 사이 멈춰 남은 이양 기록은 같은 요청의 재실행이 치운다(dropLeftMarkers).
+ */
 function release(own) {
   checkOwn(own);
   unlinkIfPresent(path.join(own.control, 'writer.lock'));
@@ -1856,9 +1893,12 @@ function runLocked(ctx) {
     let plan;
     try { plan = planAppend(memory, body.text, ctx.now); }
     catch (error) {
-      if (error?.issues) throw invalid('history-body');
+      // 본문의 형식은 write가 같은 시각으로 이미 확인했다. 여기의 issues는 있던 history가 읽는 사이 바뀐 것이다.
+      if (error?.issues) throw broken('history-unreadable');
       throw broken(typeof error?.code === 'string' ? error.code : 'internal');
     }
+    // 안전한 정수를 넘은 번호를 journal에 적으면 다시 읽지 못해 이후 모든 쓰기가 journal-conflict로 멈춘다.
+    if (!isRecordNumber(plan.record)) throw broken('history-unreadable');
     history = { record: plan.record, title: plan.title };
     extra.push({ path: plan.file, before: plan.old ? digest(plan.old) : null, after: digest(plan.bytes), bytes: plan.bytes, mode: plan.mode ?? undefined });
   }
@@ -3686,9 +3726,12 @@ function sameAssignJournal(journal, request) {
   }
 }
 
-/** 잠금이 이 요청의 것인지 본다. 읽을 수 없으면 아니다(이후 잠금 획득이 판정한다). */
-function ownsLock(control, operationId) {
-  try { return readOwner(path.join(control, 'writer.lock'), lockKeys)?.operationId === operationId; }
+/**
+ * 이 요청의 중단된 실행이 남긴 잠금이나 이양 기록이 있는지 본다. 있으면 이미 끝난 요청이라도 잠금을 얻어 치운다(acquire).
+ * 잠금을 읽을 수 없으면 아니다(이후 잠금 획득이 판정한다).
+ */
+function leftByRequest(control, operationId) {
+  try { return readOwner(path.join(control, 'writer.lock'), lockKeys)?.operationId === operationId || endedMarkers(control, operationId).length > 0; }
   catch { return false; }
 }
 
@@ -3813,8 +3856,8 @@ function recordAssignment(ctx, value, before, ledger, fingerprint, batch) {
 /** 루트의 배정이다. 확인을 통과하고 승인이 있으면 관문의 잠금을 잡고 다시 확인한 뒤 기록한다(배정 처리 순서 3~9). */
 function assignRoot(ctx) {
   const { memory, control, request } = ctx;
-  // 중단된 같은 요청이 잠금을 남겼으면 읽기 전용 확인 없이 잠금으로 이어 간다. 기록이 이미 덧붙었어도 적용 원장과 잠금 해제를 마친다.
-  if (!(request.approval !== null && ownsLock(control, request.operationId))) {
+  // 중단된 같은 요청이 잠금이나 이양 기록을 남겼으면 읽기 전용 확인 없이 잠금으로 이어 간다. 기록이 이미 덧붙었어도 적용 원장과 잠금 해제를 마친다.
+  if (!(request.approval !== null && leftByRequest(control, request.operationId))) {
     const checked = checkAssignment(ctx);
     if (checked.result) return checked.result;
   }
@@ -5381,6 +5424,8 @@ const evidenceBudget = { files: 100, bytes: 20_000_000 };
 const taskEventKindsInOrder = ['registered', 'revision', 'blocked', 'unblocked', 'done'];
 const historyFileName = /^\d{4}-\d{2}-\d{2}\.md$/;
 const historyRecordTitle = /^## \[기록 (\d+)\] (.*)$/;
+/** journal과 수신 기록에 적을 수 있는 이력 번호다. 제목의 판독은 0이나 안전한 정수를 넘는 수도 기록으로 읽는다. */
+const isRecordNumber = value => Number.isSafeInteger(value) && value > 0;
 
 /** history 글의 기록들이다. 기록은 제목 줄부터 다음 기록 제목 전까지이고 끝의 빈 줄은 뺀다. 첫 제목 앞의 글은 기록이 아니다. */
 function historyBlocks(text) {
@@ -5558,7 +5603,7 @@ function currentPointsTo(memory, taskFile) {
 
 /**
  * 이 Task의 history 기록이다. 제목이 Task 기록이고 기록 안의 링크가 이 task.md를 가리키는 것만 둔다.
- * 지문은 제목 줄부터 다음 기록 제목 전까지(끝의 빈 줄 제외, 줄 끝 LF)의 UTF-8 바이트다. 읽을 수 없으면 history-unreadable이다.
+ * 지문은 제목 줄부터 다음 기록 제목 전까지(끝의 빈 줄 제외, 줄 끝 LF)의 UTF-8 바이트다. 읽을 수 없거나 번호가 잘못됐으면 history-unreadable이다.
  * 기록 객체에 원문 줄을 대응시킨다. 비밀 검사와 수집 계획에서 같은 원문을 쓰며, 정렬해도 짝이 유지된다.
  */
 function taskEvents(memory, key, taskFile, blocks) {
@@ -5569,6 +5614,8 @@ function taskEvents(memory, key, taskFile, blocks) {
     for (const block of historyBlocks(text)) {
       if (!titles.has(block.title)) continue;
       if (!linkTargets(block.lines.slice(1), folder).some(target => !target.broken && samePath(target.file, taskFile))) continue;
+      // 수신 기록이 받지 않는 번호를 결과로 내면 루트의 이후 모든 수집이 receipt-unreadable로 멈춘다.
+      if (!isRecordNumber(block.record)) throw broken('history-unreadable', { taskOnly: true });
       const event = { record: block.record, date: name.slice(0, 10), title: block.title, sha256: blockDigest(block.lines) };
       events.push(event);
       blocks.set(event, block.lines);
@@ -6143,7 +6190,8 @@ function resultState(env, key, outbox) {
     return { key, state, resultId: built.resultId, operation, reasons: [], issues: [] };
   } catch (caught) {
     const outcome = outcomeOf(caught);
-    if (outcome.status === 'error') throw caught;
+    // 이 Task 기록만의 문제는 그 Task만 보류하고, 공간 전체를 읽지 못한 오류는 전체를 멈춘다.
+    if (outcome.status === 'error' && !outcome.extra.taskOnly) throw caught;
     if (outcome.reason === 'not-done') return { key, state: 'pending', resultId: null, operation, reasons: [], issues: [] };
     return { key, state: 'held', resultId: null, operation, reasons: [outcome.reason], issues: [] };
   }
@@ -6445,8 +6493,7 @@ const receiptShape = value => isId(value.rootId) && isId(value.batchId) && isId(
   Array.isArray(value.files) && value.files.every(item => plainObject(item) && exactKeys(item, ['path', 'source', 'sha256']) &&
     typeof item.path === 'string' && isDigest(item.source) && isDigest(item.sha256)) &&
   Array.isArray(value.events) && value.events.every(item => plainObject(item) && exactKeys(item, ['date', 'record', 'sha256', 'rootRecord']) &&
-    typeof item.date === 'string' && dateText.test(item.date) && Number.isSafeInteger(item.record) && item.record > 0 && isDigest(item.sha256) &&
-    Number.isSafeInteger(item.rootRecord) && item.rootRecord > 0) &&
+    typeof item.date === 'string' && dateText.test(item.date) && isRecordNumber(item.record) && isDigest(item.sha256) && isRecordNumber(item.rootRecord)) &&
   typeof value.receivedAt === 'string';
 
 /** 루트 제어 폴더의 기록 폴더(수신·통합 기록)에 있는 항목 이름들이다. 폴더가 없으면 비어 있다. 중단된 쓰기의 pending은 journal 복구가 다루므로 뺀다. */
@@ -6509,9 +6556,9 @@ const itemText = item => item.length === 1 ? item[0].trim() : item.map(line => l
 
 /**
  * 출처 task.md에 루트 Change Log에만 있는 항목(logItems)을 출처 Change Log 끝에 루트의 순서대로 통째로 덧붙인 내용이다.
- * 덧붙일 항목이 없으면 출처 바이트 그대로다. 병합할 수 없으면 null이다: 어느 쪽에 같은 이름의 실행 상태 `##` 절이 둘 이상이거나
- * (어느 절을 옮기거나 남길지 정할 수 없다), UTF-8로 읽을 수 없거나, 출처 구조를 읽을 수 없거나, 출처에 Change Log 절이 없는데
- * 덧붙일 항목이 있거나, 합친 내용을 읽을 수 없거나 절이 출처와 달라진다(sameSections).
+ * 덧붙일 항목이 없으면 출처 바이트 그대로다. 어느 쪽이든 루트에 둘 글의 계약을 matchesContract로 대조한다. 병합할 수 없으면 null이다:
+ * 어느 쪽에 같은 이름의 실행 상태 `##` 절이 둘 이상이거나(어느 절을 옮기거나 남길지 정할 수 없다), UTF-8로 읽을 수 없거나, 출처 구조를 읽을 수 없거나, 출처에 Change Log 절이 없는데
+ * 덧붙일 항목이 있거나, 둘 글을 읽을 수 없거나, 절이 출처와 달라지거나(sameSections), 계약이 결과와 다르다.
  */
 function mergeChangeLog(source, root, matchesContract) {
   const logOf = doc => {
@@ -6531,7 +6578,10 @@ function mergeChangeLog(source, root, matchesContract) {
   const log = logOf(doc);
   const have = new Set((log ? logItems(doc, log) : []).map(itemText));
   const missing = (rootLog ? logItems(rootDoc, rootLog) : []).filter(item => !have.has(itemText(item))).flat();
-  if (!missing.length) return source;
+  if (!missing.length) {
+    const task = parseTask(text);
+    return task && matchesContract(task) ? source : null;
+  }
   if (!log) return null;
   const lines = text.split('\n');
   const at = log.heading.index + log.lines.length;
@@ -6646,7 +6696,7 @@ function planCollect(ctx, item, space, env, built, prior, registry) {
       const before = current ? digest(current) : null;
       let next = bytes;
       if (file.path === 'task.md') {
-        // 제목이 그대로여도 덧붙인 참조 정의가 선행 Task를 바꿀 수 있다. 루트의 경로와 문서로 다시 푼다.
+        // 제목이 그대로여도 덧붙인 참조 정의나 출처와 다른 선행 경로가 선행 Task를 바꿀 수 있다. 루트의 경로와 문서로 다시 푼다.
         next = mergeChangeLog(bytes, current, merged => {
           const value = contractValue(memory, { ...merged, dir: rootTask.dir }, cache);
           return value && hashOf(value) === record.contractHash;
@@ -6695,6 +6745,7 @@ function planEvents(ctx, item, env, { record, blocks }, prior, targets, checks) 
   for (const event of record.events) {
     const line = collectedFrom(item.workspaceId, event);
     const known = earlier.get(`${event.date} ${event.record} ${event.sha256}`) ?? marked.get(line) ?? null;
+    if (known !== null && !isRecordNumber(known)) throw holdOn('blocked', 'history-unreadable');
     const entry = { date: event.date, record: event.record, sha256: event.sha256, rootRecord: known };
     events.push(entry);
     if (known !== null) continue;
@@ -6709,6 +6760,7 @@ function planEvents(ctx, item, env, { record, blocks }, prior, targets, checks) 
   let plan;
   try { plan = planAppendAll(ctx.memory, bodies.map(body => body.text), ctx.now); }
   catch { throw holdOn('blocked', 'history-unreadable'); }
+  if (!plan.records.every(value => isRecordNumber(value.record))) throw holdOn('blocked', 'history-unreadable');
   plan.records.forEach((value, index) => { bodies[index].entry.rootRecord = value.record; });
   targets.push({ path: plan.file, before: plan.old ? digest(plan.old) : null, after: digest(plan.bytes), bytes: plan.bytes });
   return events;
@@ -10777,9 +10829,9 @@ export function remove(args, hooks = {}) {
     Object.assign(ctx, { project, memory: path.dirname(control), control, operationId,
       request: { operationId, workspaceId: rootId, generation: ctx.registry.value.generation } });
     loadRemoval(ctx);
-    const left = readContended(path.join(control, 'writer.lock'), lockKeys)?.operationId === operationId;
+    const left = readContended(path.join(control, 'writer.lock'), lockKeys)?.operationId === operationId || endedMarkers(control, operationId).length > 0;
     if (!ctx.record && left) {
-      // 첫 기록을 쓰다 멈췄다. 적용하던 기록이면 마치고, 아직 아무것도 바뀌지 않았으면 잠금만 풀고 처음부터 판정한다. 이때는 제어 폴더가 바뀌어
+      // 첫 기록을 쓰다 멈췄거나, 그 잠금을 풀다 멈춰 이양 기록이 남았다. 적용하던 기록이면 마치고, 아직 아무것도 바뀌지 않았으면 잠금만 풀고 처음부터 판정한다. 이때는 제어 폴더가 바뀌어
       // 지문이 다르므로 새 승인을 받게 된다.
       lockRemoval(ctx);
       if (!ctx.record) {
@@ -10800,7 +10852,7 @@ export function remove(args, hooks = {}) {
       retentionControl(control, rootId, retentionWatch(), 'root', ctx.own);
       beginRemoval(ctx, view, items, fingerprint);
     } else if (!ctx.own) {
-      // 닫은 뒤 잠금을 풀기 전에 멈췄으면 잠금을 이어받아 푼다.
+      // 닫은 뒤 잠금을 풀기 전이나 푸는 도중에 멈췄으면 잠금을 얻어 남은 것까지 치운다.
       if (!left && ctx.record.status === 'closed' && !ctx.record.items.some(item => unsettledRemoval(ctx, item))) return outcome();
       lockRemoval(ctx);
     }

@@ -564,6 +564,30 @@ for (const [step, finished] of [['journal-prepared', false], ['applied', false],
   });
 }
 
+for (const [label, first, status] of [['after closing', 'closed', 'removed'], ['before the first record', 'locked', 'held']]) {
+  test('a release stopped after the lock is gone is cleaned by the same cleanup request: ' + label, () => {
+    const ctx = promoted(), file = ask(ctx, ['worker', 'integration']), dir = control(ctx.root);
+    const left = () => fs.readdirSync(dir).filter(name => name === 'writer.lock' || name.startsWith('takeover-'));
+    // 끝난 PID가 곧바로 다시 쓰여도 결과가 같도록, 남은 기록의 소유자를 없는 PID로 바꾼다.
+    const end = () => { for (const name of left()) put(path.join(dir, name), JSON.stringify({ ...json(path.join(dir, name)), pid: 2 ** 31 - 4 })); };
+    assert.equal(during(ctx, file, first, crash).crashed, true);
+    end();
+    const stop = "const unlink = fs.unlinkSync; fs.unlinkSync = file => { unlink(file); if (path.basename(file) === 'writer.lock') " + crash + ' };';
+    assert.equal(during(ctx, file, 'releasing', stop).crashed, true);
+    end();
+    assert.equal(left().length, 1);
+    assert.ok(left()[0].startsWith('takeover-'));
+    assert.deepEqual(cli(['preview', ctx.root], 'blocked').reasons, ['writer-lock']);
+    const out = during(ctx, file, 'none', '');
+    assert.equal(out.result.status, status, JSON.stringify(out));
+    assert.deepEqual([left(), out.git], [[], []]);
+    cli(['preview', ctx.root], 'listed');
+    assert.equal(historyOf(ctx).length, status === 'removed' ? 1 : 0);
+    // 다시 승인받으면 정상으로 정리한다.
+    if (status === 'held') remove(ctx, ask(ctx, ['worker', 'integration']), 'removed');
+  });
+}
+
 for (const [name, make] of [
     ['folder', ctx => put(path.join(ctx.worker, 'mine.txt'), 'mine')],
     ['worktree', (ctx, branch) => { git(ctx.root, 'worktree', 'add', '-q', ctx.worker, branch); put(path.join(ctx.worker, 'mine.txt'), 'mine'); }],

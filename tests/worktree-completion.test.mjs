@@ -1525,6 +1525,23 @@ test('another request that meets an interrupted result lock can find the task to
   assert.deepEqual([path.join(dir, 'task.md'), ...memoryFiles].map(file => fs.readFileSync(file)), before);
 });
 
+test('a wrong record number holds only its own task in the status report', () => {
+  // B는 A의 뒤 Task라 같은 공간에 배정된다.
+  const { spaceOf } = setup({ prepare: project => put(path.join(taskDir(project, 'B'), 'task.md'), swap(pendingDoc('B'), '## Dependencies\n\n- []',
+    `## Dependencies\n\n- [${T.A.key.taskId}](../${path.basename(folderOf('A'))}/task.md)`)) });
+  const a = spaceOf('A').path;
+  assert.equal(spaceOf('B').path, a);
+  complete(a, 'A', { history: `# 2026-01-02\n\n${historyRecord(0, 'done', 'A')}` });
+  const made = run(a, 'A');
+  assert.deepEqual([made.exit, made.result.status, made.result.reasons], [2, 'error', ['history-unreadable']]);
+  assert.deepEqual(outboxOf(a), []);
+  const listed = resultStatus(['result-status', a]);
+  assert.deepEqual([listed.exit, listed.result.status], [0, 'listed'], JSON.stringify(listed.result));
+  assert.deepEqual(listed.result.results.map(item => [item.key.taskId, item.state, item.reasons]),
+    [['P01-T01', 'held', ['history-unreadable']], ['P01-T02', 'pending', []]]);
+  assert.equal(fs.existsSync(path.join(a, '.memory', 'worktrees', 'writer.lock')), false);
+});
+
 test('a task history record with a secret-looking value is held before the result is recorded, and the same command records it once fixed', () => {
   const { spaceOf } = setup();
   const a = spaceOf('A').path;

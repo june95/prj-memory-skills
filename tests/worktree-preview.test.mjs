@@ -309,6 +309,30 @@ test('verification evidence and actual base history are both required', () => {
   finally { git(ctx.root, 'update-ref', 'refs/heads/main', oid, ctx.baseOid); }
 });
 
+test('a takeover record left by an interrupted release holds the preview only until the same request runs again', () => {
+  const ctx = prepared();
+  const before = cli(['preview', ctx.root], 'listed');
+  for (const [project, name, status] of [[ctx.root, 'collect', 'duplicate'], [ctx.worker, 'result', 'exists']]) {
+    const args = [name, project, ...Object.values(key)];
+    const operationId = hash(JSON.stringify([name, ctx.spaceId, ...Object.values(key)])).slice(0, 32);
+    const leave = extra => {
+      const record = { version: 1, operationId, ownerNonce: id(), previousNonce: id(), createdAt: '2026-01-03T12:00:00+09:00',
+        pid: 2 ** 31 - 4, host: os.hostname(), ...extra };
+      const file = path.join(control(project), 'takeover-' + record.previousNonce + '.json');
+      put(file, JSON.stringify(record));
+      return file;
+    };
+    const holds = () => project === ctx.root ? assert.deepEqual(cli(['preview', ctx.root], 'blocked').reasons, ['writer-lock']) : held(ctx, 'writer-lock');
+    const ended = leave(), foreign = leave({ operationId: id() });
+    holds();
+    cli(args, status);
+    assert.deepEqual([fs.existsSync(ended), fs.existsSync(foreign)], [false, true], name);
+    holds();
+    fs.unlinkSync(foreign);
+  }
+  assert.deepEqual(cli(['preview', ctx.root], 'listed').rows.map(row => [row.workspaceId, row.eligible]), before.rows.map(row => [row.workspaceId, row.eligible]));
+});
+
 test('approved promotion and passing integration cannot be inferred from identical branch tips', () => {
   const ctx = prepared();
   const dir = path.join(control(ctx.root), 'promotions');

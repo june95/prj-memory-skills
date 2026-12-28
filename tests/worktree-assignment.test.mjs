@@ -1355,6 +1355,38 @@ for (const [label, kill] of rootKillPoints) {
   });
 }
 
+for (const kind of ['first registration', 'root assignment']) {
+  test(`a ${kind} whose release stopped after the lock was gone is cleaned by the same request`, () => {
+    const { project, rootId } = kind === 'root assignment' ? rootProject() : { project: newProject() };
+    const request = plan(project, ['A', 'E'], rootId ? { rootId } : {});
+    const file = requestFile(body(approve(request, ready(project, request))));
+    const control = path.join(project, '.memory', 'worktrees');
+    const left = () => fs.readdirSync(control).filter(name => name === 'writer.lock' || name.startsWith('takeover-'));
+    // 끝난 PID가 곧바로 다시 쓰여도 결과가 같도록, 남은 기록의 소유자를 없는 PID로 바꾼다.
+    const end = () => { for (const name of left()) {
+      put(path.join(control, name), JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(control, name), 'utf8')), pid: 2 ** 31 - 4 }));
+    } };
+    crashAt(project, file, { step: 'journal-done' });
+    end();
+    const script = `import fs from 'node:fs'; import path from 'node:path';
+const { assign } = await import(process.argv[1]), unlink = fs.unlinkSync;
+fs.unlinkSync = file => { unlink(file); if (path.basename(file) === 'writer.lock') process.kill(process.pid, 'SIGKILL'); };
+process.stdout.write(JSON.stringify(assign(['assign', process.argv[2], process.argv[3]])));`;
+    const stopped = spawnSync(process.execPath, ['--input-type=module', '-e', script, helperUrl, project, file],
+      { env: fx.env, encoding: 'utf8', windowsHide: true, timeout: 120000 });
+    assert.equal(stopped.stdout, '', stopped.stdout + stopped.stderr);
+    end();
+    assert.equal(left().length, 1);
+    assert(left()[0].startsWith('takeover-'));
+    const kept = registryOf(project);
+    const out = assign(['assign', project, file]);
+    assert.equal(out.result.status, 'reserved', JSON.stringify(out.result));
+    assert.deepEqual(registryOf(project), kept);
+    assert.deepEqual(leftovers(project), []);
+    assert.equal(assign(['assign', project, file]).result.status, 'reserved');
+  });
+}
+
 /** 도우미가 읽는 시계를 멈추고 부른다. 시간은 run에 넘기는 skip(ms)로만 간다. 컴퓨터가 느려도 250ms 안에서 다시 하는 횟수가 같다. */
 function withClock(run) {
   let now = performance.now();

@@ -1744,3 +1744,83 @@ test('a receipt over the read limit and a task record with repeated run sections
   assert.equal(collectOne(project, 'C').result.status, 'collected');
   assert.deepEqual(pendingFiles(project), []);
 });
+
+test('a task history record without a usable number is held before a receipt that would stop every later collection', () => {
+  for (const number of ['0', '9007199254740993']) {
+    const { project, pathOf } = setup({ tasks: ['A', 'B'] });
+    const file = path.join(pathOf('A'), '.memory', 'history', '2026-01-02.md');
+    complete(pathOf('A'), 'A', { record: false, history: historyRecord(number, 'done', 'A') });
+    const made = result(['result', pathOf('A'), ...keyArgs('A')]);
+    assert.deepEqual([made.exit, made.result.status, made.result.reasons], [2, 'error', ['history-unreadable']], number);
+    // 고치기 전의 도우미가 이 번호로 이미 기록한 결과다.
+    const outbox = path.join(pathOf('A'), '.memory', 'worktrees', 'outbox');
+    put(file, `# 2026-01-02\n\n${historyRecord(1, 'done', 'A')}`);
+    assert.equal(result(['result', pathOf('A'), ...keyArgs('A')]).result.status, 'recorded');
+    const [name] = fs.readdirSync(outbox), saved = JSON.parse(fs.readFileSync(path.join(outbox, name), 'utf8'));
+    const lines = historyRecord(number, 'done', 'A').trimEnd();
+    Object.assign(saved.events[0], { record: Number(number), sha256: hash(lines) });
+    put(path.join(outbox, name), JSON.stringify(saved, null, 2) + '\n');
+    put(file, `# 2026-01-02\n\n${lines}\n`);
+    const before = snapshot(project, { control: true, dirs: true });
+    const held = cli('collect', project, ...keyArgs('A'));
+    assert.deepEqual([held.exit, held.result.status, held.result.reasons], [1, 'retry', ['history-unreadable']]);
+    assert.deepEqual(snapshot(project, { control: true, dirs: true }), before);
+    fs.unlinkSync(path.join(outbox, name));
+    complete(pathOf('B'), 'B');
+    assert.equal(collectOne(project, 'B').result.status, 'collected', 'the other task is still collected');
+    put(file, `# 2026-01-02\n\n${historyRecord(1, 'done', 'A')}`);
+    assert.equal(result(['result', pathOf('A'), ...keyArgs('A')]).result.status, 'recorded');
+    assert.equal(collectOne(project, 'A').result.status, 'collected');
+  }
+});
+
+test('a root history whose next number cannot be recorded holds the collection without writing', () => {
+  const { project, pathOf } = setup({ tasks: ['A', 'B'] });
+  complete(pathOf('A'), 'A');
+  complete(pathOf('B'), 'B');
+  const file = path.join(project, '.memory', 'history', '2026-01-03.md');
+  put(file, `# 2026-01-03\n\n## [기록 ${Number.MAX_SAFE_INTEGER}] activity-decision-demo\n\n- Status: 완료\n`);
+  const before = snapshot(project, { control: true, dirs: true });
+  for (const name of ['A', 'B']) {
+    const held = collectOne(project, name).result;
+    assert.deepEqual([held.status, held.reasons], ['blocked', ['history-unreadable']], name);
+  }
+  assert.deepEqual(snapshot(project, { control: true, dirs: true }), before);
+  // 앞서 옮긴 표시가 잘못된 번호의 기록에 있으면 그 Task만 멈춘다.
+  const [event] = JSON.parse(fs.readFileSync(path.join(pathOf('A'), '.memory', 'worktrees', 'outbox',
+    fs.readdirSync(path.join(pathOf('A'), '.memory', 'worktrees', 'outbox'))[0]), 'utf8')).events;
+  put(file, `# 2026-01-03\n\n## [기록 0] activity-decision-demo\n\n- Collected From: ${JSON.parse(fs.readFileSync(path.join(pathOf('A'),
+    '.memory', 'worktrees', 'identity.json'), 'utf8')).workspaceId} ${event.date} 기록 ${event.record} sha256:${event.sha256}\n`);
+  const again = collectAll(project).result.results;
+  assert.deepEqual(again.map(item => [item.status, item.reasons]), [['blocked', ['history-unreadable']], ['collected', []]]);
+  fs.unlinkSync(file);
+  assert.equal(collectOne(project, 'A').result.status, 'collected');
+});
+
+test('a source copy whose predecessor reference no longer resolves at the root is held even when nothing is appended', () => {
+  const at = (space, name) => path.join(taskDir(space, name), 'task.md');
+  // 선행은 참조식 링크로 적고 정의는 계약 절 밖(Progress)에 둔다. 정의의 경로만 다르면 계약 지문은 같다.
+  const link = (text, folder) => swap(swap(text, '- []', '- [선행][link]'), '## Progress\n', `## Progress\n\n[link]: ../${folder}/task.md\n`);
+  const { project, pathOf } = setup({ tasks: ['A', 'D'], prepare(dir) {
+    put(at(dir, 'B'), taskDoc('B'));
+    put(at(dir, 'A'), link(taskDoc('A', { status: 'pending' }), 'T02-beta'));
+  } });
+  const source = pathOf('A');
+  complete(source, 'A', { record: false });
+  put(at(source, 'A'), link(fs.readFileSync(at(source, 'A'), 'utf8'), 'T02-beta'));
+  assert.equal(result(['result', source, ...keyArgs('A')]).result.status, 'recorded');
+  // 준비 뒤 루트에서 선행 폴더의 이름을 바꾸고 정의도 맞췄다.
+  const phase = path.dirname(taskDir(project, 'B')), root = fs.readFileSync(at(project, 'A'), 'utf8');
+  fs.renameSync(taskDir(project, 'B'), path.join(phase, 'T02-renamed'));
+  put(at(project, 'A'), swap(root, '../T02-beta/task.md', '../T02-renamed/task.md'));
+  const before = snapshot(project, { control: true, dirs: true });
+  const held = cli('collect', project, ...keyArgs('A'));
+  assert.deepEqual([held.exit, held.result.status, held.result.reasons], [1, 'blocked', ['local-change']]);
+  assert.deepEqual(snapshot(project, { control: true, dirs: true }), before);
+  // 안내대로 결과가 가리키는 경로로 되돌리면 받는다. 다시 부르면 이미 받은 결과다.
+  fs.renameSync(path.join(phase, 'T02-renamed'), taskDir(project, 'B'));
+  put(at(project, 'A'), root);
+  assert.equal(collectOne(project, 'A').result.status, 'collected');
+  assert.equal(collectOne(project, 'A').result.status, 'duplicate');
+  assert.equal(fs.readFileSync(at(project, 'A'), 'utf8'), fs.readFileSync(at(source, 'A'), 'utf8'));
+});
