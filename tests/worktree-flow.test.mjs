@@ -107,7 +107,7 @@ const helperOf = skill => {
   const own = path.join(fx.install, skill, `prj-memory-${skill}`, 'references');
   return path.join(own, ...skill === 'execute' ? [] : ['bundled', 'memory-execute', 'references'], 'worktrees.mjs');
 };
-const owner = { propose: 'plan', assign: 'plan', preview: 'tidy', remove: 'tidy', progress: 'explain', inspect: 'intake' };
+const owner = { propose: 'plan', preview: 'tidy', remove: 'tidy', progress: 'explain', inspect: 'intake' };
 /** 도우미를 별도 프로세스로 부른다. inspect는 단계를 가리지 않는 판별이라 스킬을 고를 수 있다. */
 async function cli(args, skill = owner[args[0]] ?? 'execute') {
   const out = await exec(process.execPath, [helperOf(skill), ...args]);
@@ -235,10 +235,15 @@ const ready = async (ctx, name) => {
   const { result } = await cli(['readiness', ctx.pathOf(name), ...keyArgs(name), 'start']);
   return [result.status, ...(result.reasons ?? []).map(reason => reason.code ?? reason)];
 };
+/** 옮기기 전 보고와 증거의 지문이다. */
+const reportsOf = (ctx, name) => Object.fromEntries(['implementation.md', 'test.md', 'commit.md', 'evidence/proof.txt']
+  .map(file => [file, hash(fs.readFileSync(path.join(taskDir(ctx.pathOf(name), name), file)))]));
 async function finishAndCollect(ctx, name) {
   await finishTask(ctx, name);
+  const reports = reportsOf(ctx, name);
   assert.equal((await resultOf(ctx, name)).result.status, 'recorded');
   assert.equal((await collect(ctx, name)).result.status, 'collected');
+  return reports;
 }
 
 /** 사용자가 세션에서 실행한 검증을 적은 근거다. */
@@ -289,7 +294,7 @@ describe('parallel flow', { concurrency: true }, () => {
     const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_/i.test(name)));
     const config = path.join(base, 'global.gitconfig');
     put(config, '[init]\n\tdefaultBranch = main\n[user]\n\tname = fixture\n\temail = fixture@example.invalid\n');
-    fx = { base, env: { ...env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: config }, install: path.join(base, 'install'), runner: path.join(base, 'runner.mjs') };
+    fx = { base, env: { ...env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: config, GIT_CEILING_DIRECTORIES: base }, install: path.join(base, 'install'), runner: path.join(base, 'runner.mjs') };
     put(fx.runner, runnerSource);
     for (const skill of ['plan', 'intake', 'execute', 'review', 'explain', 'tidy']) {
       const name = `prj-memory-${skill}`;
@@ -328,6 +333,7 @@ describe('parallel flow', { concurrency: true }, () => {
     assert.deepEqual((await progressOf(project)).counted, ['1/4', '0/4']);
 
     // A의 결과를 옮기던 실행이 끊기고, 그동안 B는 기다린다. 다시 연 루트가 남은 일을 한 번만 마친다.
+    const reports = Object.fromEntries(['A', 'B', 'E'].map(name => [name, reportsOf(ctx, name)]));
     await crash('applied', project, ['collect', ctx.pathOf('A'), ...keyArgs('A')]);
     const waiting = (await collect(ctx, 'B')).result;
     assert.deepEqual([waiting.status, waiting.reasons], ['retry', ['busy']]);
@@ -336,7 +342,7 @@ describe('parallel flow', { concurrency: true }, () => {
     assert.equal(resumed.result.results.filter(item => item.status === 'collected').length, 3, show(resumed));
 
     // C의 응답을 받지 못해 다시 보내도, 두 세션이 함께 보내도 더 쓰지 않는다.
-    await finishAndCollect(ctx, 'C');
+    reports.C = await finishAndCollect(ctx, 'C');
     const received = snapshot(project);
     const repeats = [['C'], ['C', project], ['B']].map(([name, from]) => settled(() => collect(ctx, name, from)));
     for (const out of await Promise.all(repeats)) assert.equal(out.result.status, 'duplicate', show(out));
@@ -368,7 +374,13 @@ describe('parallel flow', { concurrency: true }, () => {
     // 반영은 결과를 본 뒤의 승인으로만 한다. 배정의 승인은 반영의 승인이 아니다.
     const { attempt } = await verifyPromotion(ctx);
     const { promotion } = await send('promote', project, applyRequest(attempt), 'ready');
-    await send('promote', project, applyRequest(attempt, { evidence: '사용자: 배정 때의 승인', fingerprint: promotion.fingerprint, checkedAt: approvedAt }), 'held');
+    // 배정의 승인을 그대로 다시 쓴 것과, 지문만 바꾸고 시각은 배정 때인 것 모두 멈춘다.
+    const { approval: assigned } = registryOf(project).batches[0];
+    for (const [approval, reasons] of [[{ evidence: assigned.evidence, fingerprint: assigned.fingerprint, checkedAt: assigned.checkedAt }, ['approval-mismatch', 'approval-early']],
+      [{ evidence: '사용자: 배정 때의 승인', fingerprint: promotion.fingerprint, checkedAt: approvedAt }, ['approval-early']]]) {
+      const refused = await send('promote', project, applyRequest(attempt, approval), 'held');
+      assert.deepEqual(refused.reasons.map(item => item.code), reasons);
+    }
     assert.equal(await oidOf(project, 'main'), ctx.base);
     const rows = (await progressOf(project)).tasks;
     assert(rows.every(row => row.promoted === false), JSON.stringify(rows));
@@ -381,7 +393,10 @@ describe('parallel flow', { concurrency: true }, () => {
     // 정리는 후보표를 보고 고른 공간만 한다. 고르지 않은 공간, 브랜치, 루트의 기록과 증거는 남는다.
     const table = await preview(project), chosen = ctx.pathOf('B'), refs = await git(project, 'for-each-ref', '--format=%(refname) %(objectname)');
     assert.deepEqual(table.rows.map(row => [row.role, row.eligible, ...row.reasons]), [['worker', true], ['worker', true], ['root', false, 'root'], ['integration', true]]);
-    const recordsBefore = snapshot(memory, ['worktrees', 'history']);
+    const recordsBefore = snapshot(memory, ['worktrees', 'history']), unapproved = removalOf(table, [chosen]);
+    unapproved.items[0].approval = null;
+    const kept = await send('remove', project, unapproved, 'held');
+    assert.deepEqual([kept.items.map(item => [item.state, ...item.reasons]), fs.existsSync(chosen)], [[['held', 'approval-missing']], true]);
     await send('remove', project, removalOf(table, [chosen]), 'removed');
     assert.deepEqual([fs.existsSync(chosen), fs.existsSync(ctx.pathOf('A')), fs.existsSync(ctx.integration.path)], [false, true, true]);
     assert.equal(await git(project, 'for-each-ref', '--format=%(refname) %(objectname)'), refs);
@@ -392,7 +407,8 @@ describe('parallel flow', { concurrency: true }, () => {
       const text = read(taskFile(project, name));
       assert.match(text, /^## Status: done$/m);
       assert(text.includes(`- Commit Hash: ${ctx.commits[name]}`));
-      assert.equal(read(path.join(taskDir(project, name), 'evidence/proof.txt')), `${name}의 검증을 마쳤다.\n`);
+      // 작업 폴더가 남긴 보고와 증거가 바이트까지 그대로 왔다. 작업 폴더의 것은 옮기기 전에 읽어 둔 값과 비교한다.
+      for (const [file, bytes] of Object.entries(reports[name])) assert.equal(hash(fs.readFileSync(path.join(taskDir(project, name), file))), bytes, `${name} ${file}`);
       assert.equal(doneRecords(project, name), 1);
     }
     assert.match(read(path.join(memory, 'phases', planId, phaseId, 'phase.md')), /^- done: 4\/4$/m);

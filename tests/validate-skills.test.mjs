@@ -9,7 +9,7 @@ import {
   collectDocuments, readFences, checkLinks, checkTaskMessages, checkExamples, checkSkillFrontmatter, checkHtmlIds,
   identifyMessage, decodeIgnoreOutput, cleanupGitDirectory, createGitFixture, checkGitCases, extractSecretScanCommand, runSecretScanCheck,
   extractMarkdownAnchors, extractTaskTemplateContract, checkMemoryExamples, checkOfflineHtmlResources,
-  manualSuites, regressionSuites, suiteGroups, suiteListIssues
+  main, manualSuites, regressionSuites, runSuites, suiteGroups, suiteListIssues
 } from '../scripts/validate-skills.mjs';
 
 const moduleURL = new URL('../scripts/validate-skills.mjs', import.meta.url).href;
@@ -974,6 +974,27 @@ test('every suite file is listed once, and a missing, unknown or repeated entry 
   const [first, second] = suiteGroups;
   assert(first.includes('skills-install') && first.includes('repository-skills'));
   assert(second.length > 0 && second.every(name => name.startsWith('worktree-')) && !first.some(name => name.startsWith('worktree-')));
+});
+
+test('one failed suite group fails the whole validation and never skips the other group', t => {
+  const messages = t.mock.method(console, 'error', () => {}).mock, ok = { status: 0 };
+  const outcomes = [
+    [[ok, ok], true], [[{ status: 1 }, ok], false], [[ok, { status: 1 }], false],
+    // 신호로 끝나면 status가 null이고, 시간 초과나 시작 실패는 error가 있다.
+    [[{ status: null, signal: 'SIGTERM' }, ok], false], [[{ status: null, error: new Error('timed out') }, ok], false],
+  ];
+  for (const [results, expected] of outcomes) {
+    const ran = [], before = messages.callCount();
+    assert.equal(runSuites(suiteGroups, group => { ran.push(group); return results[ran.length - 1]; }), expected);
+    assert.deepEqual(ran, suiteGroups);
+    assert.equal(messages.callCount() - before, expected ? 0 : 1);
+  }
+});
+
+test('main fails when a suite group fails even though every document check passes', t => {
+  const root = fixture(t, { 'README.md': '# Present\n' });
+  t.mock.method(console, 'log', () => {});
+  assert.deepEqual([true, false].map(passed => main({ root, suites: () => passed })), [0, 1]);
 });
 
 test('main exits 1 for a broken supported anchor and preserves memory', t => {

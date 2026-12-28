@@ -154,12 +154,15 @@ function readRecord(file, label) {
   }
 }
 
+// 이름이 파일 시스템의 한도보다 길면 그런 파일은 있을 수 없으므로 없는 것으로 본다. Windows는 이 경우에도 ENOENT를 준다.
+const absent = error => ['ENOENT', 'ENAMETOOLONG'].includes(error.code);
+
 // 같은 폴더의 인용 보고서는 없으면 null이다. 있으면 task.md와 같은 조건으로 읽는다.
 function readSibling(directory, name, label = name) {
   try {
     fs.lstatSync(path.join(directory, name));
   } catch (error) {
-    if (error.code === 'ENOENT') return null;
+    if (absent(error)) return null;
     throw new InputError(error.code ?? 'unreadable', label);
   }
   return readRecord(path.join(directory, name), label);
@@ -713,7 +716,8 @@ function attachmentExists(directory, parts, number) {
     let entry;
     try {
       entry = fs.lstatSync(current, { throwIfNoEntry: false });
-    } catch {
+    } catch (error) {
+      if (absent(error)) return false;
       throw new InputError('unreadable', 'task.md', number);
     }
     if (!entry) return false;

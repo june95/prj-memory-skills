@@ -1158,12 +1158,15 @@ export const regressionSuites = ['validate-skills', 'build-skills', 'repository-
   'worktree-identity', 'worktree-writes', 'worktree-proposal', 'worktree-assignment', 'worktree-provision', 'worktree-resume',
   'worktree-completion', 'worktree-sync', 'worktree-integration', 'worktree-promotion', 'worktree-progress', 'worktree-preview',
   'worktree-cleanup', 'worktree-flow'];
-/** 필요할 때 따로 실행하는 시험이다. */
+/**
+ * 따로 실행하는 시험이다. behavior-eval은 요청할 때만 쓰는 행동 평가 도구의 하네스이고,
+ * release-tester-manual은 비공개 저장소의 수동 검증 예시만 확인한다. 둘 다 모델과 네트워크를 쓰지 않는다.
+ */
 export const manualSuites = ['behavior-eval', 'release-tester-manual'];
 
 /**
  * 차례로 실행할 두 묶음이다. 실제 설치 시험은 자체 시간 제한이 있어,
- * 오래 걸리는 병렬 작업 시험과 동시에 돌리면 부하 때문에 제한을 넘는다.
+ * 오래 걸리는 병렬 작업 시험과 동시에 돌리면 부하 때문에 제한을 넘을 수 있다.
  */
 export const suiteGroups = [regressionSuites.filter(name => !name.startsWith('worktree-')), regressionSuites.filter(name => name.startsWith('worktree-'))];
 
@@ -1180,23 +1183,32 @@ export function suiteListIssues(files, listed = regressionSuites, manual = manua
   ];
 }
 
-export function main({ root = projectRoot, runRegressionTests = true } = {}) {
+/** 묶음 하나를 실행한다. 오래 걸리므로 출력을 모으지 않고 바로 보여 준다. */
+const runGroup = group => spawnSync(process.execPath, ['--test', ...group.map(name => path.join(projectRoot, 'tests', name + '.test.mjs'))],
+  // 독립 문서/checkout 소유권과 실제 npx 통합 검사를 포함한다. native 모델 호출은 별도 수동 gate다.
+  { cwd: projectRoot, stdio: ['ignore', 'inherit', 'inherit'], timeout: suiteTimeout });
+
+/** 앞 묶음이 실패해도 뒤 묶음을 실행해 모든 실패를 한 번에 보여 준다. 시간 초과와 신호 종료도 실패다. 모두 성공했을 때만 true다. */
+export function runSuites(groups = suiteGroups, run = runGroup) {
+  let passed = true;
+  for (const group of groups) {
+    const suite = run(group);
+    if (suite.error || suite.status !== 0) {
+      console.error(suite.error?.message || '회귀 검사 실패'); passed = false;
+    }
+  }
+  return passed;
+}
+
+/** suites는 시험에서 묶음 실행을 대신하려고 넘긴다. */
+export function main({ root = projectRoot, runRegressionTests = true, suites = runSuites } = {}) {
   const [major, minor] = process.versions.node.split('.').map(Number);
   if (major < 22 || (major === 22 && minor < 20)) { console.error('Node.js 22.20.0 이상 필요 (skills CLI 통합 검사 포함)'); return 1; }
   root = path.resolve(root);
   let failed = false;
   if (runRegressionTests) {
     for (const issue of suiteListIssues(fs.readdirSync(path.join(projectRoot, 'tests')))) { console.error('FAIL: ' + issue); failed = true; }
-    // 앞 묶음이 실패해도 뒤 묶음을 실행해 모든 실패를 한 번에 보여 준다.
-    for (const group of suiteGroups) {
-      const suite = spawnSync(process.execPath, ['--test', ...group.map(name => path.join(projectRoot, 'tests', name + '.test.mjs'))],
-        // 독립 문서/checkout 소유권과 실제 npx 통합 검사를 포함한다. native 모델 호출은 별도 수동 gate다.
-        // 오래 걸리므로 출력을 모으지 않고 바로 보여 준다.
-        { cwd: projectRoot, stdio: ['ignore', 'inherit', 'inherit'], timeout: suiteTimeout });
-      if (suite.error || suite.status !== 0) {
-        console.error(suite.error?.message || '회귀 검사 실패'); failed = true;
-      }
-    }
+    if (!suites()) failed = true;
   }
   try {
     const files = collectDocuments(root);

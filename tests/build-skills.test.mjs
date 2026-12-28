@@ -682,7 +682,7 @@ function recordRunner(root, checker) {
     for (const [name, content] of Object.entries(files)) if (content !== null) write(path.join(folder, name), content);
     options.prepare?.(folder);
     const before = options.prepare ? null : snapshot(folder);
-    const run = spawnSync(process.execPath, [checker, path.join(folder, 'task.md'), '--mode', mode],
+    const run = spawnSync(process.execPath, [...(options.nodeArgs ?? []), checker, path.join(folder, 'task.md'), '--mode', mode],
       { cwd: folder, encoding: 'utf8', timeout: 5000 });
     if (before) assert.deepEqual(snapshot(folder), before);
     assert.equal(read(path.join(folder, 'task.md')), text);
@@ -1186,6 +1186,22 @@ test('installed task record checker reports registration and completion issues b
   // 인용 경로·제어 문자·쿼리를 진단 값으로 노출하지 않는다.
   const emoji = String.fromCodePoint(0x1f600);
   evidenceCase('test', '[테스트](./ab' + String.fromCharCode(0x202e) + emoji.repeat(100) + '.md)', ['missing-file']);
+  evidenceCase('test', '[첨부](./evidence/' + emoji.repeat(100) + '.txt)', ['missing-file'], doneFiles({ 'evidence/a.txt': 'a\n' }));
+  // 너무 긴 이름만 없는 파일이다. 권한이 없어 확인하지 못한 보고서와 첨부는 판독 오류로 남는다.
+  const deny = path.join(root, 'deny-hook.mjs');
+  write(deny, `
+import fs from 'node:fs';
+const lstat = fs.lstatSync;
+fs.lstatSync = (file, options) => {
+  if (['denied.md', 'denied.txt'].some(name => String(file).endsWith(name))) throw Object.assign(new Error('denied'), { code: 'EACCES' });
+  return lstat(file, options);
+};`);
+  // Windows는 보고서의 별칭을 먼저 확인하면서 같은 오류를 만난다.
+  for (const [link, code] of [['./denied.md', process.platform === 'win32' ? 'unreadable' : 'EACCES'], ['./evidence/denied.txt', 'unreadable']]) {
+    const denied = swap(done, '[테스트](./test.md)', '[테스트](' + link + ')');
+    assert.deepEqual(expectRecord(check(denied, 'completion', doneFiles({ 'evidence/a.txt': 'a\n' }), { nodeArgs: ['--import', pathToFileURL(deny).href] }), 2).error,
+      { code, file: 'task.md', line: lineOf(denied, '| test |') });
+  }
   // 링크 너머에 같은 이름의 파일이 있어도 따라가지 않는다.
   write(path.join(root, 'records/T999-other/implementation.md'), '# 링크 너머\n');
   const linkedEvidence = swap(done, '[구현](./implementation.md)', '[구현](./linked/implementation.md)');
