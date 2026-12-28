@@ -402,6 +402,16 @@ describe('parallel flow', { concurrency: true }, () => {
     assert.equal(await git(project, 'for-each-ref', '--format=%(refname) %(objectname)'), refs);
     assert.deepEqual(snapshot(memory, ['worktrees', 'history']), recordsBefore);
 
+    // 원래 폴더도 확인 결과를 보고 승인한 뒤에만 기준 브랜치로 돌아간다. 남은 작업 폴더와 브랜치는 그대로다.
+    const back = approval => ({ operationId: id(), rootId: request.rootId, batchId: ctx.batchId, approval });
+    const { release: shown } = await send('release', project, back(null), 'ready');
+    assert.deepEqual([shown.base, shown.tasks.map(task => nameOf(task.key)), await git(project, 'branch', '--show-current')], ['main', ['E'], shown.branch]);
+    await send('release', project, back({ evidence: '사용자: 원래 폴더를 main으로 되돌리기로 함', fingerprint: shown.fingerprint, checkedAt: promotion.verifiedAt }), 'released');
+    assert.deepEqual([await git(project, 'branch', '--show-current'), await oidOf(project, 'HEAD')], ['main', promotion.candidateOid]);
+    assert.equal(await git(project, 'for-each-ref', '--format=%(refname) %(objectname)'), refs);
+    assert.deepEqual(snapshot(memory, ['worktrees', 'history']), recordsBefore);
+    assert.deepEqual((await preview(project)).rows.map(row => [row.role, row.eligible]), [['worker', true], ['integration', true]]);
+
     // 끝난 뒤의 루트: 보고와 커밋이 맞고, 사용자 파일과 등록 기록은 처음 그대로다.
     for (const name of names) {
       const text = read(taskFile(project, name));

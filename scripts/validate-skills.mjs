@@ -1157,7 +1157,7 @@ export const regressionSuites = ['validate-skills', 'build-skills', 'repository-
   // 병렬 작업의 단계별 회귀와 전체 흐름이다. 임시 저장소에서만 워크트리를 만든다.
   'worktree-identity', 'worktree-writes', 'worktree-proposal', 'worktree-assignment', 'worktree-provision', 'worktree-resume',
   'worktree-completion', 'worktree-sync', 'worktree-integration', 'worktree-promotion', 'worktree-progress', 'worktree-preview',
-  'worktree-cleanup', 'worktree-flow'];
+  'worktree-cleanup', 'worktree-release', 'worktree-flow'];
 /**
  * 따로 실행하는 시험이다. behavior-eval은 요청할 때만 쓰는 행동 평가 도구의 하네스이고,
  * release-tester-manual은 비공개 저장소의 수동 검증 예시만 확인한다. 둘 다 모델과 네트워크를 쓰지 않는다.

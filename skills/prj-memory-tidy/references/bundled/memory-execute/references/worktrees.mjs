@@ -18,7 +18,7 @@ import { treeAttributes } from './working-files.mjs';
 // 영향 확인(impact)은 그 뒤 Proposal 절에, 승인한 배정의 예약(assign)은 Assignment 절에, 예약한 공간의 준비(provision)는 Provision 절에, 재개 판정(readiness)은
 // Readiness 절에, 완료 결과의 기록(result)과 상태 확인(result-status)은 Result 절에, 루트의 결과 수집(collect)은 Collection 절에, 수집한 결과의
 // 통합(integrate)은 Integration 절에, 통합한 결과를 승인받아 기준 브랜치에 반영하는 것(promote)은 Promotion 절에, 완료율과 통합률의 조회(progress)는 Progress 절에,
-// 정리 후보 조회(preview)는 Retention 절에, 승인한 공간의 제거(remove)는 마지막 Cleanup 절에 있다.
+// 정리 후보 조회(preview)는 Retention 절에, 승인한 공간의 제거(remove)는 Cleanup 절에, 끝난 루트의 참여 종료(release)는 마지막 Root Release 절에 있다.
 
 const recordLimit = 1024 * 1024;
 const hex32 = /^[0-9a-f]{32}$/;
@@ -523,12 +523,15 @@ function repositoryIds(project, commonDir) {
   return result.stdout.slice(0, -1).split('\0');
 }
 
+/** 참여를 끝낸 root 공간인지다(worktrees.md의 Root Release). 배정과 결과의 근거로 등록에 남지만 루트를 묶지 않는다. */
+const releasedRoot = space => space.role === 'root' && Object.hasOwn(space, 'state') && space.state === 'released';
+
 /**
  * 신원 판별이 읽는 registry 값(root 공간의 state는 루트 브랜치 조건에만 쓴다)과 등록 전체의 유일성을 확인한다. 배정의 나머지 키는 배정 절이 소유한다.
- * batchId는 글자 그대로, workspaceId와 경로는 root를 포함해 등록 전체에서 하나다. 경로는 파일시스템과 관계없이 대소문자를
+ * batchId는 글자 그대로, workspaceId와 경로는 참여를 끝낸 root 공간을 빼고 등록 전체에서 하나다. 경로는 파일시스템과 관계없이 대소문자를
  * 무시해 비교한다. 판별 대상 공간과 확인한 루트 밖의 등록 경로는 Git 작업 목록에 있든 없든 실제 경로로 확인하지 않는다. 이미 등록된 공간과 실제 위치가 같은
  * 다른 경로(별칭)는 배정을 기록하는 절차가 거부한다.
- * @returns {object|null} 등록된 root 공간(없으면 null)
+ * @returns {object|null} 참여 중인 root 공간(없거나 모두 참여를 끝냈으면 null)
  */
 function checkRegistry(registry) {
   const { rootId, rootPath, commonDir, repositoryId, generation, batches } = registry;
@@ -547,18 +550,21 @@ function checkRegistry(registry) {
       if (isRoot !== (space.workspaceId === rootId) || isRoot !== samePath(space.path, rootPath) || isRoot && space.path !== rootPath) {
         throw hold('identity-conflict');
       }
-      if (spaces.some(other => other.workspaceId === space.workspaceId || samePath(other.path, space.path))) throw hold('identity-conflict');
+      // 참여를 끝낸 루트는 다음 배정에 다시 참여할 수 있다. 참여 중인 root 공간은 등록 전체에서 하나다.
+      if (!releasedRoot(space) && spaces.some(other => !releasedRoot(other) &&
+        (other.workspaceId === space.workspaceId || samePath(other.path, space.path)))) throw hold('identity-conflict');
       spaces.push(space);
     }
   }
-  return spaces.find(space => space.role === 'root') ?? null;
+  return spaces.find(space => space.role === 'root' && !releasedRoot(space)) ?? null;
 }
 
 /**
- * 등록된 root 공간이 있으면 루트의 현재 브랜치가 그 branch와 같아야 한다. 그 공간의 state가 글자 그대로 `reserved`일 때만
- * 판별에서 이 조건을 보지 않는다. 전환과 등록 사이의 배정 밖 실행은 재개 판정과 쓰기 관문에서 확인한다.
+ * 참여 중인 root 공간이 있으면 루트의 현재 브랜치가 그 branch와 같아야 한다. 그 공간의 state가 글자 그대로 `reserved`나 `releasing`일 때만
+ * 판별에서 이 조건을 보지 않는다. 준비와 참여 종료가 루트의 브랜치를 옮기는 때다. 전환과 등록 사이의 배정 밖 실행은 재개 판정과 쓰기 관문에서
+ * 확인한다.
  */
-const rootBranchApplies = rootSpace => Boolean(rootSpace) && !(Object.hasOwn(rootSpace, 'state') && rootSpace.state === 'reserved');
+const rootBranchApplies = rootSpace => Boolean(rootSpace) && !(Object.hasOwn(rootSpace, 'state') && ['reserved', 'releasing'].includes(rootSpace.state));
 
 const noneValues = new Set(['없음', '[]', 'none']);
 
@@ -958,7 +964,7 @@ const journalKeys = ['version', 'operationId', 'kind', 'workspaceId', 'step', 't
 const sessionKeys = ['version', 'workspaceId', 'sessionId', 'task', 'startedAt', 'startOperation'];
 const writeKinds = ['task', 'result', 'plan', 'wiki', 'capture', 'history', 'cleanup', 'session-start', 'session-end'];
 // journal의 종류다. 배정(assign)과 준비(provision)는 쓰기 요청의 종류가 아니며 각 절차만 쓴다.
-const journalKinds = [...writeKinds, 'assign', 'provision', 'collect', 'integrate', 'remove'];
+const journalKinds = [...writeKinds, 'assign', 'provision', 'collect', 'integrate', 'remove', 'release'];
 // 적용 원장에 남기는 최근 요청 수다. 그보다 오래된 요청 파일의 재실행은 세대·지문 대조만 적용된다(보장 밖).
 const ledgerLimit = 1024;
 const journalSteps = ['preparing', 'prepared', 'done'];
@@ -1684,7 +1690,7 @@ function readRegistry(control) {
   return { value, bytes };
 }
 
-/** 판별한 공간의 배정과 나머지 배정을 나눈다. 다른 공간의 파일은 조회하지 않는다. */
+/** 판별한 공간의 배정과 나머지 배정을 나눈다. 참여를 끝낸 root 공간은 나머지다. 다른 공간의 파일은 조회하지 않는다. */
 function executionAssignment(registry, identity) {
   const { mode, rootId, workspaceId } = identity.result;
   if (registry.rootId !== rootId || !Array.isArray(registry.batches)) throw blocked('assignment-unreadable');
@@ -1694,7 +1700,8 @@ function executionAssignment(registry, identity) {
     if (!plainObject(item) || !Array.isArray(item.spaces)) throw blocked('assignment-unreadable');
     for (const other of item.spaces) {
       if (!plainObject(other)) throw blocked('assignment-unreadable');
-      const mine = mode === 'worker' ? item.batchId === identity.detail.batchId && other.workspaceId === workspaceId : other.role === 'root';
+      const mine = mode === 'worker' ? item.batchId === identity.detail.batchId && other.workspaceId === workspaceId
+        : other.role === 'root' && !releasedRoot(other);
       if (mine) { batch = item; space = other; } else others.push(other);
     }
   }
@@ -1704,10 +1711,10 @@ function executionAssignment(registry, identity) {
 const tasksReadable = space => Array.isArray(space.tasks) &&
   space.tasks.every(task => plainObject(task) && isTaskKey(task.key) && Number.isSafeInteger(task.order));
 
-/** 루트 배정 밖의 키에만 적용한다. 다른 공간 배정을 먼저 가리고 독립 검토는 브랜치 전환으로 막지 않는다. */
+/** 루트 배정 밖의 키에만 적용한다. 다른 공간 배정을 먼저 가리고 독립 검토는 브랜치 전환으로 막지 않는다. 루트가 끝낸 Task의 검토도 막지 않는다. */
 function outsideRootReason(project, space, others, key, review) {
   if (others.some(other => !tasksReadable(other))) return 'assignment-unreadable';
-  if (others.some(other => other.tasks.some(task => sameTask(task.key, key)))) return 'not-assigned';
+  if (others.some(other => !(review && releasedRoot(other)) && other.tasks.some(task => sameTask(task.key, key)))) return 'not-assigned';
   if (review || space?.state !== 'reserved') return null;
   if (!branchName(space.branch)) return 'assignment-unreadable';
   // Git 전환이 registry 반영보다 먼저 끝날 수 있다. 배정 때처럼 대소문자만 다른 이름도 보호한다.
@@ -1715,9 +1722,11 @@ function outsideRootReason(project, space, others, key, review) {
   return branch !== null && samePath(branch, space.branch) ? 'not-prepared' : null;
 }
 
-/** 기존 세션을 이어 쓰거나 새 세션을 열 때 루트의 독립 작업인지 확인한다. */
+/** 기존 세션을 이어 쓰거나 새 세션을 열 때 루트의 독립 작업인지, 루트가 참여를 끝내는 중이 아닌지 확인한다. */
 function checkReservedRootWrite(project, registry, identity, key) {
   const { space, others } = executionAssignment(registry, identity);
+  // 참여 종료가 브랜치를 옮기다 멈췄으면 끝을 확인할 때까지 새 실행을 시작하지 않는다.
+  if (space?.state === 'releasing') throw blocked('not-prepared');
   if (space?.state !== 'reserved') return;
   if (!tasksReadable(space)) throw blocked('assignment-unreadable');
   if (space.tasks.some(task => sameTask(task.key, key))) return;
@@ -3452,7 +3461,7 @@ function plannedSpaces(result, request) {
   }));
 }
 
-/** registry에 등록된 모든 공간의 경로·브랜치다. 형식을 읽을 수 없으면 판단할 수 없으므로 멈춘다. */
+/** registry에 등록된 모든 공간의 경로·브랜치와, 참여를 끝낸 루트인지다. 형식을 읽을 수 없으면 판단할 수 없으므로 멈춘다. */
 function registeredSpaces(registry) {
   const unreadable = () => blocked('assignment-unreadable');
   if (!Array.isArray(registry.batches)) throw unreadable();
@@ -3460,7 +3469,7 @@ function registeredSpaces(registry) {
     if (!plainObject(batch) || !Array.isArray(batch.spaces)) throw unreadable();
     return batch.spaces.map(space => {
       if (!plainObject(space) || !nativeAbsolute(space.path) || !branchName(space.branch)) throw unreadable();
-      return { path: space.path, branch: space.branch };
+      return { path: space.path, branch: space.branch, released: releasedRoot(space) };
     });
   });
 }
@@ -3549,6 +3558,7 @@ function spaceConflicts(project, commonDir, base, spaces, registered, approved =
     }
     for (const other of others) if (nativeOverlap(space.path, other.path)) changes.add('path-overlap', { paths: [space.path, other.path] });
     for (const item of located) {
+      if (space.role === 'root' && item.released) continue;
       if (nativeOverlap(space.path, item.path) || nativeOverlap(space.path, item.real)) changes.add('path-overlap', { paths: [space.path, item.path] });
     }
     if (overlap(space.branch, base)) changes.add('branch-overlap', { values: [space.branch, base] });
@@ -4374,7 +4384,9 @@ export function assign(args, hooks = {}) {
 const provisionKeys = ['version', 'operationId', 'batchId', 'fingerprint'];
 const provisionTarget = 'worktrees/registry.json';
 // removing·removed는 정리(Cleanup 절)만 쓴다. removed는 제거를 확인한 공간이고 준비가 다시 만들지 않는다.
-const spaceStates = ['reserved', 'preparing', 'prepared', 'removing', 'removed'];
+const spaceStates = ['reserved', 'preparing', 'prepared', 'removing', 'removed', 'releasing', 'released'];
+/** 정리로 제거했거나 참여를 끝낸 공간인지다. 그 Task의 결과는 루트에 남긴 사본(results)으로 읽는다. */
+const endedSpace = space => space.state === 'removed' || releasedRoot(space);
 const commitPolicies = ['auto', 'none', 'check_only'];
 // 새 `.memory`에 옮기는 루트 기록의 맨 위 폴더다.
 const seedTops = ['phases', 'plans', 'decisions'];
@@ -4815,7 +4827,8 @@ function latestRootSwitch(env, branch) {
 
 /** root 공간의 판정이다(공간별 판정). 전환할 수 있으면 {go:'switch'}, 전환을 마쳤으면 {go:'switched'}다. */
 function judgeRoot(env, space) {
-  if (space.state === 'prepared') return {};
+  if (space.state === 'prepared' || releasedRoot(space)) return {};
+  if (space.state === 'releasing') return { reason: 'not-prepared' };
   if (space.state !== 'reserved') return { reason: 'state-unknown' };
   if (commitOf(env.project, 'HEAD') !== env.baseOid) return { reason: 'root-moved' };
   if (!trackedClean(env.project)) return { reason: 'root-dirty' };
@@ -5013,10 +5026,10 @@ function checkPendingSpaces(ctx, target) {
   if (!next) throw missing();
   checkRegistry(next);
   // pending은 상태 변화만 가려내는 데 쓴다. 조회할 경로는 현행 registry의 승인된 배정에서 가져온다.
-  const prepared = new Set(next.batches.flatMap(batch => batch.spaces)
-    .filter(space => space.state === 'prepared').map(space => space.workspaceId));
-  const finishing = value.batches.flatMap(batch => batch.spaces)
-    .filter(space => space.state !== 'prepared' && prepared.has(space.workspaceId));
+  // 참여를 끝낸 루트와 다시 참여한 루트는 workspaceId가 같으므로 배정까지 함께 비교한다.
+  const placed = ({ batchId, spaces }) => spaces.map(space => ({ space, id: batchId + space.workspaceId }));
+  const prepared = new Set(next.batches.flatMap(placed).filter(({ space }) => space.state === 'prepared').map(({ id }) => id));
+  const finishing = value.batches.flatMap(placed).filter(({ space, id }) => space.state !== 'prepared' && prepared.has(id)).map(({ space }) => space);
   if (!finishing.length) return;
   const { batch, env } = provisionInputs(ctx, value);
   if (finishing.some(space => !batch.spaces.includes(space))) throw blocked('request-mismatch');
@@ -5127,7 +5140,7 @@ function provisionLocked(ctx) {
   const spaces = current.spaces.map((space, index) => spaceRow(env, space, items[index]));
   const changes = changeSet();
   for (const item of items) for (const change of item.changes ?? []) changes.add(change.code, change);
-  const done = spaces.every(space => space.role === 'integration' || space.state === 'prepared' || space.state === 'removed');
+  const done = spaces.every(space => space.role === 'integration' || space.state === 'prepared' || endedSpace(space));
   return { status: done ? 'prepared' : 'blocked', reason: done ? null : 'space-blocked', batchId: batch.batchId,
     generation: registry.value.generation, operation: null, spaces, changes: changes.list() };
 }
@@ -5284,7 +5297,7 @@ function judgeReadiness(project, key, point) {
   const memory = path.join(project, '.memory');
   const rootMemory = path.join(identity.detail.rootPath, '.memory');
 
-  // 2. 공간의 배정을 찾는다. 루트는 root 공간이다(등록 전체에서 경로가 유일하므로 하나뿐이다).
+  // 2. 공간의 배정을 찾는다. 루트는 참여 중인 root 공간이다(등록 전체에서 하나뿐이다).
   const registry = readRegistry(path.join(rootMemory, 'worktrees')).value;
   const unreadable = () => onlyReason('assignment-unreadable');
   const { batch, space, others } = executionAssignment(registry, identity);
@@ -6355,13 +6368,13 @@ function collectLocked(ctx, scope, item, entry) {
   if (root.result.mode !== 'root' || root.result.rootId !== scope.rootId) throw blocked('root-mismatch');
   const registry = readRegistry(control);
   const space = registeredSpace(registry.value, item);
-  if (space.state === 'removed') {
-    // 정리가 모든 결과를 받은 것을 확인하고 제거했다. 없는 출처를 찾지 않는다.
+  if (endedSpace(space)) {
+    // 정리나 참여 종료가 모든 결과를 받은 것을 확인했다. 없는 출처를 찾지 않는다.
     const kept = readReceipts(control).filter(receipt => sameTask(receipt.task, item.key) && receipt.workspaceId === item.workspaceId &&
       receipt.batchId === item.batchId);
     if (kept.length) {
       entry.resultId = latestReceipt(kept).resultId;
-      throw new Hold('duplicate', ['removed']);
+      throw new Hold('duplicate', [space.state]);
     }
   }
   if (space.state !== 'prepared') throw holdOn('retry', 'not-prepared');
@@ -7169,11 +7182,11 @@ const latestOf = (env, key) => receiptsOf(env, key).length ? latestReceipt(recei
 
 /**
  * 심사 1의 출처 공간이다: {project, control, session(그 공간의 실행 세션이 쥔 Task 키 또는 null)}. 판별이 막히면 {code}다.
- * 정리로 제거한 공간이면 removed이고, 결과는 루트에 남긴 사본(results)으로 읽는다. 모든 커밋이 반영된 뒤에만 제거한다.
+ * 정리로 제거했거나 참여를 끝낸 공간이면 removed이고, 결과는 루트에 남긴 사본(results)으로 읽는다. 모든 커밋이 반영된 뒤에만 제거한다.
  */
 function integrationSource(env, space) {
   return remember(readsOf(env), `source ${space.workspaceId}`, () => {
-    if (space.state === 'removed') return { project: env.project, control: null, session: null, removed: true };
+    if (endedSpace(space)) return { project: env.project, control: null, session: null, removed: true };
     try {
       // 세션은 Task마다 따로 보므로 여기서는 키 없이 공간만 확인한다. 읽을 수 없는 세션은 sourceSpace와 같이 session-active다.
       const scope = { rootProject: env.project, rootId: env.rootId };
@@ -7614,10 +7627,10 @@ function scopeHolds(env, item, reasons) {
 
 /**
  * 작업 트리에 커밋하지 않은 경로다: 추적 파일과 하위 모듈의 변경, staged 변경, 무시되지 않는 새 파일. 이름 변경은 삭제와 추가로 본다.
- * 읽지 못하면 null이다.
+ * args로 추적 파일만 볼 수 있다. 읽지 못하면 null이다.
  */
-function uncommittedPaths(cwd) {
-  const result = spawnGit(cwd, [...wholeStatusArgs, '--no-renames'], undefined, gitTimeout);
+function uncommittedPaths(cwd, args = wholeStatusArgs) {
+  const result = spawnGit(cwd, [...args, '--no-renames'], undefined, gitTimeout);
   if (result.error || result.status !== 0 || result.stderr.length) return null;
   return result.stdout.toString('utf8').split('\0').filter(Boolean).map(record => record.slice(3).replace(/\/$/, ''));
 }
@@ -10152,21 +10165,24 @@ function retainedAncestor(ctx, oid, tip) {
   return remember(ctx.ancestry, oid + ':' + tip, () => containsCommit(ctx.project, oid, tip));
 }
 
-/** 기록의 최종 통합 위치와 실제 참조를 구분한다. 통합·반영이 열린 동안에는 묶음 전체를 보류한다. */
+/**
+ * 기록의 최종 통합 위치와 실제 참조를 구분한다. 통합·반영이 열린 동안에는 묶음 전체를 보류한다. ctx.only(루트의 참여 종료)면 다른 공간의 진행을
+ * 기다리지 않는다. 열린 통합·반영과 아직 반영하지 않은 통합 위치를 보류하지 않고, 루트가 맡은 Task의 통합·반영은 retainedWork가 확인한다.
+ */
 function retainedIntegration(ctx, batch, integration) {
   checkBase(ctx.project, batch);
   if (ctx.watch.observe(path.join(ctx.registry.value.commonDir, batch.baseRef + '.lock'))) throw blocked('git-busy');
   const base = commitOf(ctx.project, batch.baseRef);
   const records = [...ctx.records.values()].filter(item => item.batchId === batch.batchId);
-  if (livePromotion(ctx, batch.batchId) || records.some(isOpen)) throw blocked('attempt-active');
-  if (records.some(item => item.state !== 'integrated' && !ctx.receipts.some(receipt => receipt.resultId === item.resultId))) {
+  if (!ctx.only && (livePromotion(ctx, batch.batchId) || records.some(isOpen))) throw blocked('attempt-active');
+  if (!ctx.only && records.some(item => item.state !== 'integrated' && !ctx.receipts.some(receipt => receipt.resultId === item.resultId))) {
     throw blocked('integration-pending');
   }
   const integrated = records.filter(item => item.state === 'integrated');
   const tip = integrationPosition(batch, ctx.records);
   if (integrated.length || integration.state === 'prepared') {
     if (commitOf(ctx.project, headsRef + integration.branch) !== tip) throw blocked('position-changed');
-    if (!retainedAncestor(ctx, tip, base)) throw blocked('not-promoted');
+    if (!ctx.only && !retainedAncestor(ctx, tip, base)) throw blocked('not-promoted');
   }
   for (const record of integrated) {
     const { attempt, candidateOid, targetOid, previousOid } = record;
@@ -10180,7 +10196,7 @@ function retainedIntegration(ctx, batch, integration) {
   }
   const promotions = [...ctx.promotions.values()].filter(item => item.batchId === batch.batchId && item.state === 'applied');
   for (const record of promotions) retainedPromotion(ctx, batch, record, base);
-  if (integrated.length && !promotions.some(record => record.integrationOid === tip)) throw blocked('promotion-missing');
+  if (!ctx.only && integrated.length && !promotions.some(record => record.integrationOid === tip)) throw blocked('promotion-missing');
   return { base, tip, integrated, promotions };
 }
 
@@ -10224,7 +10240,7 @@ function retentionReason(error) {
   return error instanceof Outcome || error instanceof Stop ? error.reason : 'inspection-failed';
 }
 
-/** 이미 제거한 작업 공간의 Task가 루트의 기록만으로도 끝났는지다. 다시 열렸거나 결과 사본이 없으면 통합 공간이 더 필요할 수 있다. */
+/** 이미 제거했거나 참여를 끝낸 공간의 Task가 루트의 기록만으로도 끝났는지다. 다시 열렸거나 결과 사본이 없으면 통합 공간이 더 필요할 수 있다. */
 function retainedRemoval(ctx, batch, space) {
   return orderedTasks(space).every(({ key }) => {
     const receipts = ctx.receipts.filter(item => item.batchId === batch.batchId && item.workspaceId === space.workspaceId && sameTask(item.task, key));
@@ -10251,7 +10267,8 @@ function previewBatch(ctx, batch, offset) {
   for (const [index, space] of batch.spaces.entries()) {
     const row = rows[index], reasons = new Set(row.reasons);
     const root = space.role === 'root';
-    if (space.state === 'removed') {
+    if (ctx.only && !(root && !endedSpace(space))) continue;
+    if (endedSpace(space)) {
       try { if (!retainedRemoval(ctx, batch, space)) remaining = true; }
       catch { remaining = true; }
       continue;
@@ -10259,7 +10276,7 @@ function previewBatch(ctx, batch, offset) {
     // 정리가 막 표시한 공간(ctx.removing)만 표시하기 전과 같이 다시 판정한다.
     const ready = space.state === 'prepared' || space.state === 'removing' && ctx.removing === space.workspaceId;
     if (root) reasons.add('root');
-    if (!ready) reasons.add(space.state === 'removing' ? 'removal-incomplete' : 'not-prepared');
+    if (!ready) reasons.add(['removing', 'releasing'].includes(space.state) ? 'removal-incomplete' : 'not-prepared');
     if (!assigned || !ready) {
       if (space.role !== 'integration') remaining = true;
       row.reasons = [...reasons];
@@ -10288,7 +10305,7 @@ function previewBatch(ctx, batch, offset) {
     row.reasons = [...reasons];
   }
   if (remaining) for (const row of rows) if (row.role === 'integration') row.reasons.push('work-remaining');
-  return rows.filter((_, index) => batch.spaces[index].state !== 'removed');
+  return rows.filter((_, index) => !endedSpace(batch.spaces[index]));
 }
 
 function retentionRefs(project) {
@@ -10337,11 +10354,11 @@ function retentionContext(project, control, watch, own = null) {
 
 /**
  * 조회와 정리가 함께 쓰는 판정이다. 도중에 바뀌었으면 null이다. own은 정리가 잡은 루트 잠금, removing은 정리가 지금 제거하는 공간이다.
- * watches는 루트와 묶음마다 본 파일 표시다.
+ * watches는 루트와 묶음마다 본 파일 표시다. only면 묶음에서 루트의 몫만 판정하고 다른 작업 트리는 열지 않는다.
  */
-function assessRetention(project, control, { batchId = null, own = null, removing = null, onRead } = {}) {
+function assessRetention(project, control, { batchId = null, own = null, removing = null, only = false, onRead } = {}) {
   const watch = retentionWatch();
-  const ctx = { ...retentionContext(project, control, watch, own), removing };
+  const ctx = { ...retentionContext(project, control, watch, own), removing, only };
   const { rootId, entries, refs, registry: { value: { batches, generation }, bytes } } = ctx;
   if (batchId && !batches.some(batch => batch.batchId === batchId)) throw blocked('batch-not-found');
   const rows = [], watches = [watch], marks = new Map();
@@ -10540,26 +10557,23 @@ function matchRemoval(view, request) {
 const removalSpace = (ctx, item) => ctx.registry.value.batches.find(batch => batch.batchId === item.batchId)?.spaces
   .find(space => space.workspaceId === item.workspaceId && space.role === item.role && space.path === item.path && space.branch === item.branch) ?? null;
 
-/** 작업 공간의 Task마다 가장 늦은 결과의 사본이다. 출처의 바이트를 수신 기록의 지문과 대조한다. */
-function removalResults(ctx, view, items) {
-  const files = [], bad = () => blocked('result-pending');
-  for (const item of items.filter(({ role, state }) => role === 'worker' && state === 'pending')) {
-    for (const { key } of orderedTasks(removalSpace(ctx, item))) {
-      const receipt = latestReceipt(view.ctx.receipts.filter(row => row.workspaceId === item.workspaceId && sameTask(row.task, key)));
-      const bytes = readPlain(targetPath(item.path, `.memory/worktrees/outbox/${receipt.resultId}.json`, bad), recordLimit, bad);
-      if (!bytes || digest(bytes) !== receipt.result) throw bad();
-      const target = `worktrees/results/${receipt.resultId}.json`;
-      files.push({ path: target, before: contentDigest(targetPath(ctx.memory, target, bad), bad), bytes });
-    }
-  }
-  return files;
+/** 공간의 Task마다 가장 늦은 결과의 사본이다. 출처의 바이트를 수신 기록의 지문과 대조한다. */
+function resultCopies(ctx, view, space) {
+  const bad = () => blocked('result-pending');
+  return orderedTasks(space).map(({ key }) => {
+    const receipt = latestReceipt(view.ctx.receipts.filter(row => row.workspaceId === space.workspaceId && sameTask(row.task, key)));
+    const bytes = readPlain(targetPath(space.path, `.memory/worktrees/outbox/${receipt.resultId}.json`, bad), recordLimit, bad);
+    if (!bytes || digest(bytes) !== receipt.result) throw bad();
+    const target = `worktrees/results/${receipt.resultId}.json`;
+    return { path: target, before: contentDigest(targetPath(ctx.memory, target, bad), bad), bytes };
+  });
 }
 
-/** 정리 기록을 registry·history 등 함께 바꿀 파일과 한 journal로 쓴다. */
+/** 정리나 참여 종료의 기록(recordFolder)을 registry·history 등 함께 바꿀 파일과 한 journal로 쓴다. */
 function saveRemoval(ctx, files = []) {
   ctx.record.updatedAt = stampOf(new Date());
   const bytes = Buffer.from(JSON.stringify(ctx.record, null, 2) + '\n');
-  writeIntegration(ctx, [...files, { path: `worktrees/removals/${ctx.operationId}.json`, before: ctx.saved, bytes, limit: contentLimit }]);
+  writeIntegration(ctx, [...files, { path: `worktrees/${ctx.recordFolder}/${ctx.operationId}.json`, before: ctx.saved, bytes, limit: contentLimit }]);
   ctx.saved = digest(bytes);
 }
 
@@ -10576,9 +10590,9 @@ function settleRemoval(ctx, item, state, reasons = [], spaceState = null) {
   if (files.length) ctx.registry = readRegistry(ctx.control);
 }
 
-function planRemovalHistory(ctx, lines) {
+function planRemovalHistory(ctx, lines, title = 'activity-tidy-memory') {
   let plan;
-  try { plan = planAppend(ctx.memory, ['title: activity-tidy-memory', ...lines, ''].join('\n'), ctx.now); }
+  try { plan = planAppend(ctx.memory, [`title: ${title}`, ...lines, ''].join('\n'), ctx.now); }
   catch { throw blocked('history-unreadable'); }
   return { plan, file: { path: plan.file, before: plan.old ? digest(plan.old) : null, bytes: plan.bytes, limit: contentLimit } };
 }
@@ -10590,7 +10604,7 @@ const removalStatus = items => items.every(({ state }) => state === 'removed') ?
 /** 정리 순서 2: 결과 사본·정리 기록·history 시작 기록을 함께 쓴다. 시작 기록에는 Status를 적지 않는다. */
 function beginRemoval(ctx, view, items, fingerprint) {
   const targets = items.filter(({ state }) => state === 'pending');
-  const results = removalResults(ctx, view, items);
+  const results = targets.filter(({ role }) => role === 'worker').flatMap(item => resultCopies(ctx, view, removalSpace(ctx, item)));
   const { plan, file } = planRemovalHistory(ctx, [
     `- Target: 관리 워크트리 ${targets.length}개`,
     `- Operation: ${ctx.operationId}`,
@@ -10782,14 +10796,14 @@ function lockRemoval(ctx) {
   // 쓰다 멈춘 journal을 버리면 적용 원장만 남아 다음 판정이 세션 종료를 확인하지 못한다. 이 요청이 앞서 루트의 세션이 없음을 확인했으므로 빈
   // journal로 채운다. 그 뒤 시작한 세션은 잠금 때문에 없고, 세션 기록이 있으면 판정이 따로 막는다.
   // 쓰기에 실패해 스스로 정리할 때(abandon)도 같은 값을 남긴다.
-  ctx.idleJournal = { version: 1, operationId: ctx.operationId, kind: 'remove', workspaceId: ctx.request.workspaceId, step: 'done', targets: [],
+  ctx.idleJournal = { version: 1, operationId: ctx.operationId, kind: ctx.journalKind, workspaceId: ctx.request.workspaceId, step: 'done', targets: [],
     history: null };
   if (ctx.own.takeover && !readJournal(ctx.control)) writeJournal(ctx.control, ctx.idleJournal);
   ctx.registry = readRegistry(ctx.control);
   loadRemoval(ctx);
 }
 function loadRemoval(ctx) {
-  const found = readRemoval(ctx);
+  const found = ctx.readSaved(ctx);
   ctx.record = found?.value ?? null;
   ctx.saved = found?.digest ?? null;
 }
@@ -10801,7 +10815,7 @@ function loadRemoval(ctx) {
  */
 export function remove(args, hooks = {}) {
   const ctx = { step: (name, detail) => hooks.onStep?.(name, detail), phase: 'checking', own: null, now: new Date(), record: null, saved: null,
-    journalKind: 'remove', journalTargets: removalTarget };
+    journalKind: 'remove', journalTargets: removalTarget, recordFolder: 'removals', readSaved: readRemoval };
   const finish = (status, reason, items = ctx.record?.items ?? [], operation = null) => ({ exit: status === 'removed' ? 0 : status === 'error' ? 2 : 1,
     result: { status, reason, operation, generation: ctx.registry?.value.generation ?? null, record: ctx.record?.history.record ?? null,
       items: items.map(item => Object.fromEntries(removalShown.map(name => [name, item[name]]))) } });
@@ -10871,10 +10885,327 @@ export function remove(args, hooks = {}) {
     unlock();
     return outcome();
   } catch (caught) {
-    let stopped = caught instanceof BatchHold ? blocked(caught.reasons[0]?.code ?? 'blocked')
-      : caught instanceof Hold ? (caught.status === 'blocked' ? blocked : broken)(caught.reasons[0]) : outcomeOf(caught);
-    if (ctx.phase !== 'released' && !abandon(ctx)) stopped = broken('write-failed');
-    return finish(stopped.status === 'stale' ? 'blocked' : stopped.status, stopped.reason, undefined, stopped.extra.operation ?? null);
+    const { status, reason, operation } = stoppedRemoval(ctx, caught);
+    return finish(status, reason, undefined, operation);
+  }
+}
+
+/** 요청 전체를 멈춘 오류의 결과다. 이 실행이 남긴 쓰기와 잠금도 정리한다. */
+function stoppedRemoval(ctx, caught) {
+  let stopped = caught instanceof BatchHold ? blocked(caught.reasons[0]?.code ?? 'blocked')
+    : caught instanceof Hold ? (caught.status === 'blocked' ? blocked : broken)(caught.reasons[0]) : outcomeOf(caught);
+  if (ctx.phase !== 'released' && !abandon(ctx)) stopped = broken('write-failed');
+  return { status: stopped.status === 'stale' ? 'blocked' : stopped.status, reason: stopped.reason, operation: stopped.extra.operation ?? null };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 끝난 루트의 참여 종료(worktrees.md의 Root Release). 관리 루트에서만 쓴다. 루트가 맡은 Task가 모두 기준 브랜치에 반영됐고 사용자가 승인했을 때만
+// 루트를 기준 브랜치로 바꾸고 참여를 끝낸다. 잠금·journal·복구는 정리와 같이 쓴다. 브랜치를 지우거나 강제로 전환하지 않는다.
+// 사용법: node worktrees.mjs release <관리 루트 절대 경로> <요청 파일 절대 경로>
+// 출력: JSON 하나 {"status","reason","operation","generation","record","release","reasons"}.
+//   exit 0: ready·released, exit 1: held·unfinished·busy·blocked·invalid, exit 2: error
+
+const releaseKeys = ['version', 'operationId', 'rootId', 'batchId', 'approval'];
+const releaseRecordKeys = ['version', 'operationId', 'batchId', 'branch', 'head', 'baseRef', 'baseOid', 'tasks', 'approval', 'state', 'reasons', 'history',
+  'startedAt', 'updatedAt'];
+const releaseTarget = /^(?:worktrees\/(?:registry|results\/[0-9a-f]{64}|releases\/[0-9a-f]{32})\.json|history\/\d{4}-\d{2}-\d{2}\.md)$/;
+
+/** 참여 종료 요청 파일이다. 승인 글은 기록에 남으므로 비밀 형태를 받지 않는다. */
+function readReleaseRequest(file) {
+  const request = parseStrict(requestBytes(file), releaseKeys);
+  if (!request || ![request.operationId, request.rootId, request.batchId].every(isId) ||
+      !(request.approval === null || approvalShape(request.approval))) throw invalid('request');
+  if (request.approval && hasSecret(request.approval.evidence)) throw invalid('approval');
+  return request;
+}
+
+/** 승인할 지문이다. 루트에 관한 값만 넣는다. 배정이 없으면 null이다. */
+function releaseHash({ rootId, registry }, { batchId, branch, head, baseRef, baseOid, tasks }) {
+  const batch = registry.value.batches.find(item => item.batchId === batchId);
+  return batch ? hashOf(['prj-memory-release', 1, rootId, batch.approval, { batchId, branch, head, baseRef, baseOid, tasks }]) : null;
+}
+
+/** 이 요청의 종료 기록이다. 없으면 null이다. 브랜치 전환을 이어 갈 근거이므로 형식이 다르거나 승인한 값이 아니면 쓰지 않는다. */
+function readRelease(ctx) {
+  const { control, operationId } = ctx;
+  const bad = () => blocked('release-unreadable');
+  rejectLinks(path.join(control, 'releases'));
+  const bytes = readPlain(path.join(control, 'releases', `${operationId}.json`), contentLimit, bad);
+  if (!bytes) return null;
+  const value = parseStrict(bytes, releaseRecordKeys);
+  if (!value || value.operationId !== operationId || !isId(value.batchId) || !branchName(value.branch) || !oidShape(value.head) ||
+      typeof value.baseRef !== 'string' || !value.baseRef.startsWith(headsRef) || !branchName(value.baseRef.slice(headsRef.length)) ||
+      !oidShape(value.baseOid) || !Array.isArray(value.tasks) || !approvalShape(value.approval) ||
+      !['releasing', 'released', 'held'].includes(value.state) || !Array.isArray(value.reasons) ||
+      !(value.history === null || Number.isSafeInteger(value.history)) || releaseHash(ctx, value) !== value.approval.fingerprint) throw bad();
+  return { value, digest: digest(bytes) };
+}
+
+/** 이 묶음에서 참여 중인 root 공간이다. */
+function releaseSpace(ctx, batchId) {
+  const batch = ctx.registry.value.batches.find(item => item.batchId === batchId);
+  if (!batch) throw blocked('batch-not-found');
+  const space = batch.spaces.find(({ role }) => role === 'root');
+  if (!space) throw blocked('not-assigned');
+  if (releasedRoot(space)) throw blocked('already-released');
+  return { batch, space };
+}
+
+/** 기준 브랜치를 루트가 아닌 곳이 쓰고 있으면 그 경로들이다. 심볼릭 참조면 가리키는 이름을 values에 둔다. */
+function baseTaken({ project, registry }, baseRef) {
+  const symbolic = git(project, ['symbolic-ref', '--quiet', baseRef]);
+  const values = symbolic.status === 0 ? [symbolic.stdout.trimEnd()] : [];
+  if (![0, 1].includes(symbolic.status)) throw fail('git-error');
+  const paths = [...branchHolders(registry.value.commonDir, baseRef), ...baseUsers(project, baseRef).map(({ raw }) => raw)];
+  return paths.length || values.length ? [reasonOf('base-in-use', { paths, values })] : [];
+}
+
+/** 루트의 추적 변경을 보는 인자다. 사용자 설정이 숨긴 하위 모듈의 커밋과 추적 변경도 본다. 루트와 같이 새 파일은 보지 않는다. */
+const rootStatusArgs = [...trackedStatusArgs, '--ignore-submodules=untracked'];
+/** 커밋하지 않은 추적 변경이다. */
+function rootEdits(project) {
+  const files = uncommittedPaths(project, rootStatusArgs);
+  if (!files) throw fail('git-error');
+  return files.length ? [reasonOf('root-dirty', { paths: files })] : [];
+}
+
+/**
+ * 옮길 커밋에서 없어지는데 그 자리에 빈 폴더가 아닌 것이 있는 하위 모듈이다. 그 자리나 위아래에 다른 것이 오면 Git은 하위 모듈의 새 파일·무시되는 파일과 폴더 안의
+ * 저장소를 확인하지 않고 지울 수 있다. Windows에서는 junction 너머의 파일도 지운다. 무엇이 오는지에 따라 나누지 않고 모두 보류한다. 이름이 UTF-8이 아니면 폴더를 확인할 수 없어 함께 보류한다.
+ */
+function droppedSubmodules(project, from, to) {
+  const result = spawnGit(project, ['diff-tree', '-r', '-z', '--raw', '--no-renames', '--ignore-submodules=none', from, to], undefined, gitTimeout);
+  if (result.error || result.status !== 0) throw fail('git-error');
+  const fields = result.stdout.toString('utf8').split('\0'), kept = [];
+  for (let index = 0; index + 1 < fields.length; index += 2) {
+    const [before, after] = fields[index].slice(1).split(' '), file = fields[index + 1], folder = path.join(project, file);
+    if (before !== '160000' || after === '160000') continue;
+    const stat = lstat(folder), clear = !stat || (stat.isDirectory() && fs.readdirSync(folder).length === 0);
+    if (!clear || file.includes('\ufffd')) kept.push(file);
+  }
+  return kept.length ? [reasonOf('submodule-files', { paths: kept })] : [];
+}
+
+/** 종료 순서 1: 루트의 몫이 끝났는지와 지금 바꿀 수 있는지다. 쓰지 않는다. */
+function assessRelease(ctx, batchId) {
+  const { project, control, memory, own } = ctx, { batch, space } = releaseSpace(ctx, batchId);
+  const view = assessRetention(project, control, { batchId, own, only: true });
+  if (!view || !view.ctx.registry.bytes.equals(ctx.registry.bytes)) throw blocked('changed');
+  const [row] = view.found.rows.filter(({ role }) => role === 'root');
+  const reasons = row.reasons.filter(code => code !== 'root').map(code => reasonOf(code));
+  const { baseRef } = batch, baseOid = commitOf(project, baseRef), head = commitOf(project, 'HEAD');
+  if (!baseOid || !head) throw blocked('base-changed');
+  if ([...view.ctx.promotions.values()].some(item => item.baseRef === baseRef && item.state === 'applying')) reasons.push(reasonOf('attempt-active'));
+  if (!containsCommit(project, head, baseOid)) reasons.push(reasonOf('extra-commit', { values: [space.branch] }));
+  reasons.push(...rootEdits(project), ...baseTaken(ctx, baseRef), ...droppedSubmodules(project, head, baseOid));
+  if (rootIntent(memory)) reasons.push(reasonOf('intent-unresolved'));
+  const active = activeKeys(memory);
+  if (!active || active.length) reasons.push(reasonOf('active-task', { keys: active ?? [] }));
+  const tasks = orderedTasks(space).map(({ key }) => {
+    const receipts = view.ctx.receipts.filter(item => item.batchId === batchId && sameTask(item.task, key));
+    const { resultId = null, commitOid = null } = receipts.length ? latestReceipt(receipts) : {};
+    return { key: taskKeyOf(key), resultId, commitOid };
+  });
+  const found = { batchId, branch: space.branch, head, baseRef, baseOid, tasks };
+  return { view, space, found, reasons, fingerprint: releaseHash(ctx, found) };
+}
+
+/** 종료 기록과, 바꿀 때 루트 공간의 state·함께 쓸 파일을 journal 하나로 쓴다. */
+function settleRelease(ctx, state, reasons, spaceState, files = []) {
+  const { record } = ctx;
+  Object.assign(record, { state, reasons: reasons.map(cappedReason) });
+  if (spaceState) {
+    const batch = ctx.registry.value.batches.find(({ batchId }) => batchId === record.batchId);
+    const value = withStates(ctx.registry.value, record.batchId, new Map([[batch.spaces.findIndex(({ role }) => role === 'root'), spaceState]]));
+    files = [...files, { path: provisionTarget, before: digest(ctx.registry.bytes), bytes: Buffer.from(JSON.stringify(value, null, 2) + '\n') }];
+  }
+  saveRemoval(ctx, files);
+  if (spaceState) ctx.registry = readRegistry(ctx.control);
+}
+
+/** 전환 직전과 전환이 끝나지 않은 뒤에 보는 조건이다. partial은 멈춘 Git이 남겼을 수 있는 것(잠금과 추적 변경)만 있는지다. */
+function switchIssues(ctx) {
+  const { project, record } = ctx, { gitDir, commonDir } = gitLocation(project);
+  const marks = [...unfinishedMarks.map(name => path.join(gitDir, name)), path.join(gitDir, 'HEAD.lock'), path.join(commonDir, record.baseRef + '.lock')]
+    .filter(presentOrUnknown);
+  const left = [...marks.length ? [reasonOf('git-busy', { paths: marks })] : [], ...rootEdits(project)];
+  const others = [...baseTaken(ctx, record.baseRef), ...droppedSubmodules(project, record.head, record.baseOid)];
+  if (readSession(ctx.control)) others.push(reasonOf('session-active'));
+  if (commitOf(project, 'HEAD') !== record.head) others.push(reasonOf('branch-changed', { values: [record.branch] }));
+  if (commitOf(project, record.baseRef) !== record.baseOid) others.push(reasonOf('base-changed', { values: [record.baseRef.slice(headsRef.length)] }));
+  return { partial: left.length > 0, reasons: [...left, ...others] };
+}
+
+/** 종료 순서 4~5: 루트를 기준 브랜치로 바꾸고 실제 브랜치로 끝을 정한다. resumed는 앞 실행이 releasing으로 적고 멈춘 요청이다. */
+function switchRoot(ctx, resumed) {
+  const { project, record } = ctx, base = record.baseRef.slice(headsRef.length);
+  /** 루트가 기준 브랜치에 있으면 마친다. 작업 브랜치도 아니면 되돌리지 않고 남긴다. 작업 브랜치에 있으면 null이다. */
+  const settled = () => {
+    const branch = currentBranch(project);
+    // Git은 파일을 모두 옮긴 뒤에 HEAD를 바꾼다. 기준 브랜치에 있으면 전환은 끝난 것이고, 그 뒤의 변경은 사용자의 것이다.
+    if (branch === base && containsCommit(project, record.head, 'HEAD')) return finishRelease(ctx);
+    if (branch === record.branch) return null;
+    settleRelease(ctx, 'releasing', [reasonOf(branch === base ? 'base-changed' : 'branch-changed', { values: [branch ?? 'HEAD'] })]);
+    return 'unfinished';
+  };
+  /** 작업 브랜치에 그대로 있다. 멈춘 Git이 남겼을 수 있는 변경이 있으면 releasing을 남기고, 아니면 참여 중으로 되돌린다. */
+  const kept = (called, { partial, reasons }) => {
+    const stay = called && partial;
+    settleRelease(ctx, stay ? 'releasing' : 'held', reasons, stay ? null : 'prepared');
+    return stay ? 'unfinished' : 'held';
+  };
+  const before = settled();
+  if (before) return before;
+  const issues = switchIssues(ctx);
+  if (issues.reasons.length) return kept(resumed, issues);
+  checkOwn(ctx.own);
+  ctx.step('switching');
+  // 무시되는 파일도 덮지 않게 한다. 기본값은 묻지 않고 덮는다. 하위 모듈 안에는 이 보호가 닿지 않으므로 사용자 설정과 관계없이 옮기지 않는다.
+  gitWrite(project, ['switch', '--quiet', '--no-guess', '--no-overwrite-ignore', '--no-recurse-submodules', base]);
+  ctx.step('git-done');
+  const after = settled();
+  if (after) return after;
+  const left = switchIssues(ctx);
+  const inWay = changedPaths(project, record.head, record.baseOid, '--diff-filter=A').filter(file => presentOrUnknown(path.join(project, file)));
+  return kept(true, left.reasons.length ? left : { partial: false, reasons: [reasonOf('switch-refused', { paths: inWay })] });
+}
+
+/** 참여를 끝낸 상태와 history를 함께 쓴다. */
+function finishRelease(ctx) {
+  const { record } = ctx, base = record.baseRef.slice(headsRef.length);
+  const { plan, file } = planRemovalHistory(ctx, [
+    `- What / Why: 맡은 Task ${record.tasks.length}개를 모두 반영한 루트를 ${record.branch}에서 ${base}(으)로 되돌리고 배정 참여를 끝냈다`,
+    `- Commit: 없음(브랜치 전환만). 작업 브랜치 ${record.head}, 기준 브랜치 ${record.baseOid}`,
+    '- Environment: 로컬 관리 루트',
+    '- Verification: 결과 수집·통합·기준 브랜치 반영과 전환 뒤의 브랜치를 확인했다',
+    `- Request / Approval: ${record.approval.checkedAt} · ${record.approval.evidence}`,
+    `- Related: 배정 ${record.batchId} · Operation ${ctx.operationId}`,
+    '- Status: 완료',
+  ], 'activity-change-root-release');
+  record.history = plan.record;
+  settleRelease(ctx, 'released', [], 'released', [file]);
+  ctx.step('finished');
+  return 'released';
+}
+
+/**
+ * 맡은 Task를 모두 반영한 루트를 기준 브랜치로 되돌리고 배정 참여를 끝낸다(worktrees.md의 Root Release). 승인이 없으면 확인만 한다. 중단되면 같은
+ * 요청 파일로 실제 브랜치부터 확인하고 이어 간다.
+ * @param {string[]} args ['release', 관리 루트 절대 경로, 요청 파일 절대 경로]
+ * @param {{onStep?:(name:string, detail?:object)=>void}} [hooks] 테스트가 단계 경계에서 중단하거나 변경을 만들려고 넘기는 콜백이다.
+ */
+export function releaseRoot(args, hooks = {}) {
+  const ctx = { step: (name, detail) => hooks.onStep?.(name, detail), phase: 'checking', own: null, now: new Date(), record: null, saved: null,
+    journalKind: 'release', journalTargets: releaseTarget, recordFolder: 'releases', readSaved: readRelease };
+  let shownRelease = null;
+  const finish = (status, { reason = null, operation = null, reasons = [] } = {}) => ({
+    exit: ['ready', 'released'].includes(status) ? 0 : status === 'error' ? 2 : 1,
+    result: { status, reason, operation, generation: ctx.registry?.value.generation ?? null, record: ctx.record?.history ?? null, release: shownRelease,
+      reasons: reasons.map(cappedReason) } });
+  const show = ({ batchId, branch, head, baseRef, baseOid, tasks }, fingerprint) => {
+    shownRelease = { batchId, path: ctx.project, branch, head, base: baseRef.slice(headsRef.length), baseOid, tasks, fingerprint };
+  };
+  const unlock = () => {
+    ctx.step('releasing');
+    release(ctx.own);
+    ctx.phase = 'released';
+  };
+  try {
+    if (analysisUsage(args, 'release')) throw broken('usage');
+    const project = projectPath(args[1]), request = readReleaseRequest(args[2]), control = controlFolder(project);
+    if (!control) throw blocked('not-managed');
+    const { exit, result: { mode, rootId, reason } } = inspect(['inspect', project]);
+    if (exit !== 0) throw exit === 1 ? blocked(reason) : broken(reason);
+    if (mode !== 'root') throw blocked('not-root');
+    if (rootId !== request.rootId) throw blocked('root-mismatch');
+    const { operationId, batchId, approval } = request;
+    ctx.registry = readRegistry(control);
+    Object.assign(ctx, { project, memory: path.dirname(control), control, rootId, operationId,
+      request: { operationId, workspaceId: rootId, generation: ctx.registry.value.generation } });
+    if (!approval) {
+      const { found, reasons, fingerprint } = assessRelease(ctx, batchId);
+      show(found, reasons.length ? null : fingerprint);
+      return finish(reasons.length ? 'held' : 'ready', { reasons });
+    }
+    const same = () => {
+      if (ctx.record && (ctx.record.batchId !== batchId || hashOf(ctx.record.approval) !== hashOf(approvalOf(approval)))) throw blocked('request-mismatch');
+    };
+    /** 앞 실행이 끝낸 요청이면 그 결과다. */
+    const settled = () => {
+      if (ctx.record?.state !== 'released') return null;
+      show(ctx.record, approval.fingerprint);
+      if (ctx.own) unlock();
+      return finish('released');
+    };
+    const started = () => ctx.record?.state === 'releasing';
+    /** 승인한 확인 결과와 지금이 같을 때만 시작한다. */
+    const check = () => {
+      const seen = assessRelease(ctx, batchId), { batches } = ctx.registry.value, batch = batches.find(item => item.batchId === batchId);
+      show(seen.found, null);
+      if (seen.reasons.length) return { reasons: seen.reasons };
+      // 배정·자동 정리·반영의 승인은 참여 종료의 승인이 아니다.
+      const reused = [...batches.flatMap(item => [item.approval, ...item.spaces.map(space => space.cleanupApproval)]),
+        ...[...seen.view.ctx.promotions.values()].map(item => item.approval)].some(item => item?.evidence === approval.evidence);
+      if (reused || approval.fingerprint !== seen.fingerprint || Date.parse(approval.checkedAt) < Date.parse(batch.approval.checkedAt)) {
+        return { reasons: [reasonOf('approval-mismatch')] };
+      }
+      return seen;
+    };
+    loadRemoval(ctx);
+    same();
+    if (readContended(path.join(control, 'writer.lock'), lockKeys)?.operationId === operationId || endedMarkers(control, operationId).length > 0) {
+      lockRemoval(ctx);
+      same();
+    }
+    const before = settled();
+    if (before) return before;
+    if (!started()) {
+      const first = check();
+      if (first.reasons.length) {
+        if (ctx.own) unlock();
+        return finish('held', { reasons: first.reasons });
+      }
+    }
+    ctx.step('matched');
+    if (!ctx.own) {
+      lockRemoval(ctx);
+      // 잠금을 기다리는 사이 같은 요청의 다른 실행이 끝냈을 수 있다. 여기부터는 잠금 뒤에 읽은 기록으로만 정한다.
+      same();
+      const meanwhile = settled();
+      if (meanwhile) return meanwhile;
+    }
+    const resumed = started();
+    if (resumed) {
+      const space = ctx.registry.value.batches.find(item => item.batchId === batchId).spaces.find(({ role }) => role === 'root');
+      if (space?.state !== 'releasing' || space.branch !== ctx.record.branch) throw blocked('release-unreadable');
+    } else {
+      retentionControl(control, rootId, retentionWatch(), 'root', ctx.own);
+      const seen = check();
+      if (seen.reasons.length) {
+        unlock();
+        return finish('held', { reasons: seen.reasons });
+      }
+      const startedAt = stampOf(ctx.now);
+      ctx.record = { version: 1, operationId, ...seen.found, approval: approvalOf(approval), state: 'releasing', reasons: [], history: null,
+        startedAt, updatedAt: startedAt };
+      settleRelease(ctx, 'releasing', [], 'releasing', resultCopies(ctx, seen.view, seen.space));
+      ctx.step('begun');
+    }
+    show(ctx.record, approval.fingerprint);
+    const status = switchRoot(ctx, resumed);
+    unlock();
+    if (status !== 'released') return finish(status, { reasons: ctx.record.reasons });
+    // 전환은 끝났지만 Git이 지우지 못한 파일 등이 남았으면 함께 알린다. 읽지 못해도 종료한 결과는 그대로다.
+    const files = uncommittedPaths(project, rootStatusArgs) ?? [];
+    return finish(status, { reasons: files.length ? [reasonOf('root-dirty', { paths: files })] : [] });
+  } catch (caught) {
+    // 넘겨받은 것은 중단된 앞 실행을 지키던 잠금이다. 내용이나 명령이 다른 요청으로 풀지 않는다. 원래 요청이 다시 넘겨받는다.
+    if (ctx.own?.takeover && caught instanceof Outcome && caught.reason === 'request-mismatch') {
+      leave(ctx.own);
+      ctx.phase = 'released';
+    }
+    const { status, ...rest } = stoppedRemoval(ctx, caught);
+    return finish(status, rest);
   }
 }
 
@@ -10890,7 +11221,7 @@ const invoked = (() => {
 })();
 if (invoked) {
   const args = process.argv.slice(2);
-  const commands = { write, status, propose, impact, assign, provision, readiness, result, 'result-status': resultStatus, collect, integrate, promote, progress, preview, remove };
+  const commands = { write, status, propose, impact, assign, provision, readiness, result, 'result-status': resultStatus, collect, integrate, promote, progress, preview, remove, release: releaseRoot };
   const { exit, result: output } = (Object.hasOwn(commands, args[0]) ? commands[args[0]] : inspect)(args);
   process.stdout.write(JSON.stringify(output) + '\n');
   process.exitCode = exit;

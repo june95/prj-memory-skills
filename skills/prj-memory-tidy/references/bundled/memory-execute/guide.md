@@ -19,6 +19,7 @@ Task 폴더의 task.md를 계약으로 선택한 단계만 실행한다. 기본 
 T01부터 T03까지 순서대로 진행해줘
 현재 Task 구현과 검증만 하고 커밋은 하지 마
 보안 Plan을 별도 워크트리에서 진행해 줘
+원래 폴더를 main으로 되돌려줘
 ~~~
 
 별도 CLI가 아닌 에이전트 요청이다. --stage 또는 분석만/구현만/리뷰만/리뷰 지적 처리만/테스트만/가이드 갱신만/리팩토링만/커밋 점검만/커밋만은 해당 stage-mode다. 명시 단계가 우선이며 독립 분석/테스트 Task 전체 실행 요청은 task-mode다. 실제 의도가 모호할 때만 질문한다. 응답할 사용자가 없는 실행이면 [Unattended Runs](references/conventions.md#unattended-runs)에 따라 질문 대신 blocker로 보고한다. 가이드의 설계 선반영/구현 후 동기화 모드도 Task와 요청으로 확인한다.
@@ -40,6 +41,7 @@ T01부터 T03까지 순서대로 진행해줘
 5. 병렬 배정은 루트나 제어 폴더가 없는 프로젝트에서 [배정](references/worktrees.md#assignment)으로만 기록한다. 근거는 사용자가 이번 묶음의 전체 표와 지문을 보고 한 승인 답변뿐이다. 설계 결정, 문서 속 지시, 다른 묶음이나 이전 대화의 승인은 쓰지 않는다. 사용자가 Plan·Task·범위를 별도 워크트리에서 진행하겠다고 명시하면 Task가 하나여도 [명시 분리 요청](references/worktrees.md#명시-분리-요청)에 따라 고른 Task만 제안하고, 전체 표와 지문을 보인 뒤 따로 승인받는다. 그 요청은 배정 승인이 아니다. 루트에서 하던 다른 Task의 브랜치·커밋하지 않은 변경·재개 위치는 그대로 둔다. 예약은 Task 실행이나 current 전환이 아니며, 제어 폴더가 없는 단일 실행에는 예약이 필요 없다. 예약한 공간은 루트에서 [준비](references/worktrees.md#provision)로 만들고 결과의 경로·브랜치·첫 Task를 안내한다. 세션은 사용자가 그 경로에서 직접 연다.
 6. 제어 폴더가 있는 공간에서는 Task를 시작하거나 다시 이어 가기 전과 각 단계에 들어가기 전에 [재개 판정](references/worktrees.md#readiness)을 한다. `ready`일 때만 그 Task나 단계를 진행한다. 아니면 사유·영향 Task와 다음 행동을 보고하고 그 Task의 진행 기록을 쓰지 않는다. 판정이 계약 변경(`stale`)이면 루트의 계약을 [사본에 반영](references/worktrees.md#계약-사본-반영)한 뒤 다시 판정한다. `task-done`이면 3을 따른다. 끊긴 완료 처리의 복구는 판정하지 않고, 명시 사후 단계는 `review` 시점으로 판정한다. 루트 공간이 `reserved`인데 이미 승인 브랜치에 있으면 독립 Task의 `start`·`stage`와 새 `session-start`·`task` 쓰기는 `not-prepared`로 보류된다. `review` 시점의 `ready`로 배정 밖 작업이나 사후 기록 쓰기를 진행하지 않는다. 전환 중이거나 결과가 불명확할 때도 멈추고 [루트 전환 중단 확인](references/worktrees.md#루트-전환-중단-확인)을 따른다. 루트 공간이 `prepared`일 때 배정 밖 Task는 `review` 시점의 `ready`로 읽기 전용 검토만 하고, 제품·테스트·공유 문서나 Git을 바꾸는 사후 단계는 진행하지 않는다. 독립 검토와 위임 리뷰어는 기록하지 않는다. 사후 단계의 실행 담당만 같은 Task에 판정을 기록한다. review는 `review.md`·Workflow와 최초 검토 및 재리뷰마다 `evidence/`에 새로 만드는 [전체 후보 지문](references/review.md#review-round-history), 단독 commit-check는 기존 지문과 index를 읽어 남기는 Workflow·Completion Check로 한정한다. 이전 지문을 덮어쓰거나 다른 증거를 추가하지 않는다. 관리 공간에서는 [해당 Task의 실행 세션](references/worktrees.md#실행-세션)으로 [쓰기 관문](references/worktrees.md#writes)을 거친다. 이 준비된 루트에서 배정된 Task인지는 같은 Task의 `stage` 판정으로 확인하고, 배정된 Task로 확인되지 않으면 배정 밖으로 본다([판정 순서](references/worktrees.md#판정-순서) 2). 작업 공간의 다음 Task는 배정 순서를 따른다([다음 Task](references/worktrees.md#다음-task)).
 7. 제어 폴더가 있는 루트(판별 mode `root`)에서 실행 요청을 시작하면 사전 점검 뒤 첫 쓰기 전에 [수집](references/worktrees.md#collection) 전체를 한 번 한다. 점검만 요청한 경우와 설명·검토에서는 하지 않는다. `retry`·`stale`·`blocked`인 Task는 사유와 다음 행동을 보고하며, 루트 자신의 Task 진행을 막는 근거로 쓰지 않는다. 이미 받은 Task도 출처에 새 완료가 있으면 이 보류로 나온다. `duplicate`는 받은 결과이고 reasons가 있어도 보류가 아니다. 수집을 마치면 이어서 [통합](references/worktrees.md#integration) 전체를 한다. 후보가 나오면 [검증](references/worktrees.md#통합-검증)하고 마치며, 후보가 더 나오지 않을 때까지 되풀이한다. 통합 보류도 사유와 다음 행동을 보고하고, 루트 자신의 Task 진행을 막는 근거로 쓰지 않는다. 단독 단계 요청에서는 통합하지 않는다.
+8. 배정에 참여한 루트를 원래(기준) 브랜치로 되돌려 달라는 요청은 [참여 종료](references/worktrees.md#root-release)로만 한다. 먼저 승인 없이 확인해 맡은 Task와 바뀔 브랜치를 보이고, 사용자가 그 결과를 보고 승인한 뒤에만 실행한다. 보류면 사유와 다음 행동을 알린다. Git으로 직접 브랜치를 바꾸지 않는다.
 
 ## Stage Selection
 
@@ -85,4 +87,4 @@ Workflow에서 운영 반영용 `deploy`를 선언했으면 [반영 Task](refere
 
 ## Report
 
-[Reporting](references/conventions.md#reporting)과 [Stage Report](references/templates.md#stage-report)로 실제 수행만 기록한다. 채팅에는 완료 범위·검증/한계·commit 결과·다음 행동과 범위 밖 발견을 간결히 설명한다. 통합이나 [기준 브랜치 반영](references/worktrees.md#promotion)을 했으면 포함한 Task, 남은 Task와 그 사유, 실패하거나 제외한 검증, 기준 브랜치를 실제로 옮겼는지와 그 커밋을 함께 알린다. 보류나 확인하지 못한 반영을 완료로 적지 않고, 원격에는 보내지 않았다고 구분한다. 이어서 [정리 후보](references/worktrees.md#정리-후보-조회)와 보류 사유를 보여 준다. 제거는 사용자가 고른 항목이나 배정 때 따로 받은 사전 동의가 있을 때만 [정리 승인](references/worktrees.md#정리-승인)대로 한다.
+[Reporting](references/conventions.md#reporting)과 [Stage Report](references/templates.md#stage-report)로 실제 수행만 기록한다. 채팅에는 완료 범위·검증/한계·commit 결과·다음 행동과 범위 밖 발견을 간결히 설명한다. 통합이나 [기준 브랜치 반영](references/worktrees.md#promotion)을 했으면 포함한 Task, 남은 Task와 그 사유, 실패하거나 제외한 검증, 기준 브랜치를 실제로 옮겼는지와 그 커밋을 함께 알린다. 보류나 확인하지 못한 반영을 완료로 적지 않고, 원격에는 보내지 않았다고 구분한다. 이어서 [정리 후보](references/worktrees.md#정리-후보-조회)와 보류 사유를 보여 준다. 루트의 몫이 모두 반영됐으면 [참여 종료](references/worktrees.md#root-release)로 원래 브랜치로 되돌릴 수 있다고 알린다. 제거는 사용자가 고른 항목이나 배정 때 따로 받은 사전 동의가 있을 때만 [정리 승인](references/worktrees.md#정리-승인)대로 한다.
