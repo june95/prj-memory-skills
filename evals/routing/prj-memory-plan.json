@@ -11,6 +11,9 @@
       },
       {
         "prompt": "Extend the existing plan with a new phase for the reporting work."
+      },
+      {
+        "prompt": "Extend the plan with a proposal of which tasks can run in parallel worktrees."
       }
     ],
     "negative": [
@@ -31,6 +34,9 @@
       },
       {
         "prompt": "이 요구사항을 독립적으로 끝낼 수 있는 작업 단위로 쪼개서 계획 문서를 만들어 줘."
+      },
+      {
+        "prompt": "이 계획에서 나란히 할 수 있는 작업을 나눠서 제안해 줘."
       }
     ],
     "negative": [

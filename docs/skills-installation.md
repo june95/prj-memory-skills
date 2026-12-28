@@ -89,6 +89,23 @@ claude plugin uninstall grill-us@grill-us --scope user
 
 위 identity와 scope로 설치했던 사용자만 직접 실행한다. 다른 scope/사본은 먼저 설치 목록과 경로를 확인한다. marketplace 전체 제거·cache 강제 삭제·기존 세션 종료는 요구하지 않는다. 옛 이름은 `$grill-us:memory-explain` / `/grill-us:memory-explain`, 새 이름은 `$prj-memory-explain` / `/prj-memory-explain`이다. 마지막 안내용 plugin 릴리스를 추가하지 않는다.
 
+## 병렬 작업에 필요한 스킬
+
+작업 폴더를 나눠 [여러 작업을 나란히 진행](../README.md#여러-작업을-나란히-진행하기)할 때 새로 설치할 스킬은 없다. 쓰는 단계의 스킬만 있으면 된다.
+
+| 하려는 일 | 스킬 |
+| :--- | :--- |
+| 나란히 할 수 있는 작업의 제안 | `prj-memory-plan` |
+| 배정과 폴더 준비, 각 폴더의 작업, 결과 모으기·통합·기준 브랜치 반영 | `prj-memory-execute` |
+| 두 진행률과 멈춘 이유 확인 | `prj-memory-explain` |
+| 끝난 작업 폴더 정리 | `prj-memory-tidy` |
+| 새 Task 등록과 배정한 작업에 주는 영향 확인 | `prj-memory-intake` |
+| 작업 폴더의 변경 검토 | `prj-memory-review` |
+
+- 스킬마다 필요한 안내와 도우미가 들어 있어 하나만 설치해도 그 단계의 일을 할 수 있다. 실행에는 Node.js와 Git이 필요하다.
+- 프로젝트 범위로 설치했다면 새 작업 폴더에서도 스킬이 보이는지 확인한다. Git으로 추적하지 않는 스킬 폴더는 새 worktree에 복사되지 않는다. 이때는 전역(`-g`) 설치본을 쓴다. 작업 폴더에 따로 설치하면 추적하지 않는 파일이 남아 나중에 폴더 정리가 보류될 수 있다.
+- 이미 쓰던 `.memory`는 옮기거나 바꾸지 않아도 된다. 병렬 배정을 승인하기 전에는 관리 폴더를 만들지 않는다. `.memory`를 Git으로 추적하는 프로젝트에서는 병렬 배정을 할 수 없고, 한 폴더에서 진행하는 방식은 그대로 쓴다.
+
 ## 다른 스킬과 함께 쓸 때
 
 Claude Code와 Codex는 설치된 스킬의 description을 보고 요청마다 스킬을 스스로 고른다. 역할이 비슷한 스킬이 함께 있으면 의도와 다른 스킬이 켜지거나 여러 스킬이 함께 켜질 수 있다.
@@ -116,4 +133,4 @@ Claude Code와 Codex는 설치된 스킬의 description을 보고 요청마다 �
 
 ### 로컬 배포 검사
 
-공개 항목은 [배포 계약](skills-distribution.md#원본과-public-이름)에 따라 생성한다. 개발 원본과 CodeBurn은 기본 검색에서 숨긴다. `internal` 표시는 접근 제어 기능이 아니다. `node scripts/validate-skills.mjs`의 로컬 회귀 검사는 고정 버전의 skills CLI로 격리된 환경에서 설치 파일을 대조한다. 실제 GitHub 주소에서 설치한 결과와 각 호스트의 실행 동작은 별도로 검증한다.
+공개 항목은 [배포 계약](skills-distribution.md#원본과-public-이름)에 따라 생성한다. 개발 원본과 CodeBurn은 기본 검색에서 숨긴다. `internal` 표시는 접근 제어 기능이 아니다. `node scripts/validate-skills.mjs`의 로컬 회귀 검사는 고정 버전의 skills CLI로 격리된 환경에서 설치 파일을 대조한다. 병렬 작업에 쓰는 여섯 스킬은 하나씩 따로 복사한 상태에서 링크와 도우미 실행도 확인한다. 실제 GitHub 주소에서 설치한 결과와 각 호스트의 실행 동작은 별도로 검증한다.

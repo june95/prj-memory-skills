@@ -18,6 +18,9 @@
       {
         "prompt": "Run a read-only preflight of the current task and its commit intent before resuming.",
         "top_k": 1
+      },
+      {
+        "prompt": "Resume the next assigned task in this worktree."
       }
     ],
     "negative": [
@@ -42,6 +45,9 @@
       },
       {
         "prompt": "P01-T02 테스트 단계만 실행하고 결과를 기록해 줘."
+      },
+      {
+        "prompt": "이 작업 폴더에 배정된 다음 작업 진행해."
       }
     ],
     "negative": [

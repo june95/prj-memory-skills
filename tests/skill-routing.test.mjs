@@ -178,9 +178,17 @@ function loadCases() {
   return files.map(file => ({ file, data: JSON.parse(fs.readFileSync(path.join(casesRoot, file), 'utf8')) }));
 }
 
+/** 선택 사례 파일이 없는 공개 스킬과 공개 스킬이 아닌 사례 파일이다. */
+function caseListIssues(files) {
+  const listed = files.map(file => path.basename(file, '.json'));
+  return [...names.filter(name => !listed.includes(name)).map(name => '사례 없음: ' + name), ...listed.filter(name => !names.includes(name)).map(name => '모르는 스킬: ' + name)];
+}
+
 test('routing case files exist for all public skills and are well-formed', () => {
-  const cases = loadCases();
-  assert.deepEqual(cases.map(item => path.basename(item.file, '.json')), [...names].sort());
+  const cases = loadCases(), files = cases.map(item => item.file);
+  assert.deepEqual(caseListIssues(files), []);
+  assert.deepEqual(caseListIssues(files.filter(file => file !== 'prj-memory-tidy.json')), ['사례 없음: prj-memory-tidy']);
+  assert.deepEqual(caseListIssues([...files, 'prj-unknown.json']), ['모르는 스킬: prj-unknown']);
   for (const { file, data } of cases) {
     assert.deepEqual(caseErrors(data, file, names), [], file);
     assert(isObject(data.measure), file + ' measure 블록 필요');

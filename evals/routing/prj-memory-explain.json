@@ -19,6 +19,9 @@
       {
         "prompt": "Compare the installed skill versions with the published files and report differences without updating anything.",
         "top_k": 1
+      },
+      {
+        "prompt": "Explain how many parallel tasks are completed and how much of their code is integrated."
       }
     ],
     "negative": [
@@ -43,6 +46,9 @@
       },
       {
         "prompt": "지금까지 진행 상황이랑 계획 대비 실제 결과를 비교해서 알려줘."
+      },
+      {
+        "prompt": "병렬로 진행 중인 작업의 완료율과 코드 통합률을 알려줘."
       }
     ],
     "negative": [

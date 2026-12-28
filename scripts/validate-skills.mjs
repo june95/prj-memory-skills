@@ -310,6 +310,12 @@ export function extractMarkdownAnchors(text) {
 
 export function checkLinks(root, files) {
   const out = result();
+  // 한 번의 검사에서 여러 링크가 가리키는 문서는 제목 색인을 한 번만 만든다. 검사하는 동안 파일은 바뀌지 않는다.
+  const indexes = new Map();
+  function anchorsOf(file) {
+    if (!indexes.has(file)) indexes.set(file, markdownAnchorIndex(fs.readFileSync(file, 'utf8')));
+    return indexes.get(file);
+  }
   for (const file of files) {
     const source = fs.readFileSync(file, 'utf8');
     const { fences, outside } = readFences(source);
@@ -360,7 +366,7 @@ export function checkLinks(root, files) {
       else if (!/\.md$/i.test(absolute)) {
         diagnostic(out, 'links', file, line, 'Markdown 외 fragment 제외: ' + target, 'info');
       } else {
-        const index = markdownAnchorIndex(fs.readFileSync(absolute, 'utf8'));
+        const index = anchorsOf(absolute);
         if (index.anchors.has(fragment)) out.checked++;
         else if (index.uncertain) diagnostic(out, 'links', file, line, '지원 밖 HTML/제목 구문으로 fragment 판단 제외: ' + target, 'info');
         else { out.checked++; diagnostic(out, 'links', file, line, 'Markdown anchor 없음: ' + target); }
@@ -1144,21 +1150,52 @@ export function checkGitCases({ commitCheckText, resumeText } = {}) {
   return out;
 }
 
+/** 전체 검사가 실행하는 회귀다. tests/의 다른 시험 파일은 manualSuites에 이유와 함께 있어야 한다. */
+export const regressionSuites = ['validate-skills', 'build-skills', 'repository-skills', 'skills-install', 'skill-routing',
+  // 스킬 검사기의 오프라인 회귀(가짜 원격·OS 응답)다.
+  'skill-audit-core', 'skill-audit-rules', 'skill-audit-github', 'skill-audit-installed', 'skill-audit-windows', 'skill-audit-delivery',
+  // 병렬 작업의 단계별 회귀와 전체 흐름이다. 임시 저장소에서만 워크트리를 만든다.
+  'worktree-identity', 'worktree-writes', 'worktree-proposal', 'worktree-assignment', 'worktree-provision', 'worktree-resume',
+  'worktree-completion', 'worktree-sync', 'worktree-integration', 'worktree-promotion', 'worktree-progress', 'worktree-preview',
+  'worktree-cleanup', 'worktree-flow'];
+/** 필요할 때 따로 실행하는 시험이다. */
+export const manualSuites = ['behavior-eval', 'release-tester-manual'];
+
+/**
+ * 차례로 실행할 두 묶음이다. 실제 설치 시험은 자체 시간 제한이 있어,
+ * 오래 걸리는 병렬 작업 시험과 동시에 돌리면 부하 때문에 제한을 넘는다.
+ */
+export const suiteGroups = [regressionSuites.filter(name => !name.startsWith('worktree-')), regressionSuites.filter(name => name.startsWith('worktree-'))];
+
+// 묶음마다 적용한다.
+const suiteTimeout = 4 * 60 * 60 * 1000;
+
+/** 시험 파일과 두 목록을 대조해 어느 목록에도 없는 파일, 파일이 없는 이름, 두 번 적힌 이름을 돌려준다. */
+export function suiteListIssues(files, listed = regressionSuites, manual = manualSuites) {
+  const names = files.filter(file => file.endsWith('.test.mjs')).map(file => file.slice(0, -'.test.mjs'.length)), all = [...listed, ...manual];
+  return [
+    ...names.filter(name => !all.includes(name)).map(name => '목록에 없는 시험 파일: ' + name),
+    ...[...new Set(all)].filter(name => !names.includes(name)).map(name => '시험 파일이 없는 이름: ' + name),
+    ...[...new Set(all.filter((name, index) => all.indexOf(name) !== index))].map(name => '두 번 적힌 이름: ' + name),
+  ];
+}
+
 export function main({ root = projectRoot, runRegressionTests = true } = {}) {
   const [major, minor] = process.versions.node.split('.').map(Number);
   if (major < 22 || (major === 22 && minor < 20)) { console.error('Node.js 22.20.0 이상 필요 (skills CLI 통합 검사 포함)'); return 1; }
   root = path.resolve(root);
   let failed = false;
   if (runRegressionTests) {
-    const suite = spawnSync(process.execPath, ['--test', ...['validate-skills', 'build-skills', 'repository-skills', 'skills-install', 'skill-routing',
-      // 스킬 검사기의 오프라인 회귀(가짜 원격·OS 응답)다.
-      'skill-audit-core', 'skill-audit-rules', 'skill-audit-github', 'skill-audit-installed', 'skill-audit-windows', 'skill-audit-delivery']
-      .map(name => path.join(projectRoot, 'tests', name + '.test.mjs'))],
-      // 독립 문서/checkout 소유권과 실제 npx 통합 검사를 포함한다. native 모델 호출은 별도 수동 gate다.
-      { cwd: projectRoot, encoding: 'utf8', timeout: 900000, maxBuffer: 8 * 1024 * 1024 });
-    process.stdout.write(suite.stdout || '');
-    if (suite.error || suite.status !== 0) {
-      console.error(suite.error?.message || suite.stderr || '회귀 검사 실패'); failed = true;
+    for (const issue of suiteListIssues(fs.readdirSync(path.join(projectRoot, 'tests')))) { console.error('FAIL: ' + issue); failed = true; }
+    // 앞 묶음이 실패해도 뒤 묶음을 실행해 모든 실패를 한 번에 보여 준다.
+    for (const group of suiteGroups) {
+      const suite = spawnSync(process.execPath, ['--test', ...group.map(name => path.join(projectRoot, 'tests', name + '.test.mjs'))],
+        // 독립 문서/checkout 소유권과 실제 npx 통합 검사를 포함한다. native 모델 호출은 별도 수동 gate다.
+        // 오래 걸리므로 출력을 모으지 않고 바로 보여 준다.
+        { cwd: projectRoot, stdio: ['ignore', 'inherit', 'inherit'], timeout: suiteTimeout });
+      if (suite.error || suite.status !== 0) {
+        console.error(suite.error?.message || '회귀 검사 실패'); failed = true;
+      }
     }
   }
   try {

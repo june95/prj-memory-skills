@@ -239,6 +239,40 @@ T01부터 T03까지 순서대로 진행해줘
 
 운영 반영이 필요한 변경은 구현 뒤에 별도 반영 Task를 둡니다. 대상 환경·승인 범위·반영할 커밋이나 산출물·롤백 경계를 정하고, 실제 반영 식별자를 확인한 뒤 후속 테스트에서 smoke를 검증합니다. 승인된 Task 밖 변경과 배포는 이력에 별도 활동으로 기록합니다. [운영 반영 Task](.agents/skills/memory-execute/references/conventions.md#deployment-task) · [활동 이력](.agents/skills/memory-execute/references/conventions.md#history)
 
+## 여러 작업을 나란히 진행하기
+
+서로 기다리지 않아도 되는 Task가 둘 이상이면 작업 폴더(Git worktree)를 나눠 동시에 진행할 수 있습니다. 나누지 않으면 지금까지처럼 한 폴더에서 한 Task씩 진행하며, 따로 준비하거나 옮길 기록은 없습니다.
+
+| 순서 | 요청할 스킬과 예 | 일어나는 일 | 사용자가 할 일 |
+| :--- | :--- | :--- | :--- |
+| 1. 제안 | `prj-memory-plan` "이 계획에서 나란히 할 수 있는 작업을 알려줘" | 함께 해도 되는 Task와 기다려야 하는 이유를 표로 보여 줍니다. 폴더나 브랜치는 만들지 않습니다. | 표를 확인합니다. |
+| 2. 배정 | `prj-memory-execute` "이 표대로 나눠서 진행할게" | 공간별 경로·브랜치·Task 순서와 확인용 지문을 담은 최종 표를 보여 줍니다. 승인하면 폴더를 만들고 필요한 기록을 넣습니다. | **최종 표를 승인합니다.** |
+| 3. 작업 | 각 폴더에서 `prj-memory-execute` "다음 진행해" | 그 폴더에 배정된 다음 Task 하나를 진행합니다. 완료하면 원래 폴더로 결과를 보내고, 코드는 통합 전용 브랜치에서 합쳐 검증합니다. | 안내받은 경로마다 Codex나 Claude Code를 **직접 엽니다.** 한 경로를 두 도구로 동시에 쓰지 않습니다. |
+| 4. 확인 | `prj-memory-explain` "병렬 작업이 얼마나 됐어?" | 작업 완료율과 코드 통합률, 멈춘 작업과 이유를 보여 줍니다. | 멈춘 작업의 다음 행동을 정합니다. |
+| 5. 반영 | 원래 폴더에서 `prj-memory-execute` "합친 결과를 main에 반영할 준비를 해줘" | 합친 코드 전체를 검증하고 포함·제외한 Task를 보여 줍니다. 승인하면 로컬 기준 브랜치에 반영합니다. | **검증 결과를 보고 반영을 승인합니다.** |
+| 6. 정리 | `prj-memory-tidy` "끝난 작업 폴더를 정리해줘" | 지워도 되는 폴더와 남겨야 하는 이유를 표로 보여 줍니다. 고른 폴더만 지우고 브랜치와 기록은 남깁니다. | **지울 폴더를 번호나 경로로 고릅니다.** |
+
+배정·기준 브랜치 반영·폴더 정리는 각각 따로 승인받습니다. 앞의 승인이 뒤의 승인을 대신하지 않습니다. 원격 push는 별도로 요청할 때만 합니다.
+
+**"다음 진행해"는 지금 연 폴더의 다음 Task 하나를 뜻합니다.** 같은 폴더에 이어서 할 Task가 있으면 원래 폴더가 앞 결과를 받기 전이어도 계속할 수 있습니다. 원래 폴더에서 말하면 아직 받지 못한 결과를 먼저 모으고 합친 다음, 그 폴더의 Task를 진행합니다.
+
+진행률은 두 숫자를 나란히 봅니다.
+
+~~~text
+작업 완료 2/4 (50.0%) · 코드 통합 1/3 (33.3%)
+~~~
+
+작업 완료율은 전체 Task 가운데 원래 폴더가 완료를 확인한 수입니다. 코드 통합률은 코드를 합쳐야 하는 Task 가운데 합친 뒤 검증까지 통과한 수입니다. 위 예에서 코드 변경이 없는 조사 Task는 통합률의 전체 수에서 빠집니다. 통합됐다고 기준 브랜치에 반영된 것은 아니며, 반영 여부는 Task별로 따로 표시합니다.
+
+| 이런 일이 생기면 | 이렇게 합니다 |
+| :--- | :--- |
+| 작업을 마쳤는데 원래 폴더에 결과가 없습니다. 전달 중 끊겼을 수도 있습니다. | 원래 폴더에서 `prj-memory-execute` "다음 진행해"라고 합니다. 진행할 Task가 없으면 "끝난 작업 결과를 모아줘"라고 합니다. 빠진 결과만 찾아 옮기고, 이미 받은 결과를 다시 완료로 세지 않습니다. |
+| 진행 중에 설계가 바뀌었습니다. | 원래 폴더에서 설계를 고칩니다. 영향을 받는 Task만 멈추고 나머지는 계속합니다. |
+| 합친 코드의 검증이 실패했습니다. | 그 Task만 보류하고 통합 브랜치에는 넣지 않습니다. 고친 뒤 다시 합칩니다. |
+| 정리 표에서 폴더가 보류로 나옵니다. | 옮기지 않은 파일이나 끝나지 않은 작업이 있는지 표의 사유를 확인합니다. 보류된 폴더는 지우지 않습니다. |
+
+Codex와 Claude Code는 같은 스킬 문서와 도우미, 같은 `.memory` 형식을 씁니다. 회귀 시험은 승인과 세션을 요청 파일과 별도 프로세스로 대신해, 임시 저장소에서 제안부터 정리까지 확인합니다. 두 도구의 실제 세션을 여러 폴더에 열어 끝까지 진행하는 동작은 아직 확인하지 않았습니다. 상세 규칙은 [Parallel Worktrees](.agents/skills/memory-execute/references/worktrees.md)에 있습니다.
+
 ## 저장 구조
 
 ~~~text
@@ -260,7 +294,8 @@ T01부터 T03까지 순서대로 진행해줘
 ├── history/YYYY-MM-DD.md
 ├── wiki/                              # 명시 수집한 문서 지식(memory-wiki)
 ├── captures/                          # 단독 실행한 UI 캡처 최종본(page-capture)
-└── project.md                         # 선택적 프로젝트 설정
+├── project.md                         # 선택적 프로젝트 설정
+└── worktrees/                         # 병렬 배정을 승인했을 때만 생기는 관리 기록(직접 고치지 않음)
 ~~~
 
 - task.md는 상세 계약·workflow·완료 조건의 정본입니다.
@@ -283,7 +318,7 @@ T01부터 T03까지 순서대로 진행해줘
 
 .memory는 기본적으로 Git 공유·백업되지 않습니다. 다른 PC에서 이어가려면 필요한 폴더를 별도 백업·복사합니다. 문서를 Git으로 공유할 경우 명시한 예외 범위와 실제 ignore 정책을 일치시키고, 기존 진행 정보를 공개 기록으로 넣을지 검토합니다.
 
-각 Git worktree의 작업 기록은 그 worktree의 정본입니다. 다른 worktree의 기록은 절대 경로와 브랜치를 확인한 뒤 읽기 전용으로 참조합니다. Git이 추적하는 기록은 시작 시 확인하고, 삭제·이동·변환 직전에도 보호 범위를 대조합니다. 공유 예외로 선언되지 않은 경로에는 사용자 방향이 정해질 때까지 그런 쓰기를 보류합니다. [worktree 작업공간](.agents/skills/memory-execute/references/project-profile.md#skill-installation-and-workspace) · [추적 기록 보호](.agents/skills/memory-execute/references/conventions.md#tracked-memory-guard)
+각 Git worktree의 작업 기록은 그 worktree의 정본입니다. 다른 worktree의 기록은 절대 경로와 브랜치를 확인한 뒤 읽기 전용으로 참조합니다. 직접 만든 worktree는 병렬 배정에 자동으로 들어가지 않습니다. [병렬 배정](#여러-작업을-나란히-진행하기)을 승인한 작업 폴더의 완료 결과만 원래 폴더로 모읍니다. Git이 추적하는 기록은 시작 시 확인하고, 삭제·이동·변환 직전에도 보호 범위를 대조합니다. 공유 예외로 선언되지 않은 경로에는 사용자 방향이 정해질 때까지 그런 쓰기를 보류합니다. [worktree 작업공간](.agents/skills/memory-execute/references/project-profile.md#skill-installation-and-workspace) · [추적 기록 보호](.agents/skills/memory-execute/references/conventions.md#tracked-memory-guard)
 
 ## 예시와 검증 범위
 
@@ -295,7 +330,7 @@ T01부터 T03까지 순서대로 진행해줘
 
 ## 로컬 스킬 검증
 
-Node.js 22.20.0 이상과 Git·네트워크가 필요합니다. 저장소 root에서 다음 명령 하나로 다섯 suite와 스킬 검사 suite(`tests/skill-audit-*.test.mjs`)의 회귀·실제 npx 설치·스킬 발동 경계와 문서·격리 Git 검사를 실행합니다. 검증기는 이 저장소의 개발·배포용이며 설치 대상 프로젝트의 `.memory`를 검사하거나 공식 스킬에 검사 도구를 추가하지 않습니다. 지원·제외 범위의 정본은 [validation-scope.md](.agents/skills/memory-execute/references/validation-scope.md)입니다.
+Node.js 22.20.0 이상과 Git·네트워크가 필요합니다. 저장소 root에서 다음 명령 하나로 기본 suite 다섯 개, 스킬 검사 suite(`tests/skill-audit-*.test.mjs`)와 병렬 작업 suite(`tests/worktree-*.test.mjs`)의 회귀·실제 npx 설치·스킬 발동 경계와 문서·격리 Git 검사를 실행합니다. 병렬 작업 회귀는 임시 Git 저장소를 많이 만들어 오래 걸리며, Windows에서는 한 시간을 넘길 수 있습니다. 검증기는 이 저장소의 개발·배포용이며 설치 대상 프로젝트의 `.memory`를 검사하거나 공식 스킬에 검사 도구를 추가하지 않습니다. 지원·제외 범위의 정본은 [validation-scope.md](.agents/skills/memory-execute/references/validation-scope.md)입니다.
 
 ~~~powershell
 node scripts/validate-skills.mjs
@@ -317,7 +352,7 @@ node scripts/validate-skills.mjs
 - **Git:** OS 임시 저장소에서 ignore 부정 패턴·부모 제외·NUL 출력·tracked 경로·오류와 표준/과거 메시지 식별을 확인합니다. commit-check 문서의 secret 검사 명령을 정확히 하나 추출해 shell 없이 실행하고, 가짜 값을 stage하면 파일명만 나오고 값은 나오지 않는지, 저장소에 설정된 textconv 변환기를 실행하지 않는지, 깨끗하면 stdout·stderr가 모두 비는지 확인합니다. 임시 저장소의 명시 파일만 staging하고 소유 경로를 확인한 뒤 정리합니다. 실제 프로젝트의 index·config·current를 변경하지 않습니다.
 - **스킬 발동 경계:** `evals/routing`의 영어 trigger case로 공개 스킬의 발동 순위, negative의 owner, description 쌍 유사도(0.75 이상 실패), 트리거 문구를 단어 겹침 근사로 검사합니다. 한국어 요청과 실제 모델의 발동은 판단하지 않습니다([Skill Routing](.agents/skills/memory-execute/references/validation-scope.md#skill-routing)).
 
-회귀 검사만 실행하려면 `node --test tests/validate-skills.test.mjs tests/build-skills.test.mjs tests/repository-skills.test.mjs tests/skills-install.test.mjs tests/skill-routing.test.mjs`를 사용합니다. 스킬 검사 회귀는 네트워크와 실제 Windows 흔적 조회 없이 `node --test "tests/skill-audit-*.test.mjs"`로 따로 실행합니다. 전체 검사는 격리 npx 통합 시험을 포함해 네트워크와 skills CLI1.7.4 다운로드가 필요합니다. 시험한 환경은 Node26.12.1·Windows이며 전체 검사는 Node22.20 이상을 요구합니다. Native 모델 호출은 별도 시험입니다.
+회귀 검사만 실행하려면 `node --test tests/validate-skills.test.mjs tests/build-skills.test.mjs tests/repository-skills.test.mjs tests/skills-install.test.mjs tests/skill-routing.test.mjs`를 사용합니다. 스킬 검사 회귀는 네트워크와 실제 Windows 흔적 조회 없이 `node --test "tests/skill-audit-*.test.mjs"`로 따로 실행합니다. 병렬 작업의 전체 흐름만 보려면 `node --test tests/worktree-flow.test.mjs`를 실행합니다. 전체 검사는 격리 npx 통합 시험을 포함해 네트워크와 skills CLI1.7.4 다운로드가 필요합니다. 시험한 환경은 Node26.12.1·Windows이며 전체 검사는 Node22.20 이상을 요구합니다. Native 모델 호출은 별도 시험입니다.
 
 실제 모델을 호출하는 개발용 측정은 회귀에 들어가지 않으므로 필요할 때 따로 실행합니다. 행동 eval(`node scripts/eval-skill-behavior.mjs --model <id>`)이 하는 일은 다음과 같습니다.
 

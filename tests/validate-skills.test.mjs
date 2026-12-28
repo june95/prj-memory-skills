@@ -8,7 +8,8 @@ import { fileURLToPath } from 'node:url';
 import {
   collectDocuments, readFences, checkLinks, checkTaskMessages, checkExamples, checkSkillFrontmatter, checkHtmlIds,
   identifyMessage, decodeIgnoreOutput, cleanupGitDirectory, createGitFixture, checkGitCases, extractSecretScanCommand, runSecretScanCheck,
-  extractMarkdownAnchors, extractTaskTemplateContract, checkMemoryExamples, checkOfflineHtmlResources
+  extractMarkdownAnchors, extractTaskTemplateContract, checkMemoryExamples, checkOfflineHtmlResources,
+  manualSuites, regressionSuites, suiteGroups, suiteListIssues
 } from '../scripts/validate-skills.mjs';
 
 const moduleURL = new URL('../scripts/validate-skills.mjs', import.meta.url).href;
@@ -957,6 +958,22 @@ test('no memory examples means no user-memory or optional template scan', t => {
   assert.equal(out.checked, 0);
   assert.equal(out.skipped, 1);
   assert.deepEqual(errors(out), []);
+});
+
+test('every suite file is listed once, and a missing, unknown or repeated entry is reported', () => {
+  const files = fs.readdirSync(import.meta.dirname);
+  assert.deepEqual(suiteListIssues(files), []);
+  assert(files.filter(file => /^worktree-.*\.test\.mjs$/.test(file)).every(file => regressionSuites.includes(file.slice(0, -'.test.mjs'.length))));
+  const without = regressionSuites.filter(name => name !== 'worktree-flow');
+  assert.deepEqual(suiteListIssues(files, without), ['목록에 없는 시험 파일: worktree-flow']);
+  assert.deepEqual(suiteListIssues(files.filter(file => file !== 'worktree-flow.test.mjs')), ['시험 파일이 없는 이름: worktree-flow']);
+  assert.deepEqual(suiteListIssues(files, [...regressionSuites, 'build-skills']), ['두 번 적힌 이름: build-skills']);
+  assert.deepEqual(suiteListIssues(files, [...regressionSuites, manualSuites[0]]), ['두 번 적힌 이름: ' + manualSuites[0]]);
+  // 두 묶음은 목록 전체를 한 번씩 실행하고, 시간 제한이 있는 설치 시험을 병렬 작업 시험과 섞지 않는다.
+  assert.deepEqual(suiteGroups.flat().sort(), [...regressionSuites].sort());
+  const [first, second] = suiteGroups;
+  assert(first.includes('skills-install') && first.includes('repository-skills'));
+  assert(second.length > 0 && second.every(name => name.startsWith('worktree-')) && !first.some(name => name.startsWith('worktree-')));
 });
 
 test('main exits 1 for a broken supported anchor and preserves memory', t => {
