@@ -63,6 +63,8 @@ Workflow에서 운영 반영용 `deploy`를 선언했으면 [반영 Task](refere
 
 ## Task Mode
 
+[한 Task 안의 병렬 실행](references/conventions.md#한-task-안의-병렬-실행)을 기본으로 한다. 독립된 일은 함께 시작하고 필요한 결과만 기다린다. 전체 실행의 [리뷰 중 독립 검사](references/testing.md#리뷰-중-독립-검사)는 실행 담당이 시작하며 test에서 유효성을 판단한다.
+
 경량 요청이 있으면 시작·재개 때 위험을 판단하고 실제 변경도 대조한다. 저위험일 때만 [경량 보고](references/templates.md#경량-보고)를 쓴다. 도중에 범위를 벗어나거나 영향이 불분명해지면 표준으로 전환하고 사유를 남긴다. 아래 절차는 동일하다.
 
 재개와 test 준비 시 [검증 근거 재사용](references/conventions.md#검증-근거-재사용) 기준을 자동 적용한다. Criteria별로 재사용 가능·재실행 필요·판단 보류와 원 근거·이유·최소 재검사를 [기존 보고](references/templates.md#검증-근거-재사용-기록)에 남긴다. 단독 단계에서는 범위 밖 검사를 다음 행동으로만 제시한다.

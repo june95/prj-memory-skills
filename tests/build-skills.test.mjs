@@ -2648,6 +2648,19 @@ test('public skills resolve independently and preserve canonical inputs, descrip
     assert(scenarios.includes('| ' + id + ' |'));
   }
   const testingGuide = path.join(isolatedExecute, 'references/testing.md');
+  // 설치본에서도 한 Task의 실행 기준과 검사 수용 조건을 직접 따라갈 수 있어야 한다.
+  const entry = path.join(isolatedExecute, 'SKILL.md');
+  const section = '리뷰 중 독립 검사';
+  const anchor = 'testing.md#리뷰-중-독립-검사';
+  assert(read(entry).includes('references/conventions.md#한-task-안의-병렬-실행'));
+  for (const file of [entry, path.join(references, 'review.md'), path.join(references, 'resume.md')]) {
+    assert(read(file).includes(anchor));
+  }
+  const policy = read(testingGuide);
+  write(testingGuide, policy.replace('### ' + section, '### removed'));
+  assert(checkLinks(isolatedExecute, [entry]).diagnostics.some(d => d.severity === 'error' && d.message.includes(anchor)));
+  write(testingGuide, policy);
+  assert.deepEqual(checkLinks(isolatedExecute, [entry]).diagnostics.filter(d => d.severity === 'error'), []);
   const bundledTester = path.join(isolatedExecute, 'references/bundled/tester/guide.md');
   const publicTester = read(path.join(built.outputRoot, 'prj-tester/SKILL.md'));
   assert(publicTester.startsWith(read(bundledTester)));

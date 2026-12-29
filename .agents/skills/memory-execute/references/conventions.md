@@ -322,6 +322,16 @@ workflow 표는 `Stage | Applicability | Reason / Trigger | Status | Evidence` �
 - final-review.md는 필수 공통 산출물이 아니다. 최종 품질 판정은 Task의 Completion Check에 기록한다. 의미 있는 리팩토링은 현재 Task 변경 표면과 동작 보존 범위에 한정한다.
 - 보고서 자체 verdict와 workflow Status는 다른 의미다. Pass with Issues 등의 보고가 있으면 finding 처리와 완료 조건을 확인해 단계 passed 여부를 판단한다. 수행한 작업 자체의 Needs Changes/Fail/Blocked 또는 현재 완료 조건을 막는 미해결 Critical/High를 통과로 바꾸지 않는다. 조사 대상에서 관측한 실패는 조사 목적 달성과 별도로 보존한다.
 
+### 한 Task 안의 병렬 실행
+
+서로 기다릴 필요가 없는 일은 함께 시작한다. 먼저 필요한 입력, 읽고 쓸 대상, 선행 결과가 필요한 일을 확인한다. 독립적인 조회·검사는 가능한 범위에서 동시에 실행하고, 끝난 결과는 도착하는 대로 확인한다. 일부가 막혀도 그 결과가 필요 없는 일은 계속한다.
+
+- **겹쳐도 되는 일** — 변경되지 않는 자료를 함께 읽거나 서로 다른 입력과 출력을 쓰는 작업. [구현 분담](implementation.md#implementation-delegation)은 파일과 동작이 분리되고 나누는 편이 빠를 때만 한다.
+- **순서가 필요한 일** — 한쪽의 쓰기가 다른 쪽의 읽기·쓰기와 겹치거나 같은 계약, 생성 경로, 캐시, DB, 포트 등을 두고 간섭할 수 있는 작업. 충돌 여부가 불명확하거나 도구가 병렬 실행을 지원하지 않거나 부하로 오히려 느리면 그 부분만 차례로 한다. 같은 생성물을 만드는 입력은 모은 뒤 한 번 생성한다.
+- **결과를 모을 때** — 실행 담당 한 명이 누락·실패·변경 여부를 확인한다. 선행이 깨지면 의존하는 일만 보류한다. 입력을 고치기 전에 이를 사용하는 작업이 끝났는지 확인하고, [영향받은 근거](#검증-근거-재사용)를 다시 판단한다. 시작·취소·응답 없음은 성공이 아니다.
+
+Workflow는 결과를 확정하는 순서다. 전체 실행에서 [리뷰 중 독립 검사](testing.md#리뷰-중-독립-검사)를 먼저 시작할 수 있지만, 활성 단계와 기록·Git 담당은 하나다. 새 Task·세션·워크트리를 만들지 않는다. [단독 단계](#stage-isolation), 승인·도구 권한, [관리 공간의 단계 판정](worktrees.md#readiness)을 넘지 않는다.
+
 ### 경량 실행
 
 기본은 표준 실행이다. 사용자가 해당 작업의 경량 실행이나 경량 보고를 명시했고, 실제 영향이 단순 문구 교정이나 기계적 변경에 한정된다고 확인했을 때만 적용한다. 채팅 답변을 짧게 해 달라는 요청이나 과거 보고의 문구로 선택하지 않는다.
@@ -481,7 +491,7 @@ AC가 `fail`로 남은 Task를 그 상태로 마무리하는 길은 하나다. �
 
 ## State Ownership
 
-- 같은 `.memory`를 변경하는 실행 담당은 한 번에 한 명이다. 제품·Git·보고·Task/current/history 쓰기는 실행 담당이 수행하며, 별도 읽기 전용 리뷰어는 결과만 반환한다. Codex/Claude Code 등 도구를 교체할 때 기존 실행을 끝내거나 멈추고 기록을 확인해 순차 재개한다. 각 `.memory`는 current 하나를 유지하며 같은 폴더의 다중 current·상시 잠금 엔진·승인 없는 worktree 생성으로 구현하지 않는다. 리뷰 권한·결과 기록은 [Review Delegation](review.md#review-delegation)을 따른다.
+- 같은 `.memory`를 변경하는 실행 담당은 한 번에 한 명이다. Git·보고·Task/current/history는 실행 담당만 쓴다. 제품·테스트 변경은 실행 담당이 관리하며 [위임한 범위](implementation.md#implementation-delegation)만 구현 작업자가 쓸 수 있다. 읽기 전용 리뷰어는 결과만 반환한다. Codex/Claude Code 등 도구를 교체할 때 기존 실행을 끝내거나 멈추고 기록을 확인해 순차 재개한다. 각 `.memory`는 current 하나를 유지하며 같은 폴더의 다중 current·상시 잠금 엔진·승인 없는 worktree 생성으로 구현하지 않는다. 리뷰 권한·결과 기록은 [Review Delegation](review.md#review-delegation)을 따른다.
 - 현재 실행은 자기 worktree의 `.memory`에 쓴다. 같은 Git 저장소의 다른 브랜치나 linked worktree의 기록은 명시 경로로 읽기만 한다. 이 참조를 근거로 다른 worktree에 기록을 쓰거나 포인터를 전환하지 않는다.
 - 예외는 사용자가 승인해 `.memory/worktrees/`로 등록한 병렬 작업뿐이다. 그 작업 공간은 쓰기 전에 [Parallel Worktrees](worktrees.md#identity)의 판별을 따른다. 판별이 막히면 쓰지 않으며 제어 기록을 지워 단일 흐름으로 우회하지 않는다. 각 공간은 자기 current를 두고, 다른 공간의 기록에는 그 문서에 정의된 절차만 쓴다. 그 공간의 `.memory` 쓰기(current·Task·보고·Plan·Phase·결정·프로젝트 설정·Wiki·캡처·정리·history)는 [쓰기 관문](worktrees.md#writes)으로만 하고, Task 실행은 그 문서의 [실행 세션](worktrees.md#실행-세션)을 따른다. 승인한 병렬 배정(예약)은 루트 registry의 batches에 한 번만 두고 [배정](worktrees.md#assignment)으로만 쓴다. 예약은 current·Task 상태를 바꾸지 않는다. 작업 공간이 완료한 배정 Task의 기록과 루트 Phase·Plan 진행률은 루트의 [수집](worktrees.md#collection)만 루트에 반영한다. 수집은 루트 current를 바꾸지 않는다. [통합](worktrees.md#integration)과 [기준 브랜치 반영](worktrees.md#promotion)은 루트의 통합·반영 기록과 registry만 같은 쓰기 잠금으로 쓰고, Task 기록과 current를 바꾸지 않는다. [공간 정리](worktrees.md#cleanup)는 고른 항목이나 따로 받은 사전 동의가 있는 공간만 제거하고, 정리 기록·결과 사본·registry와 history만 쓴다. 제어 폴더가 없는 작업 공간은 위 단일 규칙 그대로다.
 - 역할: current는 활성 위치, task.md는 Task 상태·재개 지점·Commit Status, history는 일지다. Plan별 state는 두지 않는다(옛 state는 [Paths](#paths) 아래 설명).

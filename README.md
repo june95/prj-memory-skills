@@ -225,7 +225,7 @@ T01부터 T03까지 순서대로 진행해줘
 
 재리뷰에서 수렴하지 않는 신호가 나오거나 4차 뒤에 추가 리뷰가 필요하면 다음 요청을 멈춥니다. 응답할 사용자가 있으면 계속할지 묻습니다. 지적에는 기원·적용 계약·차단 여부를 기록하고, 즉시 수정은 현재 변경이나 직전 수정의 승인 범위 안에서 처리합니다. [재리뷰 중단](.agents/skills/memory-execute/references/review.md#re-review) · [지적과 조치 범위](.agents/skills/memory-execute/references/review.md#triage)
 
-같은 `.memory`를 변경하는 실행 담당은 한 번에 한 명입니다. 리뷰어는 결과만 반환하고 실행 담당만 보고·상태·제품·Git을 변경합니다. Codex/Claude Code 등 도구를 교체할 때 이전 실행을 끝내거나 멈추고 기록으로 순차 재개합니다. 단일 current를 유지하는 지침이며 자동 잠금이나 쓰기 권한의 기술적 차단을 제공하지 않습니다([State Ownership](.agents/skills/memory-execute/references/conventions.md#state-ownership)).
+같은 `.memory`를 변경하는 실행 담당은 한 번에 한 명입니다. 리뷰어는 결과만 반환합니다. 보고·상태·Git은 실행 담당만 변경하고, 구현 작업자는 자신이 맡은 제품·테스트 파일만 수정합니다. Codex/Claude Code 등 도구를 교체할 때 이전 실행을 끝내거나 멈추고 기록으로 순차 재개합니다. 단일 current를 유지하는 지침이며 자동 잠금이나 쓰기 권한의 기술적 차단을 제공하지 않습니다([State Ownership](.agents/skills/memory-execute/references/conventions.md#state-ownership)).
 
 재개할 때와 포인터·이력을 쓰기 전에 기록 번호 중복, 마지막으로 읽은 포인터의 변경, 활성 Task 상태·단계 불일치를 확인합니다. 동시 작성 신호가 있으면 상태 기록 쓰기를 멈추고 근거를 알립니다. [동시 쓰기 감지](.agents/skills/memory-execute/references/conventions.md#같은-memory에-대한-동시-쓰기-감지)
 
@@ -238,6 +238,14 @@ T01부터 T03까지 순서대로 진행해줘
 이전 결과를 재사용할 때는 코드와 관련 환경을 비교합니다. 예를 들어 runner 설정 변경이 테스트 결과에 영향을 주면 해당 검사만 다시 수행합니다. 무관한 설정이나 동일 내용의 HEAD·branch·PC 경로명 변화만으로 전체 검증을 반복하지 않습니다. 과거 환경 기록이 없으면 확인 가능한 근거와 한계를 남기고 필요한 새 검증 등을 판단하며, 기록 부재만으로 자동 통과하거나 일괄 차단하지 않습니다. 테스트만·커밋 점검만 요청했는데 선행 근거가 오래되었다면 사유와 다음 행동을 남기고 요청 범위를 유지합니다.
 
 운영 반영이 필요한 변경은 구현 뒤에 별도 반영 Task를 둡니다. 대상 환경·승인 범위·반영할 커밋이나 산출물·롤백 경계를 정하고, 실제 반영 식별자를 확인한 뒤 후속 테스트에서 smoke를 검증합니다. 승인된 Task 밖 변경과 배포는 이력에 별도 활동으로 기록합니다. [운영 반영 Task](.agents/skills/memory-execute/references/conventions.md#deployment-task) · [활동 이력](.agents/skills/memory-execute/references/conventions.md#history)
+
+### 한 태스크에서 함께 진행하는 일
+
+예를 들어 독립된 두 모듈을 조사할 때는 함께 읽습니다. 두 구현이 같은 계약을 정해야 한다면 그 계약부터 확인합니다. 파일과 동작이 분리되고 분담이 더 빠를 때만 구현을 나눕니다. 같은 출력 폴더를 만드는 빌드는 입력을 모아 한 번 실행합니다.
+
+전체 태스크에서는 변경본을 고정한 뒤 리뷰와 독립 테스트를 함께 시작할 수 있습니다. 리뷰로 코드가 바뀌면 영향을 받은 검사만 다시 실행합니다. 테스트 입력이 바뀌었는지 모르면 다시 확인합니다. 리뷰만 요청한 경우에는 테스트를 시작하지 않습니다.
+
+[동시 실행 기준](.agents/skills/memory-execute/references/conventions.md#한-task-안의-병렬-실행) · [리뷰 중 검사](.agents/skills/memory-execute/references/testing.md#리뷰-중-독립-검사)
 
 ## 여러 작업을 나란히 진행하기
 
