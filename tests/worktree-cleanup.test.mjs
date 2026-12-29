@@ -130,7 +130,7 @@ function setup({ code = true, prepare = true, second, policy = 'auto', consent =
   assigned.approval = { fingerprint, evidence: '시험용 배정표와 지문 승인', checkedAt: '2026-12-18T10:00:00+09:00' };
   send('assign', assigned, 'reserved');
   if (prepare) send('provision', { operationId: id(), batchId, fingerprint }, 'prepared');
-  return { root, batchId, worker: space.path, integration, send, baseOid: proposed.base.oid, spaceId: space.workspaceId, code, policy };
+  return { root, batchId, worker: space.path, integration, send, baseOid: proposed.base.oid, spaceId: space.workspaceId, code, policy, fingerprint };
 }
 
 function complete(ctx) {
@@ -247,13 +247,13 @@ const tasksOf = out => out.tasks.map(({ localStatus, ...rest }) => rest);
 const states = out => out.items.map(item => [item.role, item.state, item.reasons]);
 
 /** 단계 경계에서 바깥 변경이나 중단을 만드는 자식 실행이다. git에는 실행한 worktree 제거 명령만 모은다. */
-function during(ctx, file, step, body, role = 'worker') {
+function during(ctx, file, step, body, role = 'worker', command = 'remove') {
   const script = [
     "import fs from 'node:fs';",
     "import path from 'node:path';",
     "import cp from 'node:child_process';",
     "import { syncBuiltinESMExports } from 'node:module';",
-    "const [, helper, root, file, step, target, space] = process.argv, { spawnSync } = cp, git = [];",
+    "const [, helper, root, file, step, target, space, command] = process.argv, { spawnSync } = cp, git = [];",
     "cp.spawnSync = (program, args, options) => {",
     "  const at = args.indexOf('worktree');",
     "  if (at >= 0 && args[at + 1] !== 'list') git.push(args.slice(at));",
@@ -264,8 +264,8 @@ function during(ctx, file, step, body, role = 'worker') {
     "const [boundary, nth] = step.split('#');",
     "let hit = false, left = Number(nth ?? 1);",
     "const change = (detail = {}) => { " + body + " };",
-    "const { remove } = await import(helper);",
-    "const out = remove(['remove', root, file], { onStep(name, detail) {",
+    "const { [command]: start } = await import(helper);",
+    "const out = start([command, root, file], { onStep(name, detail) {",
     "  if (hit || name !== boundary || detail?.workspaceId && detail.workspaceId !== target || --left) return;",
     "  hit = true; change(detail);",
     "} });",
@@ -273,7 +273,7 @@ function during(ctx, file, step, body, role = 'worker') {
   ].join('\n');
   const { workspaceId, path: at } = registry(ctx).batches[0].spaces.find(space => space.role === role);
   try {
-    return JSON.parse(run(base, process.execPath, ['--input-type=module', '-e', script, pathToFileURL(helper).href, ctx.root, file, step, workspaceId, at]));
+    return JSON.parse(run(base, process.execPath, ['--input-type=module', '-e', script, pathToFileURL(helper).href, ctx.root, file, step, workspaceId, at, command]));
   } catch (error) {
     if (error.status === 86) return { crashed: true };
     throw error;
@@ -776,6 +776,63 @@ test('the same operation cannot be reused for other targets', () => {
   put(file, JSON.stringify(other));
   assert.equal(remove(ctx, file, 'blocked').reason, 'request-mismatch');
   assert.ok(alive(ctx, ctx.integration));
+});
+
+/** 예약한 배정의 준비 요청 파일이다. */
+function order({ batchId, fingerprint }) {
+  const file = path.join(base, id() + '.json');
+  put(file, JSON.stringify({ version: 1, operationId: id(), batchId, fingerprint }));
+  return file;
+}
+for (const [name, command, step, make] of [
+    ['another approval of the same cleanup', 'remove', 'journal-prepared', () => { const ctx = promoted(); return { ctx, file: ask(ctx, ['worker', 'integration']) }; }],
+    ['a cleanup under the id of a preparation', 'provision', 'journal-done', () => { const ctx = setup({ prepare: false }); return { ctx, file: order(ctx) }; }],
+    ['a cleanup under the id of a preparation that wrote nothing yet', 'provision', 'journal-preparing', () => { const ctx = setup({ prepare: false }); return { ctx, file: order(ctx) }; }],
+]) {
+  test('a wrong request never frees the lock of an interrupted one: ' + name, () => {
+    const { ctx, file } = make(), dir = control(ctx.root), wrong = path.join(base, id() + '.json'), { operationId } = json(file);
+    const [batch] = registry(ctx).batches, { workspaceId, path: at } = batch.spaces.find(space => space.role === 'worker');
+    const items = command === 'remove' ? json(file).items.map(item => ({ ...item, approval: { ...approval, checkedAt: '2026-12-18T11:00:01+09:00' } }))
+      : [{ batchId: batch.batchId, workspaceId, path: at, snapshotHash: '0'.repeat(64), approval }];
+    put(wrong, JSON.stringify({ version: 1, operationId, rootId: registry(ctx).rootId, items }));
+    assert.deepEqual(during(ctx, file, step, crash, 'worker', command), { crashed: true });
+    const guards = () => fs.readdirSync(dir).filter(entry => entry === 'writer.lock' || entry === 'journal.json' || entry.startsWith('takeover-')).sort(), left = guards();
+    // 되풀이해도 잠금과 journal이 남고 이양 기록이 쌓이지 않는다. 원래 요청은 끝까지 마친다.
+    for (let turn = 0; turn < 2; turn++) {
+      assert.equal(remove(ctx, wrong, 'blocked').reason, 'request-mismatch');
+      assert.deepEqual(guards(), left);
+    }
+    cli([command, ctx.root, file], command === 'remove' ? 'removed' : 'prepared');
+    assert.ok(!fs.existsSync(path.join(dir, 'writer.lock')));
+    if (command === 'remove') assert.equal(historyOf(ctx).length, 1);
+  });
+}
+
+for (const has of [true, false]) test('a request that stopped before its first record can still finish after a wrong one, ' + (has ? 'beside an older journal' : 'without any journal'), () => {
+  // 잠금에는 명령 종류가 없어 잘못된 요청이 잠금을 푼다. 앞 실행이 쓰다 멈춘 journal을 버린 뒤 다시 멈췄으면 journal도 없다.
+  const ctx = setup({ prepare: false }), file = order(ctx), wrong = path.join(base, id() + '.json'), journal = path.join(control(ctx.root), 'journal.json');
+  const [batch] = registry(ctx).batches, { workspaceId, path: at } = batch.spaces.find(space => space.role === 'worker');
+  put(wrong, JSON.stringify({ version: 1, operationId: json(file).operationId, rootId: registry(ctx).rootId,
+    items: [{ batchId: batch.batchId, workspaceId, path: at, snapshotHash: '0'.repeat(64), approval }] }));
+  if (!has) fs.unlinkSync(journal);
+  const kept = has && read(journal);
+  assert.deepEqual(during(ctx, file, 'locked', crash, 'worker', 'provision'), { crashed: true });
+  const out = during(ctx, wrong, 'none', '');
+  assert.notEqual(out.result.status, 'removed', JSON.stringify(out));
+  assert.deepEqual([out.git, fs.existsSync(journal) && read(journal)], [[], kept], JSON.stringify(out));
+  cli(['provision', ctx.root, file], 'prepared');
+});
+
+test('a cleanup that was interrupted while another one with the same id was being judged keeps its lock and record', () => {
+  const ctx = promoted(), file = ask(ctx, ['worker', 'integration']), wrong = path.join(base, id() + '.json'), value = json(file);
+  put(wrong, JSON.stringify({ ...value, items: value.items.map(item => ({ ...item, approval: { ...approval, checkedAt: '2026-12-18T11:00:01+09:00' } })) }));
+  const first = 'const { remove } = await import(' + JSON.stringify(pathToFileURL(helper).href) + '); remove(' + JSON.stringify(['remove', ctx.root, file]) +
+    ", { onStep: name => { if (name === 'marked') process.exit(86); } });";
+  const out = during(ctx, wrong, 'matched', "cp.spawnSync(process.execPath, ['--input-type=module', '-e', " + JSON.stringify(first) + ']);');
+  assert.deepEqual([out.result.reason, out.git, stateOf(ctx, 'worker')], ['request-mismatch', [], 'removing'], JSON.stringify(out));
+  assert.ok(fs.existsSync(path.join(control(ctx.root), 'writer.lock')));
+  remove(ctx, file, 'removed');
+  assert.equal(historyOf(ctx).length, 1);
 });
 
 test('an integration space that is needed again is made again from its branch', () => {

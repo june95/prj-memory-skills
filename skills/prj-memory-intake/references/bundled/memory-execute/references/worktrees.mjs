@@ -8022,7 +8022,8 @@ function recoverIntegration(ctx) {
     ctx.phase = 'preparing';
     ctx.targets = journal.targets;
     dropPendings(memory, request.operationId, journal.targets);
-    unlinkIfPresent(path.join(control, 'journal.json'));
+    if (ctx.idleJournal) writeJournal(control, ctx.idleJournal);
+    else unlinkIfPresent(path.join(control, 'journal.json'));
     ctx.phase = 'checking';
   }
 }
@@ -10796,13 +10797,12 @@ const unsettledRemoval = (ctx, item) => ['failed', 'unknown'].includes(item.stat
 function lockRemoval(ctx) {
   ctx.own = acquire(ctx.memory, ctx.control, ctx.request, randomHex());
   ctx.step('locked', { takeover: ctx.own.takeover });
-  recoverIntegration(ctx);
-  // 쓰다 멈춘 journal을 버리면 적용 원장만 남아 다음 판정이 세션 종료를 확인하지 못한다. 이 요청이 앞서 루트의 세션이 없음을 확인했으므로 빈
-  // journal로 채운다. 그 뒤 시작한 세션은 잠금 때문에 없고, 세션 기록이 있으면 판정이 따로 막는다.
-  // 쓰기에 실패해 스스로 정리할 때(abandon)도 같은 값을 남긴다.
+  // 쓰다 멈춘 journal을 지우면 적용 원장만 남아 다음 판정이 세션 종료를 확인하지 못한다. 그 journal을 쓰기 전에 이 요청이 루트의 세션이 없음을
+  // 확인했으므로 빈 journal로 바꾼다(recoverIntegration). 그 뒤 시작한 세션은 잠금 때문에 없고, 세션 기록이 있으면 판정이 따로 막는다.
+  // 쓰기에 실패해 스스로 정리할 때(abandon)도 같은 값을 남긴다. journal이 처음부터 없으면 쓰지 않는다. 명령이 다른 요청의 잠금일 수 있다.
   ctx.idleJournal = { version: 1, operationId: ctx.operationId, kind: ctx.journalKind, workspaceId: ctx.request.workspaceId, step: 'done', targets: [],
     history: null };
-  if (ctx.own.takeover && !readJournal(ctx.control)) writeJournal(ctx.control, ctx.idleJournal);
+  recoverIntegration(ctx);
   ctx.registry = readRegistry(ctx.control);
   loadRemoval(ctx);
 }
@@ -10857,7 +10857,10 @@ export function remove(args, hooks = {}) {
         Object.assign(ctx, { phase: 'checking', own: null });
       }
     }
-    if (ctx.record && ctx.record.fingerprint !== fingerprint) throw blocked('request-mismatch');
+    const same = () => {
+      if (ctx.record && ctx.record.fingerprint !== fingerprint) throw blocked('request-mismatch');
+    };
+    same();
     if (!ctx.record) {
       const view = assessRetention(project, control);
       if (!view) throw blocked('changed');
@@ -10865,6 +10868,8 @@ export function remove(args, hooks = {}) {
       if (!items.some(({ state }) => state === 'pending')) return finish('held', null, items);
       ctx.step('matched');
       lockRemoval(ctx);
+      // 판정하는 사이 같은 operationId의 다른 요청이 시작해 멈췄을 수 있다.
+      same();
       if (!ctx.registry.bytes.equals(view.ctx.registry.bytes)) throw blocked('changed');
       // 판정과 잠금 사이에 시작한 세션이 있으면 첫 기록이 그 journal을 덮기 전에 멈춘다.
       retentionControl(control, rootId, retentionWatch(), 'root', ctx.own);
@@ -10898,6 +10903,11 @@ export function remove(args, hooks = {}) {
 function stoppedRemoval(ctx, caught) {
   let stopped = caught instanceof BatchHold ? blocked(caught.reasons[0]?.code ?? 'blocked')
     : caught instanceof Hold ? (caught.status === 'blocked' ? blocked : broken)(caught.reasons[0]) : outcomeOf(caught);
+  // 넘겨받은 것은 중단된 앞 실행을 지키던 잠금이다. 내용이나 명령이 다른 요청으로 풀지 않는다. 원래 요청이 다시 넘겨받는다.
+  if (ctx.own?.takeover && stopped.reason === 'request-mismatch') {
+    leave(ctx.own);
+    ctx.phase = 'released';
+  }
   if (ctx.phase !== 'released' && !abandon(ctx)) stopped = broken('write-failed');
   return { status: stopped.status === 'stale' ? 'blocked' : stopped.status, reason: stopped.reason, operation: stopped.extra.operation ?? null };
 }
@@ -11203,11 +11213,6 @@ export function releaseRoot(args, hooks = {}) {
     const files = uncommittedPaths(project, rootStatusArgs) ?? [];
     return finish(status, { reasons: files.length ? [reasonOf('root-dirty', { paths: files })] : [] });
   } catch (caught) {
-    // 넘겨받은 것은 중단된 앞 실행을 지키던 잠금이다. 내용이나 명령이 다른 요청으로 풀지 않는다. 원래 요청이 다시 넘겨받는다.
-    if (ctx.own?.takeover && caught instanceof Outcome && caught.reason === 'request-mismatch') {
-      leave(ctx.own);
-      ctx.phase = 'released';
-    }
     const { status, ...rest } = stoppedRemoval(ctx, caught);
     return finish(status, rest);
   }

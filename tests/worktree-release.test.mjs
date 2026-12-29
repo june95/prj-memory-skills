@@ -521,8 +521,12 @@ test('a submodule folder that the base branch drops or replaces is never deleted
     fs.symlinkSync(aside, sub, 'junction');
     assert.ok(codes(query(ctx, 'held')).includes('submodule-files'));
     assert.deepEqual([read(path.join(aside, 'secret.txt')), branchOf(root)], ['mine', rootBranch(ctx)]);
+    // 링크만 치우면 하위 모듈을 지운 변경이 남고, 빈 폴더를 다시 두면 풀린다.
     fs.unlinkSync(sub);
+    const gone = codes(query(ctx, 'held'));
+    assert.deepEqual([gone.includes('root-dirty'), gone.includes('submodule-files')], [true, false], gone.join());
     fs.mkdirSync(sub);
+    query(ctx, 'ready');
     const late = during(ctx, ask(ctx), 'begun', 'fs.writeFileSync(' + JSON.stringify(path.join(sub, 'secret.txt')) + ", 'again');");
     assert.deepEqual([late.result.status, codes(late.result), late.git, read(path.join(sub, 'secret.txt'))], ['held', ['submodule-files'], [], 'again']);
     fs.unlinkSync(path.join(sub, 'secret.txt'));
