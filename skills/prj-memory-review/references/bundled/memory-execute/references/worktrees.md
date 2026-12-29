@@ -220,7 +220,7 @@ files 항목의 규칙은 다음과 같다.
 2. 제어 폴더에 쓰기 잠금 `writer.lock`을 배타 생성한다. 기록은 `{version,operationId,workspaceId,ownerNonce,createdAt,expectedGeneration,pid,host}`이다.
    - ownerNonce는 실행마다 새로 만든 32자리 16진 값이다. pid·host는 소유자 종료 확인용이다.
    - 잠금 내용은 `.memory` 바로 아래의 임시 파일에 다 쓴 뒤 하드 링크로 만든다. 그래서 내용 없는 잠금이 남지 않고, 기다리는 요청이 제어 폴더를 건드리지 않는다. 같은 요청을 복구하려는 실행이 이양 기록을 만들고 지우는 것만 예외다(아래 복구).
-   - 잠금이 이미 있으면 아무것도 쓰지 않는다. 다른 요청의 잠금이면 `busy`다. 같은 요청의 잠금이면 아래 복구로 간다.
+   - 잠금이 이미 있으면 아무것도 쓰지 않는다. 다른 요청의 잠금이면 `busy`다. 같은 요청의 잠금이면 아래 복구로 간다. operationId가 같아도 registry를 만들기 전에 끊긴 최초 등록의 잠금이면 넘겨받지 않고 `control-incomplete`로 멈춘다.
    - 있는 잠금을 확인한 뒤 읽기 전에 그 잠금이 풀렸으면 없는 것으로 보고 다시 배타 생성을 시도한다. 읽는 사이 다른 잠금으로 바뀌었으면 다시 읽는다. 정해진 시도 횟수 안에 잡지 못하면 `busy`(`held`)다. 둘 다 정상 경합이라 `owner-unknown`이 아니다. 기다리거나 경과 시간으로 판정하지 않는다.
 3. 잠금을 잡은 뒤 [판별](#identity)을 다시 한다. 이 요청이 아래 적용 원장에 있으면 아무것도 쓰지 않는다. 요청 지문이 같으면 `applied`(같은 record)를, 다르면 `request-mismatch`를 돌려준다. 원장에 없으면 역할·workspaceId, 루트의 generation, 세션, Task 폴더·Plan 파일, 대상의 before 지문, 지울 폴더, source의 after 지문을 확인한다. 지울 폴더는 없거나, 링크가 아닌 폴더이면서 안의 항목이 이 요청에서 지울 파일과 앞에 적은 안쪽 폴더뿐이어야 한다. 항목 이름은 글자 그대로 대조하므로, 대소문자를 구분하는 파일시스템에서 대소문자만 다른 항목도 요청 밖이다. `cleanup`은 Task 폴더 바로 아래의 md와 실행 세션의 Task 폴더 안을 대상으로 두지 않았는지도 본다. 다르면 자기 잠금만 풀고 `stale`이나 보류를 돌려준다.
    - 작업·통합 공간이면 루트 registry의 state가 `removing`이나 `removed`일 때 새 요청을 `not-prepared`로 막는다. [정리](#정리-순서)가 그 공간을 제거하는 중이다.
@@ -265,7 +265,7 @@ files 항목의 규칙은 다음과 같다.
 | blocked reason | 뜻 |
 | :--- | :--- |
 | `not-managed` | 제어 폴더가 없다. 기존 흐름으로 쓴다 |
-| 판별 사유 | 잠금 뒤 판별이 보류됨. [판별 사유](#판별-도우미)와 같은 코드 |
+| 판별 사유 | 잠금 뒤 판별이 보류됨. [판별 사유](#판별-도우미)와 같은 코드. 같은 operationId의 최초 등록이 끊겨 남긴 잠금이면 잠금을 넘겨받기 전에 `control-incomplete`다. 그 [배정](#최초-등록)을 같은 요청 파일로 다시 보내 마친다 |
 | `workspace-mismatch` | 판별한 workspaceId·역할이 요청과 다름 |
 | `session-active` | 다른 세션이 실행 중이라 실행 세션이나 current를 쓰거나 그 세션 Task 폴더 안을 정리할 수 없음 |
 | `session-mismatch` | 세션 기록이 없거나 sessionId·Task 키가 다름 |
@@ -298,7 +298,7 @@ files 항목의 규칙은 다음과 같다.
 - 같은 요청의 journal이 done이면 적용 원장의 요청 지문도 대조한다. 내용이 다르면 다른 요청이 지나갔는지와 관계없이 `request-mismatch`다. prepared journal을 이어 마칠 때는 journal에 적힌 원래 요청을 마치며, 종류·공간·대상 경로와 전후 지문·history 유무만 대조한다(요청 지문은 그 쓰기가 원장에 남긴다).
 - 다른 요청이 끝난 뒤 다시 실행하면 적용 원장으로 판정한다. 원장에 있으면 아무것도 쓰지 않고 `applied`(같은 record)다. 원장에 없고 세대나 대상이 바뀌었으면 `stale`이며, 대상을 다시 읽어 새 operationId로 요청한다.
 - 관문은 다른 요청의 잠금·이양 기록·journal을 지우지 않고 대상을 되돌리지 않는다. 차단된 상태는 사용자가 원인을 확인해 처리한다. 그동안 같은 `.memory`의 다른 요청은 `busy`(`interrupted`)이며, `status`의 journal(그 요청의 `prepared`)로 차단된 복구가 남아 있음을 확인한다. 대상을 요청의 before나 after 내용으로 맞추면 같은 요청 파일로 다시 실행해 마칠 수 있다.
-- 중단된 요청의 operationId를 다른 명령의 요청에 잘못 쓰면 `request-mismatch`로 멈추고, 그 journal이 있으면 단계와 관계없이 잠금·journal·pending을 그대로 둔다. 쓰기·배정·준비·정리·참여 종료가 모두 같다. 푸는 순서는 [정리 요청](#정리-요청)에 있다.
+- 중단된 요청의 operationId를 다른 명령의 요청에 잘못 쓰면 `request-mismatch`로 멈추고, 그 journal이 있으면 단계와 관계없이 잠금·journal·pending을 그대로 둔다. 쓰기·배정·준비·정리·참여 종료와 [결과 기록](#기록-순서)이 모두 같다. 최초 등록이 registry를 만들기 전에 끊겼으면 다른 명령은 그 잠금을 넘겨받지 않고 `control-incomplete`로 멈춘다. 푸는 순서는 [정리 요청](#정리-요청)에 있다.
 
 ### 읽기와 관문 밖 쓰기
 
@@ -663,7 +663,7 @@ registry의 batches 끝에 배정 하나를 덧붙인다. 기존 배정은 바�
 - registry를 교체하기 전에 보류·실패하면, 이 요청의 항목만 든 제어 폴더를 원래 상태로 돌린다. pending·임시 파일을 지우고 journal을 지운 뒤, 잠금과 이양 기록만 남은 제어 폴더를 2의 임시 폴더 이름으로 바꿔 한 번에 없앤다. 그다음 그 안의 자기 잠금(얻거나 넘겨받은 nonce 그대로인 것), 이 실행이 거치거나 만든 이양 기록(자기 것을 마지막에), 폴더를 지운다. 거친 이양 기록은 넘겨받을 때 같은 요청이고 소유자가 끝났음을 확인했다. 이양 기록은 제어 폴더 경로에만 만들므로 이름 바꾼 임시 폴더에 같은 이름의 새 기록이 생기지 않아 다시 확인하지 않는다. 잠금은 nonce가 같은 것만 지우므로, 같은 요청의 다른 최초 등록 실행이 그 폴더에 넣은 잠금(POSIX에서 그 실행이 만든 빈 임시 폴더를 이름 바꾸기가 대체한 경우)은 남는다. 이양 기록을 이름 바꾸기 뒤에 지우므로, 그동안 같은 요청의 다른 실행은 살아 있는 이양 기록을 보고 `busy`(`running`)로 기다린다. 그래서 어느 지점에서 멈춰도 내용 없는 제어 폴더는 남지 않는다. 다른 항목이 있으면 지우지 않고 잠금을 남긴다.
   - 이름 바꿀 자리에 이 요청의 임시 폴더가 남아 있으면(같은 요청의 다른 실행이 2의 임시 폴더를 만든 뒤 멈춤) 이름 바꾸기가 실패할 수 있다. Windows는 폴더가 비어 있어도, POSIX는 폴더에 잠금이 들어 있으면 실패한다. 그러면 그 실행은 `error`(`write-failed`)이고 잠금을 남긴다. 같은 요청 파일로 다시 실행하면 이어 가기 전에 아래 임시 폴더 규칙으로 그 폴더를 먼저 지운다. 그 기록의 소유자가 살아 있으면 `busy`(`running`)이고 두 폴더는 그대로다.
   - 같은 요청의 다른 실행이 이름 바꾸기 전에 제어 폴더를 확인하고 그 뒤에 잠금이나 이양 기록을 만들려 하면, 폴더가 이미 없어 그 실행은 `error`(`write-failed`)로 끝날 수 있다. 남는 것은 없고, 같은 요청 파일로 다시 실행하면 그때의 판별로 진행한다.
-- 2의 이름 바꾸기 뒤에 멈추면 판별은 `control-incomplete`로 보류하며 단일 흐름으로 돌아가지 않는다. 같은 요청 파일로 다시 실행하면 [중단과 복구](#중단과-복구)와 같은 규칙(같은 operationId, 소유자 종료 확인, 이양 기록)으로 이어 간다. 이어 가지 못하는 아래 경우는 아무것도 쓰지 않는다. 다시 실행하면 그때의 판별로 진행한다.
+- 2의 이름 바꾸기 뒤에 멈추면 판별은 `control-incomplete`로 보류하며 단일 흐름으로 돌아가지 않는다. 같은 요청 파일로 다시 실행하면 [중단과 복구](#중단과-복구)와 같은 규칙(같은 operationId, 소유자 종료 확인, 이양 기록)으로 이어 간다. 이어 가지 못하는 아래 경우는 아무것도 쓰지 않는다. 다시 실행하면 그때의 판별로 진행한다. 이 잠금은 같은 배정 요청만 넘겨받는다. 같은 operationId를 잘못 쓴 쓰기 요청은 `control-incomplete`로 멈추고 아무것도 바꾸지 않는다.
   - 판별 뒤 제어 폴더를 다시 확인하거나 잠금을 읽거나 이 요청의 항목만 있는지 확인하는 사이, 제어 폴더나 항목이 사라지거나 잠금·이양 기록이 다른 파일로 바뀌면 `busy`(`running`)다. 대개 같은 요청의 다른 실행이 되돌리는 중이며, 다른 요청의 최초 등록 되돌림일 수도 있다.
   - 승인 없는 확인은 항목을 확인하지 않는다. 그래서 같은 요청 경합의 `busy`(`running`)는 제어 폴더를 다시 확인하거나 잠금을 읽는 사이의 경우뿐이다. 다른 요청의 최초 등록 잠금이면 승인 여부와 관계없이 `busy`(`held`·`interrupted`)이고, 그 밖에는 `control-incomplete`다.
   - 제어 폴더를 다시 확인하다 멈췄을 때 `.memory`가 링크이거나 실제 경로가 공간 밖이면(다시 확인할 수 없는 경우 포함) 그 아래(다른 프로젝트일 수 있는 경로)를 조회하지 않고 `control-incomplete`다.
@@ -1169,7 +1169,7 @@ Task 키 세 값은 [재개 판정](#판정-요청)과 같이 각각 개별 인�
 
 1. 인자를 확인한다(`usage`). 제어 폴더가 없으면 `not-managed`다. [판별](#identity)을 하고 보류·오류면 그 사유로 멈춘다. `integration`이면 `integration-space`다.
 2. 배정을 찾는다. 공간은 [판정 순서](#판정-순서) 2와 같다(worker는 자기 공간, 루트는 `root` 공간). 읽을 값의 형식이 다르면 `assignment-unreadable`이고, 루트에 `root` 공간이 없으면 `not-assigned`다. 그다음 판정 순서 3과 같이 공간이 `prepared`가 아니면 `not-prepared`, Task 키가 공간 tasks에 없으면 `not-assigned`다.
-3. 쓰기 잠금을 잡는다. operationId는 `["result",workspaceId,planId,phaseId,taskId]`를 JSON으로 적은 UTF-8 바이트의 SHA-256 앞 32자다. 요청 파일이 없으므로, 같은 Task를 다시 실행하면 중단된 자기 잠금을 [중단과 복구](#중단과-복구)의 이양 규칙으로 이어받는다. 다른 요청이 잡고 있으면 `busy`다. 잡은 뒤에는 매번 판별과 배정(1·2)을 다시 확인한다. 끝나지 않은(`done`이 아닌) journal이 있으면 `journal-conflict`다.
+3. 쓰기 잠금을 잡는다. operationId는 `["result",workspaceId,planId,phaseId,taskId]`를 JSON으로 적은 UTF-8 바이트의 SHA-256 앞 32자다. 요청 파일이 없으므로, 같은 Task를 다시 실행하면 중단된 자기 잠금을 [중단과 복구](#중단과-복구)의 이양 규칙으로 이어받는다. 다른 요청이 잡고 있으면 `busy`다. 잡은 뒤에는 매번 판별과 배정(1·2)을 다시 확인한다. 끝나지 않은(`done`이 아닌) journal이 있으면 `journal-conflict`다. 넘겨받은 잠금에 같은 operationId의 journal이 있으면 단계와 관계없이 `request-mismatch`로 멈추고 잠금을 남긴다. 이 명령은 journal을 쓰지 않으므로 다른 요청이 그 operationId를 쓴 것이다.
    - 다른 요청(관문 쓰기 등)이 `busy`(`interrupted`)로 받은 operation이 [결과 상태](#결과-상태)의 어느 항목 operation과 같으면, 그 Task의 `result`를 다시 실행해 잠금을 푼다.
 4. Task를 찾는다([분석 순서](#분석-순서) 2와 같은 방법). 찾지 못하거나 읽을 수 없으면 `task-unreadable`, done이 아니면 `not-done`이다.
    - 1~4에 걸리면 그 사유 하나로 멈춘다. 5부터는 사유를 모두 모은다.
@@ -1270,6 +1270,7 @@ files는 `{path,purpose,bytes,sha256}` 배열이다. path는 Task 폴더 기준 
 | 판별·배정 사유 | [판정 결과](#판정-결과)의 같은 코드와 같다(`not-managed`·`integration-space`·`assignment-unreadable`·`not-assigned`·`not-prepared`·`task-unreadable`) |
 | `owner-unknown` | 잠금이나 이양 기록의 소유를 확인할 수 없다. [쓰기 결과](#결과)의 같은 사유와 같다 |
 | `journal-conflict` | 끝나지 않은 쓰기가 있다. [중단과 복구](#중단과-복구)로 그 요청을 마친 뒤 다시 실행한다 |
+| `request-mismatch` | 다른 요청이 이 결과 기록의 operationId를 썼다. 그 요청을 같은 파일로 다시 보내 마친 뒤 다시 실행한다. 정리나 참여 종료면 [정리 요청](#정리-요청)의 2처럼 먼저 승인을 확인한다 |
 | `not-done` | Task가 done이 아니다. 완료한 뒤 기록한다 |
 | `evidence-missing` | 완료 근거가 없거나 커밋을 찾을 수 없다. 커밋 없는 완료의 Commit Policy가 `auto`·`none`이 아니어도 같다 |
 | `record-check` | Task 기록 검사의 completion 모드가 통과하지 않는다. [완료 직후 재검사](commit-check.md#완료-직후-task-기록-재검사)로 원인을 확인한다 |
@@ -2322,10 +2323,10 @@ node "<이 문서가 있는 디렉터리>/worktrees.mjs" remove "<관리 루트�
 
 - 요청은 `{version,operationId,rootId,items}`다. items는 1~64개이고 원소는 `{batchId,workspaceId,path,snapshotHash,approval}`이다. 같은 공간을 두 번 적지 않는다.
 - operationId는 새로 만든다. 중단됐거나 결과를 받지 못했으면 **같은 요청 파일**로 다시 실행한다. 같은 operationId로 내용이나 명령이 다르면 `request-mismatch`이고, 중단된 요청이 남긴 잠금은 그대로 둔다.
-- 중단된 요청이 첫 기록 쓰기를 마치기 전(그 요청의 journal이 없거나 같은 명령의 `preparing`)이면 구별할 근거가 없다. 그 operationId로 잘못 보낸 요청도 새 요청으로 판정하고, 승인과 맞으면 그대로 실행한다. 같은 operationId를 두 요청에 잘못 썼으면 아래 순서로 푼다.
+- 중단된 요청이 첫 기록 쓰기를 마치기 전(그 요청의 journal이 없거나 같은 명령의 `preparing`)이면 구별할 근거가 없다. 그 operationId로 잘못 보낸 요청도 새 요청으로 판정하고, 승인과 맞으면 그대로 실행한다. registry를 만들기 전에 끊긴 최초 등록은 예외로, 다른 명령은 `control-incomplete`로 멈춘다. 같은 operationId를 두 요청에 잘못 썼으면 아래 순서로 푼다.
   1. 원래 요청을 같은 파일로 다시 보낸다. 멈춘 자리에서 이어 가거나 처음부터 판정한다. 이미 끝난 요청이어도 남은 잠금을 푼다. 원래 요청도 `request-mismatch`로 멈추면 잘못 보낸 요청이 그 operationId를 쓴 것이다. 그 요청의 기록(`worktrees/removals/`나 `worktrees/releases/`의 `<operationId>.json`)이 있으면 결과가 `held`여도 그렇고, 그 결과는 유효하다.
   2. 그때 [`status`](#읽기와-관문-밖-쓰기)의 잠금에 그 operationId가 남아 있으면 잘못 보낸 요청이 끊겼거나 마치지 못하고 멈춘 것이다. 새 operationId도 `busy`(`interrupted`)로 막히므로, 잘못 보낸 요청을 같은 파일로 다시 보내 마친다. 승인한 내용이 그대로면 남은 일까지 실행한다. 참여 종료면 루트 전환까지 한다. 보내기 전에 사용자에게 알리고 그 승인이 아직 유효한지 확인한다. 유효하지 않으면 보내지 않고 잠금을 둔 채 사용자의 결정을 받는다. 다시 보내도 `blocked`면 [중단과 복구](#중단과-복구)의 차단된 상태로 처리한다.
-  3. 새 operationId로 보내기 전에 원래 일이 이미 끝났는지 실제 결과로 확인한다. 쓰기는 대상 파일의 내용과 history의 기록, 배정은 registry의 batchId, 준비·정리·참여 종료는 registry의 공간 state를 본다. `worktrees/applied.json`에 그 operationId가 있어도 잘못 보낸 쓰기나 배정의 것일 수 있으므로 그것만으로 끝났다고 보지 않는다. 끝난 history 쓰기를 새 operationId로 보내면 같은 기록이 한 번 더 남는다. 아직 필요하면 새 operationId로 보내고, 승인이 필요한 요청은 지금 상태를 다시 확인해 승인받는다.
+  3. 새 operationId로 보내기 전에 원래 일이 이미 끝났는지 실제 결과로 확인한다. 쓰기는 대상 파일의 내용과 history의 기록(내용이 요청의 after와 달라도, 끝난 뒤 다른 쓰기가 바꿨을 수 있으므로 지금 내용과 그 뒤의 기록을 보고 아직 필요한지 정하며 옛 내용으로 되돌리지 않는다), 배정은 registry의 batchId, 준비·정리·참여 종료는 registry의 공간 state를 본다. `worktrees/applied.json`에 그 operationId가 있어도 잘못 보낸 쓰기나 배정의 것일 수 있으므로 그것만으로 끝났다고 보지 않는다. 끝난 history 쓰기를 새 operationId로 보내면 같은 기록이 한 번 더 남는다. 아직 필요하면 새 operationId로 보내고, 승인이 필요한 요청은 지금 상태를 다시 확인해 승인받는다.
 
 ### 정리 순서
 

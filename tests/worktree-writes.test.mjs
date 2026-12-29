@@ -982,6 +982,16 @@ test('worker writes its own .memory with generation null and leaves the root gen
   assert.deepEqual(leftovers(fx.workerMemory), []);
 });
 
+test('a write interrupted in a worker right after it took the lock is finished by the same request', () => {
+  const req = request({ workspaceId: fx.workerId, kind: 'plan', generation: null, files: [change('project.md', '# Worker\n', fx.workerMemory)] });
+  crashAt(req, { step: 'locked' }, fx.worker);
+  // 이 잠금도 세대가 null이다. 최초 등록이 남긴 잠금과 달리 신원 파일이 있으므로 이어 간다.
+  assert.equal(JSON.parse(fs.readFileSync(path.join(fx.workerMemory, 'worktrees', 'writer.lock'), 'utf8')).expectedGeneration, null);
+  applied(retryAfterCrash(req, fx.worker));
+  assert.equal(fs.readFileSync(path.join(fx.workerMemory, 'project.md'), 'utf8'), '# Worker\n');
+  assert.deepEqual(leftovers(fx.workerMemory), []);
+});
+
 test('session-start needs the user-confirmed replaces to take over another session; session-end needs the same id', () => {
   const first = startSession();
   const second = id();

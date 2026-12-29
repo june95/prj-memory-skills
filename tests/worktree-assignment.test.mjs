@@ -1241,9 +1241,10 @@ function crashAt(project, file, kill, touch = null, fail = null) {
 }
 
 /** 강제 종료한 PID를 다른 프로세스가 곧바로 다시 쓰면 소유자 종료를 확인할 수 없다(running). 그때만 잠시 뒤 다시 부른다. */
-function retryAfterCrash(project, file) {
+const retryAfterCrash = (project, file) => retried(() => assign(['assign', project, file]));
+function retried(call) {
   for (let attempt = 0; ; attempt++) {
-    const out = assign(['assign', project, file]);
+    const out = call();
     if (out.result.status !== 'busy' || out.result.reason !== 'running' || attempt > 40) return out;
     sleep(50);
   }
@@ -1261,6 +1262,25 @@ const firstKillPoints = [
   ['right after the applied-ledger update', { step: 'applied', path: 'worktrees/applied.json' }, 'root'],
   ['after journal done, before releasing the lock', { step: 'journal-done' }, 'root'],
 ];
+
+for (const [label, kill] of firstKillPoints.filter(([, , phase]) => phase === 'incomplete')) {
+  test(`a write under the id of a first registration interrupted ${label} leaves it to the same request`, () => {
+    const project = newProject(), request = plan(project, ['A', 'B']), file = requestFile(body(approve(request, ready(project, request))));
+    crashAt(project, file, kill);
+    const kept = state(project), source = path.join(fx.requests, `s${++fx.counter}.md`);
+    put(source, '# Project\n');
+    const wrong = generation => requestFile({ version: 1, operationId: request.operationId, workspaceId: request.rootId, kind: 'plan',
+      generation, session: null, replaces: null, task: null, files: [{ path: 'project.md', before: null, after: hash(fs.readFileSync(source)), source }], folders: [], history: null });
+    for (const generation of [0, null]) {
+      const out = retried(() => write(['write', project, wrong(generation)]));
+      assert.deepEqual([out.result.status, out.result.reason], ['blocked', 'control-incomplete'], JSON.stringify(out.result));
+      assert.deepEqual(state(project), kept);
+    }
+    const out = retryAfterCrash(project, file);
+    assert.deepEqual([out.result.status, out.result.generation], ['reserved', 0], JSON.stringify(out.result));
+    assert.deepEqual(leftovers(project), []);
+  });
+}
 
 for (const [label, kill, phase] of firstKillPoints) {
   test(`a first registration interrupted ${label} is finished once by the same request`, () => {

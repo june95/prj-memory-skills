@@ -1174,8 +1174,9 @@ function ownerState(record) {
 /**
  * 쓰기 잠금을 얻는다. 같은 요청의 잠금이고 소유자 종료가 확인되면 이양 기록 사슬로 넘겨받는다.
  * 있는 잠금이 읽는 사이 풀렸거나 바뀌었으면 같은 시도 횟수 안에서 다시 시도하고, 그 안에 잡지 못하면 busy(held)다.
+ * 멈춘 최초 등록의 잠금은 그 등록의 재실행(first)만 넘겨받는다. 다른 명령이 넘겨받으면 멈추면서 잠금을 풀어 원래 배정이 이어 갈 수 없다.
  */
-function acquire(memory, control, request, nonce) {
+function acquire(memory, control, request, nonce, first = false) {
   const lockFile = path.join(control, 'writer.lock');
   for (let attempt = 0; attempt < 8; attempt++) {
     const record = { version: 1, operationId: request.operationId, workspaceId: request.workspaceId, ownerNonce: nonce,
@@ -1191,6 +1192,9 @@ function acquire(memory, control, request, nonce) {
       throw state === 'ended' ? busy('interrupted', held.operationId) : busy('held', request.operationId);
     }
     if (state !== 'ended') throw busy('running', request.operationId);
+    if (!first && held.expectedGeneration === null && ['registry.json', 'identity.json'].every(name => vanished(path.join(control, name)))) {
+      throw blocked('control-incomplete');
+    }
     const own = takeover(memory, control, held, request, nonce);
     if (own) {
       dropLeftMarkers(control, request.operationId, own.markers);
@@ -4239,7 +4243,7 @@ function resumeIncomplete(ctx) {
   clearOwnInit(initFolder(memory, request.operationId), request.operationId, ctx.step);
   ctx.first = true;
   ctx.control = control;
-  ctx.own = acquire(memory, control, { operationId: request.operationId, workspaceId: request.rootId, generation: null }, randomHex());
+  ctx.own = acquire(memory, control, { operationId: request.operationId, workspaceId: request.rootId, generation: null }, randomHex(), true);
   ctx.step('locked', { takeover: ctx.own.takeover });
   return firstLocked(ctx);
 }
@@ -6146,7 +6150,7 @@ const resultOperation = (workspaceId, key) => hashOf(['result', workspaceId, key
  */
 export function result(args, hooks = {}) {
   const step = (name, detail) => hooks.onStep?.(name, detail);
-  const ctx = { step, phase: 'checking', own: null };
+  const ctx = { step, phase: 'checking', own: null, journalKind: 'none' };
   const finish = (status, extra = {}) => {
     if (ctx.own && ctx.phase !== 'released') {
       step('releasing');
@@ -6171,6 +6175,8 @@ export function result(args, hooks = {}) {
     step('locked', { takeover: ctx.own.takeover });
     env = assignedSpace(resultSpace(project), key);
     const journal = readJournal(env.control);
+    // 이 명령은 journal을 쓰지 않는다. 넘겨받은 잠금에 같은 ID의 journal이 있으면 다른 요청이 그 ID를 쓴 것이므로 잠금을 남긴다.
+    if (ctx.own.takeover && journal && journal.operationId === ctx.request.operationId) throw blocked('request-mismatch');
     if (journal && journal.step !== 'done') throw blocked('journal-conflict');
     const built = buildResult(env, key);
     if (built.reasons.length) return finish('blocked', { reasons: built.reasons, issues: built.issues });

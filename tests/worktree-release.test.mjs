@@ -245,7 +245,10 @@ function snapshot(dir) {
 /** 보류한 요청이 바꾸지 않아야 하는 것이다. */
 const untouched = ctx => [branchOf(ctx.root), git(ctx.root, 'for-each-ref'), git(ctx.root, 'status', '--porcelain'), registry(ctx), snapshot(path.join(ctx.root, '.memory'))];
 
-/** 단계 경계에서 중단하거나 바깥 변경을 만드는 자식 실행이다. git에는 실행한 전환 명령만 모은다. */
+/**
+ * 단계 경계에서 중단하거나 바깥 변경을 만드는 자식 실행이다. git에는 실행한 전환 명령만 모은다.
+ * file은 요청 파일이다. 요청 파일이 없는 명령이면 인자들을 |로 이어 넘긴다.
+ */
 function during(ctx, file, step, body, command = 'releaseRoot') {
   const script = [
     "import fs from 'node:fs';", "import path from 'node:path';", "import cp from 'node:child_process';",
@@ -261,7 +264,7 @@ function during(ctx, file, step, body, command = 'releaseRoot') {
     "const [boundary, nth] = step.split('#');",
     "let hit = false, left = Number(nth ?? 1);",
     "const change = () => { " + body + " };",
-    "const out = (await import(helper))[command]([command === 'releaseRoot' ? 'release' : command, root, file], { onStep(name) {",
+    "const out = (await import(helper))[command]([command === 'releaseRoot' ? 'release' : command, root, ...file.split('|')], { onStep(name) {",
     "  if (hit || name !== boundary || --left) return;",
     "  hit = true; change();",
     "} });",
@@ -701,7 +704,7 @@ for (const command of ['provision', 'assign', 'write']) test('a request under th
 });
 
 test('the applied ledger also keeps the id of a wrong request, so only the result tells whether the original one finished', () => {
-  // 끝난 쓰기: 사이에 다른 요청이 끝난 뒤 그 ID로 참여 종료가 실행됐다. 원래 요청은 멈추지만 결과는 남아 있다.
+  // 끝난 쓰기: 사이에 다른 요청이 끝난 뒤 그 ID로 참여 종료가 실행됐다. 원래 요청은 멈추고, 그 결과는 뒤의 쓰기가 바꿔 놓았다.
   {
     const ctx = ready(), operationId = id(), file = gateWrite(ctx, operationId), wrong = saveRequest({ ...json(ask(ctx)), operationId });
     cli(['write', ctx.root, file], 'applied');
@@ -713,6 +716,9 @@ test('the applied ledger also keeps the id of a wrong request, so only the resul
     cli(['write', ctx.root, saveRequest({ ...json(file), operationId: id(), generation: registry(ctx).generation, files: [{ path: at, before: after, after: hash(text), source }] })], 'applied');
     release(ctx, wrong, 'released');
     assert.equal(cli(['write', ctx.root, file], 'blocked').reason, 'request-mismatch');
+    // 새 ID로 그대로 보내도 두 번 적용되지 않고 뒤의 내용이 남는다.
+    assert.equal(look(['write', ctx.root, saveRequest({ ...json(file), operationId: id(), generation: registry(ctx).generation })]).status, 'stale');
+    assert.equal(read(path.join(ctx.root, '.memory', at)), text);
   }
   // 끝나지 않은 쓰기: 같은 ID의 배정이 끝나 원장에 그 ID가 있어도 대상 파일은 없다. 새 ID로 보내면 적용된다.
   {
@@ -725,6 +731,35 @@ test('the applied ledger also keeps the id of a wrong request, so only the resul
     assert.ok(!fs.existsSync(path.join(ctx.root, '.memory', 'project.md')) && !fs.existsSync(lockOf(ctx)));
     cli(['write', ctx.root, gateWrite(ctx, id())], 'applied');
   }
+});
+
+test('recording a result never frees the lock of another request that used the same id', () => {
+  for (const step of ['journal-preparing', 'journal-prepared', 'journal-done']) {
+    const ctx = ready(), { root } = ctx, args = [root, ...Object.values(rootKey)], [{ operation }] = look(['result-status', root]).results;
+    const file = gateWrite(ctx, operation), kept = () => snapshot(path.join(root, '.memory'));
+    const recorded = () => { assert.equal(look(['result', ...args]).status, 'exists', step); assert.ok(!fs.existsSync(lockOf(ctx))); };
+    recorded();
+    assert.deepEqual(during(ctx, file, step, crash, 'write'), { crashed: true });
+    const left = kept();
+    for (let turn = 0; turn < 2; turn++) {
+      const out = look(['result', ...args]);
+      assert.deepEqual(kept(), left, step);
+      assert.deepEqual([out.status, out.reasons], ['blocked', ['request-mismatch']], step);
+    }
+    cli(['write', root, file], 'applied');
+    recorded();
+    // 끝난 쓰기의 journal이 남은 채 결과 기록이 끊기면 누구의 잠금인지 알 수 없다. 그 쓰기를 다시 보내면 풀린다.
+    assert.deepEqual(during(ctx, Object.values(rootKey).join('|'), 'locked', crash, 'result'), { crashed: true });
+    assert.deepEqual(look(['result', ...args]).reasons, ['request-mismatch'], step);
+    cli(['write', root, file], 'applied');
+    recorded();
+  }
+  // 작업 공간의 잠금도 세대가 없지만 최초 등록의 잠금이 아니다. 끊긴 결과 기록을 이어 가 판정까지 한다(이 Task는 시작 전이다).
+  const { worker } = ready();
+  assert.deepEqual(during({ root: worker }, Object.values(key).join('|'), 'locked', crash, 'result'), { crashed: true });
+  assert.equal(json(path.join(control(worker), 'writer.lock')).expectedGeneration, null);
+  assert.deepEqual(look(['result', worker, ...Object.values(key)]).reasons, ['not-done']);
+  assert.ok(!fs.existsSync(path.join(control(worker), 'writer.lock')));
 });
 
 test('a released root can take part in the next batch, and only one root space takes part at a time', () => {
