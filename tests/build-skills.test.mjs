@@ -2650,6 +2650,14 @@ test('public skills resolve independently and preserve canonical inputs, descrip
   const testingGuide = path.join(isolatedExecute, 'references/testing.md');
   // 설치본에서도 한 Task의 실행 기준과 검사 수용 조건을 직접 따라갈 수 있어야 한다.
   const entry = path.join(isolatedExecute, 'SKILL.md');
+  // 기본 경로에서 필요한 기준과 관리 공간의 별도 진입점이 설치본에도 남아야 한다.
+  const entryText = read(entry);
+  assert(entryText.includes('references/conventions.md#경량-실행'));
+  assert(entryText.includes('references/worktrees.md#관리-공간의-실행-순서'));
+  for (const skill of ['prj-memory-intake', 'prj-memory-plan']) {
+    const guide = read(path.join(built.outputRoot, skill, 'SKILL.md'));
+    assert(guide.includes('conventions.md#검증-범위-선택'));
+  }
   const section = '리뷰 중 독립 검사';
   const anchor = 'testing.md#리뷰-중-독립-검사';
   assert(read(entry).includes('references/conventions.md#한-task-안의-병렬-실행'));

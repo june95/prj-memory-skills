@@ -21,6 +21,7 @@
 - 명확한 요청에 인터뷰를 강제하지 않는다. 확정된 선택은 재질문하지 않고 코드 사실은 직접 확인한다. 중요한 미결정은 한 질문씩 2~3개 선택지와 추천안을 제시한다. 결정을 넘기는 응답은 한 번 다시 묻고, 확인된 제약과 충돌하는 선택은 한 번 짚으며, 저장 전 확정 내용을 재진술해 명시 확인을 받는다.
 - 등록·계획은 제품/테스트 코드·공유 정본 변경·staging·commit을 하지 않는다. 상세 계약은 Task 폴더의 task.md 하나다. 결정 문서는 독립 ID의 실제 링크로 연결한다.
 - 계획은 공유 계약·중요 흐름·완료/검증 조건을 정확히 고정하고, 계약을 만족하는 내부 구현은 실행자에게 맡긴다. 새 Task의 Constraints에는 작업별 Must/Must Not을 적고, 실행 중 사용자 승인이 필요한 행동이 있을 때만 Ask First를 더하며, 새 구조의 구체적 필요와 계획 문제/구현 위반을 구분한다([계획 경계](.agents/skills/memory-execute/references/conventions.md#planning-boundaries)).
+- 새 작업은 [검증 범위](.agents/skills/memory-execute/references/conventions.md#검증-범위-선택)를 실제 영향에 맞춘다. 단순한 저위험 변경은 [중복 설명을 자동으로 줄인다](.agents/skills/memory-execute/references/conventions.md#경량-실행). 확정한 검사와 승인·완료 요건은 유지한다.
 - 단일 Task에서는 [서로 독립인 일](.agents/skills/memory-execute/references/conventions.md#한-task-안의-병렬-실행)을 병렬로 진행한다. 구현은 범위가 분리되고 이득이 있을 때만 나눈다. 전체 실행의 리뷰와 독립 검사는 겹쳐도 단계 확정·기록·Git은 실행 담당 한 명이 맡는다.
 - 기본 실행은 Task 하나, 연속 실행은 사용자 범위에 따른다. 단독 단계는 선택한 작업만 수행하고 요청하지 않은 단계/수정/커밋이나 Task 완료·포인터 전진을 자동 수행하지 않는다. 단계에 허용되는 작업·최소 검증은 공통 규약의 Stage Isolation을 따른다.
 - 사전 AC와 유효 근거로 판정하고 실패·차단·stale를 숨기지 않는다. 조사 목적 달성과 실제 검사 결과는 구분한다. ready는 done이 아니며 전체 완료 전 공통 품질·커밋 정책 결과를 확인한다. 흔한 생략 핑계의 반론은 [Common Rationalizations](.agents/skills/memory-execute/references/conventions.md#common-rationalizations)에 있다.
