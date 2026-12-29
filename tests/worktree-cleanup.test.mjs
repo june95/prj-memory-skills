@@ -835,6 +835,23 @@ test('a cleanup that was interrupted while another one with the same id was bein
   assert.equal(historyOf(ctx).length, 1);
 });
 
+for (const [step, name] of [['begun', 'was interrupted after its first record'], ['marked', 'was interrupted before a removal'], ['none', 'finished']]) {
+  test('two runs of one cleanup keep one record: the other run ' + name + ' meanwhile', () => {
+    const ctx = promoted(), file = ask(ctx, ['worker', 'integration']);
+    const other = 'const { remove } = await import(' + JSON.stringify(pathToFileURL(helper).href) + '); remove(' + JSON.stringify(['remove', ctx.root, file]) +
+      ', { onStep: name => { if (name === ' + JSON.stringify(step) + ') process.exit(86); } });';
+    const out = during(ctx, file, 'matched', "cp.spawnSync(process.execPath, ['--input-type=module', '-e', " + JSON.stringify(other) + ']);');
+    assert.equal(out.result.status, 'removed', JSON.stringify(out));
+    // 다른 실행이 이미 제거한 공간에는 제거 명령을 다시 실행하지 않는다.
+    assert.equal(out.git.length, step === 'none' ? 0 : 2, JSON.stringify(out.git));
+    assert.deepEqual([stateOf(ctx, 'worker'), stateOf(ctx, 'integration')], ['removed', 'removed']);
+    const records = historyOf(ctx);
+    assert.deepEqual([records.length, records.filter(text => text.includes('- Status:')).length], [1, 1], records.join('\n'));
+    assert.deepEqual(fs.readdirSync(control(ctx.root)).filter(name => /^(?:writer|takeover)|pending$/.test(name)), []);
+    assert.deepEqual(remove(ctx, file, 'removed').record, out.result.record);
+  });
+}
+
 test('an integration space that is needed again is made again from its branch', () => {
   const ctx = promoted(), old = branchOid(ctx, 'prj/integration/' + ctx.batchId);
   remove(ctx, ask(ctx, ['integration']), 'removed');

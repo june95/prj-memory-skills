@@ -10868,12 +10868,14 @@ export function remove(args, hooks = {}) {
       if (!items.some(({ state }) => state === 'pending')) return finish('held', null, items);
       ctx.step('matched');
       lockRemoval(ctx);
-      // 판정하는 사이 같은 operationId의 다른 요청이 시작해 멈췄을 수 있다.
+      // 판정하는 사이 같은 operationId의 다른 요청이 시작해 멈췄을 수 있다. 같은 요청의 다른 실행이 시작했거나 마쳤으면 그 기록에서 이어 간다.
       same();
-      if (!ctx.registry.bytes.equals(view.ctx.registry.bytes)) throw blocked('changed');
-      // 판정과 잠금 사이에 시작한 세션이 있으면 첫 기록이 그 journal을 덮기 전에 멈춘다.
-      retentionControl(control, rootId, retentionWatch(), 'root', ctx.own);
-      beginRemoval(ctx, view, items, fingerprint);
+      if (!ctx.record) {
+        if (!ctx.registry.bytes.equals(view.ctx.registry.bytes)) throw blocked('changed');
+        // 판정과 잠금 사이에 시작한 세션이 있으면 첫 기록이 그 journal을 덮기 전에 멈춘다.
+        retentionControl(control, rootId, retentionWatch(), 'root', ctx.own);
+        beginRemoval(ctx, view, items, fingerprint);
+      }
     } else if (!ctx.own) {
       // 닫은 뒤 잠금을 풀기 전이나 푸는 도중에 멈췄으면 잠금을 얻어 남은 것까지 치운다.
       if (!left && ctx.record.status === 'closed' && !ctx.record.items.some(item => unsettledRemoval(ctx, item))) return outcome();

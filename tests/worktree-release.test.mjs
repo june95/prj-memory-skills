@@ -618,6 +618,43 @@ test('what changes right before the switch stops it and the root keeps taking pa
   }
 });
 
+test('a release that ran under the id of a stopped preparation used that id up, even when it was held, cut off or could not write', () => {
+  for (const status of ['released', 'held', 'cut', 'failed']) {
+    const ctx = ready(), { root, send } = ctx, batchId = id(), name = 'P01-T03', phase = path.join(taskDir(root), '..', 'phase.md');
+    if (status === 'held') { addToBase(ctx, 'late.txt', 'from base'); put(path.join(root, 'late.txt'), 'mine'); }
+    put(path.join(taskDir(root), '..', 'T03-new', 'task.md'), taskText().replaceAll(taskId, name).replace('# Task: T01', '# Task: T03'));
+    put(phase, read(phase).replace('\n\n## Progress', '\n| T03 | pending | 없음 | 새 작업 | [' + name + '](./T03-new/task.md) |\n\n## Progress'));
+    const proposal = { batchId, base: 'main', placement: 'separate', generated: [],
+      tasks: [{ key: { ...key, taskId: name }, writes: ['new.txt'], reads: [], contracts: [], integrationRequired: true }] };
+    const { base: from, proposalHash, streams: [{ space, tasks }] } = send('propose', proposal, 'proposed');
+    const rest = { disposable: false, autoRemove: false, cleanupApproval: null };
+    const request = { operationId: id(), rootId: registry(ctx).rootId, proposal, baseOid: from.oid, proposalHash, approval: null, spaces: [
+      { role: 'worker', path: space.path, branch: space.branch, tasks: tasks.map(({ key: mine, revision, contractHash }) => ({ key: mine, revision, contractHash })), ...rest },
+      { role: 'integration', path: path.join(root + '.worktrees', batchId, hash(batchId + '\0integration').slice(0, 32)), branch: 'prj/integration/' + batchId, tasks: [], ...rest },
+    ] };
+    const { fingerprint } = send('assign', request, 'ready');
+    request.approval = { fingerprint, evidence: '시험용 다음 배정 승인', checkedAt: '2026-12-18T13:00:00+09:00' };
+    send('assign', request, 'reserved');
+    const order = path.join(base, id() + '.json'), wrong = path.join(base, id() + '.json'), body = { version: 1, operationId: id(), batchId, fingerprint };
+    put(order, JSON.stringify(body));
+    put(wrong, JSON.stringify({ ...json(ask(ctx)), operationId: body.operationId }));
+    assert.deepEqual(during(ctx, order, 'locked', crash, 'provision'), { crashed: true });
+    if (status === 'cut') {
+      // 끊긴 요청의 잠금이 남아 새 요청 ID도 막힌다. 잘못 보낸 요청부터 마친다.
+      assert.deepEqual(during(ctx, wrong, 'journal-preparing', crash), { crashed: true });
+      assert.equal(send('provision', { ...body, operationId: id() }, 'busy').reason, 'interrupted');
+    }
+    if (status === 'failed') {
+      const out = during(ctx, wrong, 'journal-preparing', "throw Object.assign(new Error('full'), { code: 'ENOSPC' });");
+      assert.equal(out.result.status, 'error', JSON.stringify(out.result));
+    } else release(ctx, wrong, status === 'held' ? 'held' : 'released');
+    assert.equal(fs.existsSync(path.join(control(root), 'releases', body.operationId + '.json')), status !== 'failed');
+    assert.ok(!fs.existsSync(path.join(control(root), 'writer.lock')), status);
+    assert.equal(cli(['provision', root, order], 'blocked').reason, 'request-mismatch');
+    send('provision', { operationId: id(), batchId, fingerprint }, 'prepared');
+  }
+});
+
 test('a released root can take part in the next batch, and only one root space takes part at a time', () => {
   const ctx = ready(), { root, send } = ctx, batchId = id(), names = ['P01-T03', 'P01-T04'];
   for (const [index, name] of names.entries()) {
