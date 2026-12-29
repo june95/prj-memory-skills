@@ -61,7 +61,7 @@ linked worktree의 제거를 다룰 때는 현재 대상 worktree 아래에 있�
 
 공식 배포는 공통 원본에서 생성한 prj- 스킬을 skills CLI로 제공한다. `.agents/skills`는 개발 정본이고 source ID는 내부 주소다. 개발 source와 CodeBurn은 기본 설치 후보에서 제외하며 공개 항목은 `skills/`에 생성한다. internal opt-in은 비밀 보호 수단이 아니다. 기존 설치본은 자동 삭제·변환·덮어쓰지 않는다.
 
-배포 유지보수 명령은 `node scripts/build-skills.mjs`, `--publish`, `--check-published`다. 로컬 생성물은 ignored `dist/grill-us-skills`, Git 배포 snapshot은 `skills/`이며 생성물을 수동 편집하지 않는다. 사용자는 `npx skills@latest add june95/grill-us`로 public 이름을 선택하며 별도 Node 빌드를 하지 않는다. 실제 source·설치 위치를 확인하고 native 미검증 범위를 성공으로 확대하지 않는다.
+배포 유지보수 명령은 `node scripts/build-skills.mjs`, `--publish`, `--check-published`다. 로컬 생성물은 ignored `dist/grill-us-skills`, Git 배포 snapshot은 `skills/`이며 생성물을 수동 편집하지 않는다. 사용자는 `npx skills@latest add june95/prj-memory-skills`로 public 이름을 선택하며 별도 Node 빌드를 하지 않는다. 실제 source·설치 위치를 확인하고 native 미검증 범위를 성공으로 확대하지 않는다.
 
 ## Optional Profile
 
