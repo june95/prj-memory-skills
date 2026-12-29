@@ -7035,7 +7035,7 @@ const integrationOrder = [...queuedReasons, 'after-held', 'after-missing', 'no-c
   'contract-unreadable', 'unapproved-commit', 'out-of-scope', 'tracked-memory', 'conflict', 'merge-timeout', 'validation-failed',
   'validation-undecided', 'external-change', 'candidate-changed', 'source-mismatch', 'root-scope',
   // 반영에만 있는 사유다(worktrees.md의 반영 결과).
-  'commit-missing', 'result-changed', 'base-moved', 'evidence-changed', 'base-in-use', 'base-dirty', 'approval-mismatch', 'approval-early'];
+  'commit-missing', 'result-changed', 'base-moved', 'evidence-changed', 'base-in-use', 'base-dirty', 'submodule-files', 'approval-mismatch', 'approval-early'];
 // 다시 보려면 오래 걸리는 사유다. 이 사유로 보류한 결과는 그 Task를 지정했을 때만 다시 심사한다.
 const namedReasons = new Set(['merge-timeout', 'validation-failed', 'validation-undecided']);
 
@@ -9164,7 +9164,7 @@ function applyPromotion(ctx, request, output) {
 /**
  * 기준 브랜치를 연 작업 트리의 실제 경로다. 없으면 null이다. 안전하게 옮길 수 없으면 사유를 더한다. 그 작업 트리에 커밋하지 않은 변경이나 끝나지
  * 않은 Git 작업이 있으면 base-dirty다. 여러 곳에서 열었거나, 폴더가 없거나 다른 작업 트리의 것이거나, rebase·bisect가 잡고 있거나, 배정한 공간이면
- * base-in-use다. 루트면 배정 밖 Task와의 겹침도 본다.
+ * base-in-use다. 후보에 없는 하위 모듈의 자리에 빈 폴더가 아닌 것이 있으면 submodule-files다. 루트면 배정 밖 Task와의 겹침도 본다.
  */
 function basePlace(ctx, work, record, reasons) {
   const { env, judge } = work, { baseRef, baseOid, candidateOid, results } = record;
@@ -9184,8 +9184,11 @@ function basePlace(ctx, work, record, reasons) {
   }
   const marks = unfinishedMarks.map(name => path.join(location.gitDir, name)).filter(presentOrUnknown), files = uncommittedPaths(place);
   if (marks.length || !files || files.length) reasons.add('base-dirty', { paths: [place, ...marks, ...(files ?? []).map(name => path.join(place, name))] });
-  // 후보를 확인하지 못했으면(candidate-changed) 그 변경을 읽지 못할 수 있어 겹침은 보지 않는다. targetHolds가 확인한 후보만 심사 문맥의 위치가 된다.
-  if (place === env.project && judge.tip === candidateOid) {
+  // 후보를 확인하지 못했으면(candidate-changed) 그 변경을 읽지 못할 수 있어 하위 모듈과 겹침은 보지 않는다. targetHolds가 확인한 후보만 심사 문맥의
+  // 위치가 된다.
+  if (judge.tip !== candidateOid) return place;
+  for (const { code, paths } of droppedSubmodules(place, baseOid, candidateOid)) reasons.add(code, { paths: paths.map(name => path.join(place, name)) });
+  if (place === env.project) {
     const issue = rootScopeIssue(judge);
     if (issue) reasons.add(issue.code, issue);
     const [first, ...along] = results.map(({ key }) => key);
@@ -9212,8 +9215,9 @@ function branchHolders(commonDir, ref) {
 /**
  * 기준 브랜치를 후보로 옮긴다. 연 작업 트리가 없으면 update-ref가 옮기는 순간의 값을 옛 위치와 비교해 다르면 거부한다. 있으면 거기서 빨리 감기
  * 병합을 해 파일도 함께 옮긴다. 병합은 옛 위치를 비교하지 않는다. 기준 브랜치가 그사이 후보와 갈라졌거나 사용자 파일(무시되는 파일 포함)을 덮어야
- * 하면 거부한다. 후보가 바꾸지 않는 파일의 사용자 변경은 그대로 두고 옮긴다. Git이 스스로 실패로 끝났을 때만 false다. 그때는 브랜치를 옮기지 않은
- * 것이다. 옮겼는지는 settlePromotion이 실제 브랜치로 정한다.
+ * 하면 거부한다. 다만 후보에 없는 하위 모듈의 자리에 있는 파일은 거부하지 않고 지울 수 있어 basePlace가 먼저 본다. 후보가 바꾸지 않는 파일의 사용자
+ * 변경은 그대로 두고 옮긴다. Git이 스스로 실패로 끝났을 때만 false다. 그때는 브랜치를 옮기지 않은 것이다. 옮겼는지는 settlePromotion이 실제
+ * 브랜치로 정한다.
  * 병합 전략은 -s로 정하고(pull.twohead를 쓰지 않는다) 브랜치의 mergeOptions 설정은 덮는다. 둘 가운데 하나에라도 ours·subtree 전략이 있으면
  * --ff-only여도 Git이 후보와 다른 병합 커밋을 만든다. 병합 뒤의 자동 정리(gc)도 띄우지 않는다. 루트의 쓰기 잠금을 쥔 채 오래 걸리거나 Git이 뒤에 남을
  * 수 있다.

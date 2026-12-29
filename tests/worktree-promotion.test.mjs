@@ -1227,6 +1227,79 @@ describe('promote', { concurrency }, () => {
     assert.deepEqual(differ, [9]);
   });
 
+  // [없어지는 하위 모듈의 자리, 그 안의 사용자 파일, 기준 브랜치를 연 곳]이다. 후보는 src/a.js를 새로 둔다.
+  for (const [link, mine, opened = 'the root'] of [['src/a.js', 'secret.txt'], ['src/a.js/mod', 'secret.txt'], ['src', 'a.js/inner.txt'], ['src', 'secret.txt'],
+    ['src/a.js', 'secret.txt', 'another worktree']]) test(`the user file ${mine} in the submodule ${link} that the candidate drops is never deleted from ${opened}`, async () => {
+    const source = path.join(fx.base, `module${++fx.counter}`);
+    fs.mkdirSync(source);
+    await git(source, 'init', '-q');
+    await git(source, 'commit', '-q', '--allow-empty', '-m', 'one');
+    /** 기준 브랜치에 하위 모듈이 있고, 그 안의 mine은 Git이 무시하는 사용자 파일이다. A의 결과는 하위 모듈을 없애고 src/a.js를 둔다. lib은 그대로 남는다. */
+    const withModule = async () => {
+      const project = await newProject(), at = name => path.join(project, ...name.split('/'));
+      for (const [name, file] of [[link, mine], ['lib', 'secret.txt']]) {
+        await git(project, '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', source, name);
+        fs.appendFileSync(path.join(project, '.git', 'modules', ...name.split('/'), 'info', 'exclude'), '\n*\n');
+        put(path.join(at(name), ...file.split('/')), 'mine');
+      }
+      await git(project, 'commit', '-q', '-m', 'chore: add submodules');
+      const ctx = await setup(['A', 'B'], { on: { project } }), space = ctx.pathOf('A');
+      await git(space, 'rm', '-q', '--cached', link);
+      fs.rmdirSync(path.join(space, ...link.split('/')));
+      if (link === 'src/a.js/mod') fs.rmdirSync(path.join(space, 'src', 'a.js'));
+      await complete(ctx, 'A');
+      // src 자리의 하위 모듈은 A의 범위보다 넓어 사용자가 확인한 경로로 통합한다.
+      let made = await integrateStart(ctx);
+      if (link === 'src') {
+        const { resultId, reasons } = made.result.results.find(item => nameOf(item.key) === 'A');
+        assert.deepEqual(codes(reasons), ['out-of-scope'], show(made));
+        made = await integrateStart(ctx, { task: T.A.key, confirmed: { resultId, paths: [link], commits: [] } });
+      }
+      assert.equal(made.result.status, 'candidate', show(made));
+      assert.equal((await integrateFinish(ctx, made.result.candidate)).result.status, 'integrated');
+      return { ctx, lib: path.join(at('lib'), 'secret.txt') };
+    };
+    const { ctx, lib } = await withModule(), { project } = ctx;
+    const candidate = await candidateOf(ctx), checked = await promote(ctx, finishRequest(candidate, candidate.checks));
+    assert.deepEqual(outcome(checked), [0, 'verified'], show(checked));
+    // 다른 작업 트리가 열었으면 하위 모듈의 자리는 처음에 빈 폴더다. 루트의 같은 자리는 그대로 남는다.
+    const place = opened === 'the root' ? project : path.join(fx.base, `open${++fx.counter}`), sub = path.join(place, ...link.split('/'));
+    const kept = [path.join(sub, ...mine.split('/')), lib];
+    if (place !== project) {
+      await git(project, 'switch', '-q', '-c', 'side');
+      await git(project, 'worktree', 'add', '-q', place, 'main');
+      put(kept[0], 'mine');
+    }
+    const held = async (request, file = kept[0]) => {
+      const before = await snapshot(ctx), out = await promote(ctx, request);
+      assert.deepEqual([...outcome(out), out.result.reasons[0].paths, out.result.promotion.fingerprint], [1, 'held', 'submodule-files', [sub], null], show(out));
+      assert.deepEqual([await snapshot(ctx), recordOf(ctx, candidate.attempt).state, read(file), read(kept[1])], [before, 'verified', 'mine', 'mine']);
+    };
+    await held(applyRequest(candidate));
+    // 폴더를 옮기고 그 자리에 둔 링크·junction도 멈춘다. Linux는 하위 모듈이 바뀐 것으로도 본다.
+    const aside = path.join(fx.base, `aside${++fx.counter}`), moved = path.join(aside, ...mine.split('/'));
+    fs.renameSync(sub, aside);
+    fs.rmSync(path.join(aside, '.git'), { force: true });
+    fs.symlinkSync(aside, sub, 'junction');
+    const linked = await promote(ctx, applyRequest(candidate));
+    assert.ok(codes(linked.result.reasons).includes('submodule-files'), show(linked));
+    assert.equal(read(moved), 'mine');
+    // 자리까지 없애면 하위 모듈을 지운 변경이다. 빈 폴더로 두면 반영할 수 있다. 승인한 뒤 다시 채워지면 멈추고, 비우면 같은 요청으로 반영한다.
+    fs.unlinkSync(sub);
+    const gone = codes((await promote(ctx, applyRequest(candidate))).result.reasons);
+    assert.deepEqual([gone.includes('base-dirty'), gone.includes('submodule-files')], [true, false], gone.join());
+    fs.mkdirSync(sub);
+    const promotion = await tableOf(ctx, candidate), request = requestFile(applyRequest(promotion, approve(promotion))), late = path.join(sub, 'late.txt');
+    put(late, 'mine');
+    await held(request, late);
+    fs.unlinkSync(late);
+    const out = await promote(ctx, request);
+    assert.deepEqual([...outcome(out), await oidOf(project, 'main')], [0, 'promoted', candidate.candidateOid], show(out));
+    assert.deepEqual([read(moved), read(kept[1]), fs.lstatSync(path.join(place, 'src', 'a.js')).isFile()], ['mine', 'mine', true]);
+    assert.equal(out.result.promotion.basePath, place);
+    if (place !== project) assert.equal(read(path.join(project, ...link.split('/'), ...mine.split('/'))), 'mine');
+  });
+
   test('the documented commands show submodule changes and hidden characters whatever the settings are, and run no configured program', async () => {
     const { project } = await setup(['A', 'B']), git0 = (...args) => git(project, ...args), sub = digit => `160000,${digit.repeat(40)},sub`;
     // 하위 모듈의 변경을 숨기는 설정이다. 하위 모듈의 저장소는 없어도 된다.
