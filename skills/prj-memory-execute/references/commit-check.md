@@ -341,7 +341,7 @@ Task를 완료 처리할 때 확인된 소유 작업 항목과 이 Task의 OS �
 
 기본 `.memory` 로컬 정책으로 전환할 때, 사용자에게 승인받은 기존 추적 파일만 index에서 뺄 수 있다. 일반 전환과 [추적 메모리 보호](conventions.md#tracked-memory-guard)의 (b)는 아래 같은 단계를 따른다. Plan을 승인받거나 (b)를 골랐다는 사실만으로 실행하지 않는다. 현재 worktree와 로컬 파일 보존을 확인하고, 사용자가 승인한 개별 파일의 정확한 저장소 상대 경로를 남긴다.
 
-1. 현재 Git root에서 `git ls-files --stage -z -- .memory`를 읽어 NUL로 나뉜 실제 index 경로를 승인 목록과 그대로 대조한다. 명시적 공유 예외를 제외하고, 각 승인 항목이 정확히 일치하는 stage 0 파일 항목 하나이며 로컬에 파일이 있는지 확인한다. 폴더·패턴·파일명으로 확인되지 않은 항목, 중복·충돌·조회 실패가 있으면 쓰기를 보류한다.
+1. 현재 Git root에서 `git --icase-pathspecs ls-files --stage -z -- .memory`를 읽어 NUL로 나뉜 실제 index 경로를 승인 목록과 그대로 대조한다. 명시적 공유 예외를 제외하고, 각 승인 항목이 정확히 일치하는 stage 0 파일 항목 하나이며 로컬에 파일이 있는지 확인한다. 폴더·패턴·파일명으로 확인되지 않은 항목, 중복·충돌·조회 실패가 있으면 쓰기를 보류한다.
 2. 실행 직전에 HEAD, 전체 staged 경로·상태 및 index의 mode·object ID·stage, 승인 로컬 파일의 상태를 확인한다. staged 경로·상태는 `git diff --cached --no-ext-diff --no-textconv --no-renames --name-status -z`로 읽는다. 승인 경로가 HEAD 리비전에도 존재하고 그 경로의 stage 0 항목이 HEAD와 같은지 대조한다. 승인 경로 자체에 기존 staged 차이가 있거나 대상이 바뀌거나 대조할 수 없으면 보류한다.
 3. 확인된 승인 파일명만 형식 그대로 `git --literal-pathspecs rm --cached -- <승인 파일 경로> ...`의 개별 인자로 넘긴다. 정해진 한 호출에 넣을 수 있게 구조화된 인자 또는 셸에서 리터럴로 전달되는 개별 인용을 쓴다. 경로를 공백·출력 줄로 재분할하거나, 패턴·폴더·재귀·force·미일치 무시 옵션으로 변경하지 않는다. 명령이 실패하면 결과를 성공으로 기록하지 않는다.
 4. 실행 뒤 HEAD가 같고, 새 staged `D`가 승인 목록과 정확히 같고, 대상 index 항목이 사라졌으며 각 로컬 파일과 그 내용이 유지됐는지 확인한다. 승인 경로 밖의 기존 staged 상태와 전체 index 항목의 mode·object ID·stage도 앞 기록과 같아야 한다. 달라졌거나 확인할 수 없으면 커밋을 보류하고 차이만 알린다. 승인 없이 범위를 늘리거나 사용자 index를 고치지 않는다. Migration Index Deletions에는 승인 근거, 경로, 로컬 보존과 기존 staged 대조 결과를 기록한다.

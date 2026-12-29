@@ -6,6 +6,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { ownedTemp } from './helpers/owned-temp.mjs';
 
 // 검증된 커밋의 통합(worktrees.md의 Integration) 회귀. 모든 자료는 OS 임시 폴더의 격리 저장소에서만 만든다.
 // 시나리오마다 저장소가 따로라 동시에 실행한다. 그래서 git과 도우미는 모두 기다리지 않는 호출로 부른다.
@@ -613,7 +614,7 @@ const outboxFile = (ctx, name, resultId) => path.join(ctx.pathOf(name), '.memory
 describe('integrate', { concurrency }, () => {
   before(() => {
     const parent = fs.realpathSync.native(os.tmpdir());
-    const base = fs.realpathSync.native(fs.mkdtempSync(path.join(parent, 'grill-wt-integ-')));
+    const base = fs.realpathSync.native(ownedTemp(path.join(parent, 'grill-wt-integ-')));
     const globalConfig = path.join(base, 'global.gitconfig');
     put(globalConfig, '[init]\n\tdefaultBranch = main\n[user]\n\tname = fixture\n\temail = fixture@example.invalid\n');
     // 이름·메일이 없고, 호스트 이름으로 추측하지도 않는 설정이다.

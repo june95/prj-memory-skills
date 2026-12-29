@@ -15,6 +15,7 @@ import { Readable } from 'node:stream';
 import { after, afterEach, describe, mock, test } from 'node:test';
 
 import { RULESET, auditLocal } from '../.agents/skills/skill-audit/references/audit-rules.mjs';
+import { ownedTemp } from './helpers/owned-temp.mjs';
 
 // Any real request, connection or name lookup fails the run: only the fake may answer. One
 // loopback test restores sockets and the lookup of 127.0.0.1 for its own local server.
@@ -32,7 +33,7 @@ mock.method(https, 'get', refuse('get'));
 const { auditGitHub } = await import('../.agents/skills/skill-audit/references/audit-github.mjs');
 afterEach(() => assert.deepEqual(realNetwork, []));
 
-const area = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'skill-audit-github-'));
+const area = ownedTemp(path.join(fs.realpathSync.native(os.tmpdir()), 'skill-audit-github-'));
 after(() => fs.rmSync(area, { recursive: true, force: true }));
 
 const API = 'api.github.com';

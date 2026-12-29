@@ -6,6 +6,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { ownedTemp } from './helpers/owned-temp.mjs';
 
 // 검증한 통합 결과의 기준 브랜치 반영(worktrees.md의 Promotion) 회귀. 모든 자료는 OS 임시 폴더의 격리 저장소에서만 만든다.
 // 시나리오마다 저장소가 따로라 동시에 실행한다. 그래서 git과 도우미는 모두 기다리지 않는 호출로 부른다.
@@ -450,7 +451,7 @@ async function crashAt(ctx, request, step, command) {
 
 describe('promote', { concurrency }, () => {
   before(() => {
-    const base = fs.realpathSync.native(fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'grill-wt-promo-')));
+    const base = fs.realpathSync.native(ownedTemp(path.join(fs.realpathSync.native(os.tmpdir()), 'grill-wt-promo-')));
     const globalConfig = path.join(base, 'global.gitconfig');
     put(globalConfig, '[init]\n\tdefaultBranch = main\n[user]\n\tname = fixture\n\temail = fixture@example.invalid\n[pull]\n\ttwohead = subtree\n');
     const runner = path.join(base, 'runner.mjs');

@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import childProcess, { spawnSync } from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { ownedTemp } from './helpers/owned-temp.mjs';
 
 // 예약한 공간의 준비(worktrees.md의 Provision) 회귀. 모든 자료는 OS 임시 폴더의 격리 저장소에서만 만든다.
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -101,7 +102,7 @@ function makeGit(env) {
 
 before(() => {
   const parent = fs.realpathSync.native(os.tmpdir());
-  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(parent, 'grill-worktree-provision-')));
+  const base = fs.realpathSync.native(ownedTemp(path.join(parent, 'grill-worktree-provision-')));
   const globalConfig = path.join(base, 'global.gitconfig');
   put(globalConfig, '');
   const env = isolatedEnv(globalConfig);

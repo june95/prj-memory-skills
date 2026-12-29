@@ -8,6 +8,7 @@ import { claudeArgs, createResultDirectory, loadItems, main, measureErrors, pars
 import { skillRouting, agentChildEnv } from './helpers/native-skills-smoke.mjs';
 import { spawnSync } from 'node:child_process';
 import os from 'node:os';
+import { ownedTemp } from './helpers/owned-temp.mjs';
 
 // 공개 스킬 발동 경계의 결정적 회귀 검사다. 영어 단어 겹침(TF-IDF cosine) 근사이며,
 // 의미 판단과 한국어 요청의 실제 발동은 다루지 않는다(모델로 하는 on-demand 측정은 별도).
@@ -337,7 +338,7 @@ test('measurement CLI rejects bad usage before any install or model call', () =>
   assert.deepEqual(parseArgs(['--model', 'm', '--with', 'https://github.com/o/r', '--with-skill', 'idea']).withSources, ['https://github.com/o/r']);
   // 실제 CLI도 사용 오류에서는 설치용 임시 root 등 아무것도 만들지 않고 exit 1로 끝난다.
   // 자식의 임시 폴더를 이 테스트 소유 폴더로 지정한다. 병렬 suite가 공용 임시 폴더에 만드는 root와 섞이지 않는다.
-  const temp = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'grill-skills-usage-'));
+  const temp = ownedTemp(path.join(fs.realpathSync(os.tmpdir()), 'grill-skills-usage-'));
   try {
     const run = spawnSync(process.execPath, [path.join(repository, 'scripts', 'measure-skill-routing.mjs'), '--model', 'claude-opus-5-5', '--host', 'codex'], { encoding: 'utf8', env: agentChildEnv(temp) });
     assert.equal(run.status, 1);
@@ -397,7 +398,7 @@ emit({ type: 'result', subtype: 'success', is_error: false, permission_denials: 
 `;
 
 function scratchDirectory(t) {
-  const scratch = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'grill-routing-test-'));
+  const scratch = ownedTemp(path.join(fs.realpathSync(os.tmpdir()), 'grill-routing-test-'));
   t.after(() => fs.rmSync(scratch, { recursive: true, force: true }));
   return scratch;
 }

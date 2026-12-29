@@ -1152,6 +1152,8 @@ export function checkGitCases({ commitCheckText, resumeText } = {}) {
 
 /** 전체 검사가 실행하는 회귀다. tests/의 다른 시험 파일은 manualSuites에 이유와 함께 있어야 한다. */
 export const regressionSuites = ['validate-skills', 'build-skills', 'repository-skills', 'skills-install', 'skill-routing',
+  // 시험이 만든 임시 폴더의 기록과 정리다.
+  'owned-temp',
   // 스킬 검사기의 오프라인 회귀(가짜 원격·OS 응답)다.
   'skill-audit-core', 'skill-audit-rules', 'skill-audit-github', 'skill-audit-installed', 'skill-audit-windows', 'skill-audit-delivery',
   // 병렬 작업의 단계별 회귀와 전체 흐름이다. 임시 저장소에서만 워크트리를 만든다.

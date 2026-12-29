@@ -10,6 +10,7 @@ import { buildSkills, checkPublishedSkills, SkillPublishError } from '../scripts
 import { checkSkillFrontmatter, checkLinks, readFences, rewriteMarkdownLinks } from '../scripts/validate-skills.mjs';
 import { collectLocal } from '../.agents/skills/skill-audit/references/audit-core.mjs';
 import { RULESET } from '../.agents/skills/skill-audit/references/audit-rules.mjs';
+import { ownedTemp } from './helpers/owned-temp.mjs';
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const moduleFile = path.join(repository, 'scripts/build-skills.mjs');
@@ -30,7 +31,7 @@ function changeMetadata(root, change) {
 /** 외부 root를 따라가지 않고 tests가 만든 명시 OS temp fixture만 제거한다. */
 function fixture(t) {
   const parent = fs.realpathSync(os.tmpdir());
-  const root = fs.mkdtempSync(path.join(parent, 'grill-skills-test-'));
+  const root = ownedTemp(path.join(parent, 'grill-skills-test-'));
   write(path.join(root, '.grill-us-skills-fixture.json'), JSON.stringify({ purpose: 'grill-us independent skills tests' }));
   write(path.join(root, 'packaging/grill-us.json'), fs.readFileSync(path.join(repository, 'packaging/grill-us.json')));
   for (const relative of metadata(root).sourceFiles) write(sourceAt(root, relative), fs.readFileSync(sourceAt(repository, relative)));

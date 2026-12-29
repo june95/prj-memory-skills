@@ -10,10 +10,11 @@ import path from 'node:path';
 import { after, describe, test } from 'node:test';
 
 import { LIMITS, collectLocal, createBudget, inventoryFromEntries, summarize } from '../.agents/skills/skill-audit/references/audit-core.mjs';
+import { ownedTemp } from './helpers/owned-temp.mjs';
 
 const windows = process.platform === 'win32';
 const runsAsRoot = !windows && process.getuid() === 0;
-const area = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'skill-audit-core-'));
+const area = ownedTemp(path.join(fs.realpathSync.native(os.tmpdir()), 'skill-audit-core-'));
 after(() => fs.rmSync(windows ? `\\\\?\\${area}` : area, { recursive: true, force: true }));
 
 const EPOCH = 1_000_000_000;

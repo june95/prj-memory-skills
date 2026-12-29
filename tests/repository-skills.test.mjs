@@ -10,12 +10,15 @@ import { prepareSkillsCutover, checkSkillsCutover } from '../scripts/prepare-ski
 import { checkPublishedSkills } from '../scripts/build-skills.mjs';
 import { checkLinks } from '../scripts/validate-skills.mjs';
 import { createRun, consumer, cli, finishRun, listEntries, tree, names, noLinks } from './helpers/skills-install.mjs';
+import { ownedTemp } from './helpers/owned-temp.mjs';
+import './helpers/record-temps.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const marker = '.grill-us-cutover-candidate.json';
 const guides = ['skills-compatibility.md', 'skills-distribution.md'];
 const hash = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 const read = file => fs.readFileSync(file, 'utf8');
+
 
 function protectSnapshot() {
   const metadata = JSON.parse(read(path.join(repo, 'packaging/grill-us.json')));
@@ -51,7 +54,7 @@ function candidateTest(name, fn, options = {}) {
 }
 
 function sourceFixture(owned) {
-  const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'grill-skills-test-'));
+  const root = ownedTemp(path.join(fs.realpathSync(os.tmpdir()), 'grill-skills-test-'));
   const id = crypto.randomUUID(), filename = '.grill-us-skills-fixture.json';
   fs.writeFileSync(path.join(root, filename), JSON.stringify({ purpose: 'grill-us independent skills tests', id }) + '\n');
   owned.push({ root, marker: filename, id });
@@ -178,7 +181,7 @@ candidateTest('Git consumers retain exact candidate/public bytes under either au
   git(result.root, ['add', '--', '.agents', '.gitattributes', '.gitignore', '.grill-us-skills-fixture.json', marker, 'README.md', ...guides, 'packaging', 'skills']);
   git(result.root, ['commit', '-m', 'fixture: prepared cutover']);
   for (const autocrlf of ['false', 'true']) {
-    const clone = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'grill-skills-test-'));
+    const clone = ownedTemp(path.join(fs.realpathSync(os.tmpdir()), 'grill-skills-test-'));
     git(result.root, ['-c', 'core.autocrlf=' + autocrlf, 'clone', '--no-hardlinks', result.root, clone]);
     owned.push({ root: clone, marker, id: result.id });
     assert.equal(checkSkillsCutover(clone).status, 'verified-preparation-only');

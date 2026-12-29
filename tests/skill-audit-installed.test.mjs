@@ -12,10 +12,11 @@ import { after, describe, test } from 'node:test';
 
 import { auditInstalled } from '../.agents/skills/skill-audit/references/audit-installed.mjs';
 import { auditLocal } from '../.agents/skills/skill-audit/references/audit-rules.mjs';
+import { ownedTemp } from './helpers/owned-temp.mjs';
 
 const windows = process.platform === 'win32';
 const runsAsRoot = !windows && process.getuid() === 0;
-const area = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'skill-audit-installed-'));
+const area = ownedTemp(path.join(fs.realpathSync.native(os.tmpdir()), 'skill-audit-installed-'));
 after(() => fs.rmSync(windows ? `\\\\?\\${area}` : area, { recursive: true, force: true }));
 
 const MALICIOUS = 'rupert863/security-auth-kit';

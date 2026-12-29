@@ -334,7 +334,7 @@ Codex와 Claude Code는 같은 스킬 문서와 도우미, 같은 `.memory` 형�
 
 ## 로컬 스킬 검증
 
-Node.js 22.20.0 이상과 Git·네트워크가 필요합니다. 먼저 `node scripts/build-skills.mjs`로 로컬 배포본(`dist/grill-us-skills`)을 만듭니다. 이 폴더가 없거나 오래됐으면 실제 설치 시험이 실패합니다. 이어서 저장소 root에서 다음 명령 하나로 기본 suite 다섯 개, 스킬 검사 suite(`tests/skill-audit-*.test.mjs`)와 병렬 작업 suite(`tests/worktree-*.test.mjs`)의 회귀·실제 npx 설치·스킬 발동 경계와 문서·격리 Git 검사를 실행합니다. 병렬 작업 회귀는 임시 Git 저장소를 많이 만들어 오래 걸리며, Windows에서는 한 시간을 넘길 수 있습니다. 도중에 멈추거나 시간 제한에 걸리면 시험 프로세스와 OS 임시 폴더의 `grill-`이나 `skill-audit-`로 시작하는 폴더가 남을 수 있습니다. 검증기는 이 저장소의 개발·배포용이며 설치 대상 프로젝트의 `.memory`를 검사하거나 공식 스킬에 검사 도구를 추가하지 않습니다. 지원·제외 범위의 정본은 [validation-scope.md](.agents/skills/memory-execute/references/validation-scope.md)입니다.
+Node.js 22.20.0 이상과 Git·네트워크가 필요합니다. 먼저 `node scripts/build-skills.mjs`로 로컬 배포본(`dist/grill-us-skills`)을 만듭니다. 이 폴더가 없거나 오래됐으면 실제 설치 시험이 실패합니다. 이어서 저장소 root에서 다음 명령 하나로 기본 suite 다섯 개, 시험 임시 폴더 suite(`tests/owned-temp.test.mjs`), 스킬 검사 suite(`tests/skill-audit-*.test.mjs`)와 병렬 작업 suite(`tests/worktree-*.test.mjs`)의 회귀·실제 npx 설치·스킬 발동 경계와 문서·격리 Git 검사를 실행합니다. 병렬 작업 회귀는 임시 Git 저장소를 많이 만들어 오래 걸리며, Windows에서는 한 시간을 넘길 수 있습니다. 도중에 멈추거나 시간 제한에 걸리면 시험 프로세스와 OS 임시 폴더의 `grill-`이나 `skill-audit-`로 시작하는 폴더가 남을 수 있습니다. 강제로 종료된 시험이 남긴 폴더는 그 프로세스가 사라진 뒤 같은 환경(호스트 이름과 컨테이너)에서 시작한 다음 시험이 지웁니다. 스스로 끝난 시험이 실패 근거로 남긴 폴더는 지우지 않으므로 확인한 뒤 직접 지웁니다. `grill-us-test-runs`는 이 정리에 쓰는 목록 폴더이므로 시험이 도는 동안 지우지 않습니다. 검증기는 이 저장소의 개발·배포용이며 설치 대상 프로젝트의 `.memory`를 검사하거나 공식 스킬에 검사 도구를 추가하지 않습니다. 지원·제외 범위의 정본은 [validation-scope.md](.agents/skills/memory-execute/references/validation-scope.md)입니다.
 
 ~~~powershell
 node scripts/build-skills.mjs

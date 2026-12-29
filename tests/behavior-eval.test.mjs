@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { repository, installerEnv } from './helpers/skills-install.mjs';
+import { ownedTemp } from './helpers/owned-temp.mjs';
+import './helpers/record-temps.mjs';
 import { scenarioErrors, fixtureErrors, fixtureFiles, isRealDirectory, loadScenarios, parseArgs, evalArgs, graderArgs, prepareFixture, snapshotWorkspace, contentsBefore, evaluateWorkspace, parseTrailers,
   evaluateCommands, evalEnv, transcriptOf, graderPrompt, parseGrade, verdictOf, summarizeBehavior, assertSupportedClaude, deniedOutside, main } from '../scripts/eval-skill-behavior.mjs';
 
@@ -12,7 +14,7 @@ import { scenarioErrors, fixtureErrors, fixtureFiles, isRealDirectory, loadScena
 // 실행: node --test tests/behavior-eval.test.mjs
 
 function scratch(t) {
-  const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'grill-behavior-test-'));
+  const root = ownedTemp(path.join(fs.realpathSync(os.tmpdir()), 'grill-behavior-test-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   return root;
 }

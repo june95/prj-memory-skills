@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import test from 'node:test';
+import { ownedTemp } from './helpers/owned-temp.mjs';
 
 const require = createRequire(import.meta.url);
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
@@ -54,7 +55,7 @@ test('omitting reviewedTargets still requires protected branches', async () => {
 });
 
 test('a passing private manual run publishes only a manual status and no case PR', async t => {
-  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'release-tester-manual-'));
+  const temp = ownedTemp(path.join(os.tmpdir(), 'release-tester-manual-'));
   t.after(() => fs.rmSync(temp, {recursive: true}));
   const folder = path.join(temp, 'release-tester-download');
   fs.mkdirSync(path.join(folder, 'cases'), {recursive: true});

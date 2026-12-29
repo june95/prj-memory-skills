@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { checkLinks } from '../scripts/validate-skills.mjs';
+import { ownedTemp } from './helpers/owned-temp.mjs';
 
 // 병렬 작업의 처음부터 끝까지와 기존 단일 작업의 호환 회귀다. 단계마다의 세부 경계는 각 worktree-*.test.mjs가 본다.
 // 사용자의 승인과 세션은 명시적인 요청 값과 별도 프로세스로 대신한다. 모든 저장소와 설치 사본은 OS 임시 폴더에만 만든다.
@@ -290,7 +291,7 @@ function removalOf({ rootId, rows }, paths) {
 
 describe('parallel flow', { concurrency: true }, () => {
   before(() => {
-    const base = fs.realpathSync.native(fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'grill-wt-flow-')));
+    const base = fs.realpathSync.native(ownedTemp(path.join(fs.realpathSync.native(os.tmpdir()), 'grill-wt-flow-')));
     const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_/i.test(name)));
     const config = path.join(base, 'global.gitconfig');
     put(config, '[init]\n\tdefaultBranch = main\n[user]\n\tname = fixture\n\temail = fixture@example.invalid\n');

@@ -12,11 +12,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { collectLocal, inventoryFromEntries } from '../.agents/skills/skill-audit/references/audit-core.mjs';
 import { RULESET, auditLocal, classifySource, evaluate } from '../.agents/skills/skill-audit/references/audit-rules.mjs';
+import { ownedTemp } from './helpers/owned-temp.mjs';
 
 const windows = process.platform === 'win32';
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const REFERENCES = path.join(ROOT, '.agents', 'skills', 'skill-audit', 'references');
-const area = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'skill-audit-rules-'));
+const area = ownedTemp(path.join(fs.realpathSync.native(os.tmpdir()), 'skill-audit-rules-'));
 after(() => fs.rmSync(windows ? `\\\\?\\${area}` : area, { recursive: true, force: true }));
 
 const sha = (value) => createHash('sha256').update(value).digest('hex');

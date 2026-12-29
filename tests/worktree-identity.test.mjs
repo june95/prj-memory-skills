@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { buildSkills } from '../scripts/build-skills.mjs';
+import { ownedTemp } from './helpers/owned-temp.mjs';
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const helperSource = path.join(repository, '.agents/skills/memory-execute/references/worktrees.mjs');
@@ -76,7 +77,7 @@ function volumeJunction(link, target) {
 
 before(() => {
   const parent = fs.realpathSync.native(os.tmpdir());
-  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(parent, prefix)));
+  const base = fs.realpathSync.native(ownedTemp(path.join(parent, prefix)));
   const globalConfig = path.join(base, 'global.gitconfig');
   write(globalConfig, '');
   const env = isolatedEnv(globalConfig);
@@ -2430,8 +2431,8 @@ test('a listed root whose Git admin folder lies outside this repository is held 
 
 test('single-skill installs carry the same helper and give the same answers without a public entry', t => {
   const parent = fs.realpathSync(os.tmpdir());
-  const source = fs.mkdtempSync(path.join(parent, 'grill-skills-test-'));
-  const install = fs.mkdtempSync(path.join(parent, prefix));
+  const source = ownedTemp(path.join(parent, 'grill-skills-test-'));
+  const install = ownedTemp(path.join(parent, prefix));
   t.after(() => {
     for (const root of [source, install]) {
       assert.equal(path.dirname(fs.realpathSync(root)), parent);

@@ -11,8 +11,12 @@ import {
   extractMarkdownAnchors, extractTaskTemplateContract, checkMemoryExamples, checkOfflineHtmlResources,
   main, manualSuites, regressionSuites, runSuites, suiteGroups, suiteListIssues
 } from '../scripts/validate-skills.mjs';
+import { listFolder, ownedTemp } from './helpers/owned-temp.mjs';
+import './helpers/record-temps.mjs';
 
 const moduleURL = new URL('../scripts/validate-skills.mjs', import.meta.url).href;
+// 자식이 만드는 임시 폴더도 목록에 적는다.
+const recording = ['--import', new URL('./helpers/record-temps.mjs', import.meta.url).href];
 const errors = out => out.diagnostics.filter(d => d.severity === 'error');
 const ticks = '`'.repeat(3);
 
@@ -43,7 +47,7 @@ test('offline HTML allows source links and rejects runtime script and stylesheet
 
 // 회귀 fixture는 OS temp에만 두며 원본 저장소를 실패 상태로 바꾸지 않는다.
 function fixture(t, documents = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'grill-skills-fixture-'));
+  const root = ownedTemp(path.join(os.tmpdir(), 'grill-skills-fixture-'));
   for (const [file, contents] of Object.entries({ 'AGENTS.md': '# Instructions\n', 'README.md': '# Readme\n', ...documents })) {
     const absolute = path.join(root, file);
     fs.mkdirSync(path.dirname(absolute), { recursive: true });
@@ -451,7 +455,7 @@ test('cleanup refuses directories it does not own', t => {
 
 test('module import is quiet and does not trigger validation', t => {
   const root = fixture(t);
-  const run = spawnSync(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify(moduleURL)});`], { cwd: root, encoding: 'utf8' });
+  const run = spawnSync(process.execPath, [...recording, '--input-type=module', '-e', `await import(${JSON.stringify(moduleURL)});`], { cwd: root, encoding: 'utf8' });
   assert.equal(run.status, 0, run.stderr);
   assert.equal(run.stdout, '');
   assert.deepEqual(fs.readdirSync(root).sort(), ['AGENTS.md', 'README.md']);
@@ -461,7 +465,7 @@ test('fixture process returns exit 1 for a broken link and preserves its files',
   const root = fixture(t, { 'README.md': '[broken](absent.md)', '.memory/current.md': 'unchanged' });
   const before = fs.readFileSync(path.join(root, '.memory/current.md'), 'utf8');
   const source = `import { main } from ${JSON.stringify(moduleURL)}; process.exitCode = main({root:${JSON.stringify(root)},runRegressionTests:false});`;
-  const run = spawnSync(process.execPath, ['--input-type=module', '-e', source], { cwd: root, encoding: 'utf8', timeout: 30000 });
+  const run = spawnSync(process.execPath, [...recording, '--input-type=module', '-e', source], { cwd: root, encoding: 'utf8', timeout: 30000 });
   assert.equal(run.status, 1, run.stderr);
   assert.match(run.stdout, /\[FAIL links\].*README.md:1/);
   assert.match(run.stdout, /git: checked=21, skipped=0, errors=0/);
@@ -470,7 +474,7 @@ test('fixture process returns exit 1 for a broken link and preserves its files',
 });
 
 test('main reports frontmatter and HTML failures without mutating source documents', t => {
-  const runMain = root => spawnSync(process.execPath, ['--input-type=module', '-e', `import { main } from ${JSON.stringify(moduleURL)}; process.exitCode = main({root:${JSON.stringify(root)},runRegressionTests:false});`], { cwd: root, encoding: 'utf8', timeout: 30000 });
+  const runMain = root => spawnSync(process.execPath, [...recording, '--input-type=module', '-e', `import { main } from ${JSON.stringify(moduleURL)}; process.exitCode = main({root:${JSON.stringify(root)},runRegressionTests:false});`], { cwd: root, encoding: 'utf8', timeout: 30000 });
   const skill = '.agents/skills/sample/SKILL.md';
   const root = fixture(t, { [skill]: '---\nname: sample\ndescription: Useful test fixture\n---\n', 'README.md': `${ticks}html\n<main id=main-content></main>\n${ticks}\n`, '.memory/current.md': 'must stay unchanged' });
   const sources = [skill, 'README.md', '.memory/current.md'];
@@ -495,7 +499,7 @@ test('main reports frontmatter and HTML failures without mutating source documen
 
 test('public CLI rejects test-only root options before running checks', t => {
   const root = fixture(t);
-  const run = spawnSync(process.execPath, [fileURLToPath(moduleURL), '--root', root], { cwd: root, encoding: 'utf8' });
+  const run = spawnSync(process.execPath, [...recording, fileURLToPath(moduleURL), '--root', root], { cwd: root, encoding: 'utf8' });
   assert.equal(run.status, 1);
   assert.match(run.stderr, /CLI 옵션 없음/);
   assert.equal(run.stdout, '');
@@ -505,7 +509,7 @@ test('isolated Git checks discard inherited repository/config/index environment'
   const root = fixture(t);
   const index = path.join(root, 'must-not-be-created');
   const source = `import { checkGitCases } from ${JSON.stringify(moduleURL)}; const out = checkGitCases(); console.log(JSON.stringify(out)); process.exitCode = out.diagnostics.some(d=>d.severity==='error')?1:0;`;
-  const run = spawnSync(process.execPath, ['--input-type=module', '-e', source], {
+  const run = spawnSync(process.execPath, [...recording, '--input-type=module', '-e', source], {
     cwd: root, encoding: 'utf8', timeout: 30000,
     env: {
       ...process.env, GIT_DIR: path.join(root, 'not-a-repo'), git_work_tree: root,
@@ -520,7 +524,6 @@ test('isolated Git checks discard inherited repository/config/index environment'
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(moduleURL)), '..');
 const commitCheckSource = () => fs.readFileSync(path.join(repositoryRoot, '.agents/skills/memory-execute/references/commit-check.md'), 'utf8');
-const ownedCheckDirectories = () => fs.readdirSync(os.tmpdir()).filter(name => name.startsWith('grill-skills-check-'));
 
 test('documented secret scan command is extracted once and missing, duplicate or unsafe forms fail', () => {
   assert.deepEqual(extractSecretScanCommand(commitCheckSource()),
@@ -541,11 +544,65 @@ test('documented secret scan command is extracted once and missing, duplicate or
 
 // 변환기·외부 diff를 막은 형태에서 한 가지 조건만 바꿔 위반 대조를 만든다.
 const safeScan = ['diff', '--cached', '--no-textconv', '--no-ext-diff'];
+/** run이 도는 동안만 임시 폴더를 이 시험의 소유 폴더로 바꾼다. 같은 때에 도는 다른 검사의 폴더는 보이지 않는다. run은 동기여야 한다. */
 function withoutLeftovers(run) {
-  const before = new Set(ownedCheckDirectories());
-  run();
-  assert.deepEqual(ownedCheckDirectories().filter(name => !before.has(name)), []);
+  const own = ownedTemp(path.join(fs.realpathSync(os.tmpdir()), 'grill-skills-left-'));
+  const names = ['TEMP', 'TMP', 'TMPDIR'], before = names.map(name => process.env[name]);
+  try {
+    for (const name of names) process.env[name] = own;
+    assert.equal(os.tmpdir(), own);
+    run();
+    assert.deepEqual(fs.readdirSync(own).filter(name => name !== listFolder), []);
+  } finally {
+    names.forEach((name, index) => { if (before[index] === undefined) delete process.env[name]; else process.env[name] = before[index]; });
+    fs.rmSync(own, { recursive: true });
+  }
 }
+
+test('leftover checks see only the folders of their own run', t => {
+  const shared = os.tmpdir();
+  withoutLeftovers(() => {
+    // 같은 때에 도는 다른 검사가 공용 임시 폴더에 만든 것이다.
+    const other = ownedTemp(path.join(shared, 'grill-skills-check-'));
+    t.after(() => fs.rmSync(other, { recursive: true }));
+    const { directory } = createGitFixture();
+    cleanupGitDirectory(directory);
+  });
+  assert.equal(os.tmpdir(), shared);
+  let left;
+  assert.throws(() => withoutLeftovers(() => { left = createGitFixture().directory; }), error => error.code === 'ERR_ASSERTION' && error.actual.length === 1 && error.actual[0] === path.basename(left));
+  assert.equal(fs.existsSync(left), false);
+  assert.equal(os.tmpdir(), shared);
+});
+
+test('documented tracked-memory queries find records in any letter case', () => {
+  const references = path.join(repositoryRoot, '.agents/skills/memory-execute/references');
+  const { directory, git } = createGitFixture();
+  try {
+    const ok = args => { const run = git(args); assert.equal(run.status, 0, run.stderr); return run.stdout; };
+    ok(['init', '-q']);
+    const blob = git(['hash-object', '-w', '--stdin'], { input: 'record\n' }).stdout.trim();
+    // 대소문자를 구분하지 않는 파일 시스템에서도 같은 자료가 되도록 index에 바로 적는다.
+    for (const file of ['.MEMORY/history/a.md', '.memory/current.md', '.memory-old/b.md', 'sub/.memory/c.md']) ok(['update-index', '--add', '--cacheinfo', '100644,' + blob + ',' + file]);
+    const found = ['.MEMORY/history/a.md', '.memory/current.md'];
+    for (const [file, wanted, expected] of [
+      ['conventions.md', 1, found.join('\0') + '\0'],
+      ['scenarios.md', 1, found.join('\0') + '\0'],
+      ['commit-check.md', 1, found.map(name => '100644 ' + blob + ' 0\t' + name + '\0').join('')],
+    ]) {
+      const text = fs.readFileSync(path.join(references, file), 'utf8');
+      const commands = [...text.matchAll(/`git ([^`]*ls-files [^`]*-- \.memory)`/g)].map(match => match[1].split(' '));
+      assert.equal(commands.length, wanted, file);
+      for (const args of commands) {
+        assert.equal(ok(args), expected, file);
+        // 경로를 글자 그대로 읽게 한 환경에서는 0개가 아니라 오류여야 한다.
+        const literal = git(['--literal-pathspecs', ...args]);
+        assert.notEqual(literal.status, 0, file);
+        assert.equal(literal.stdout, '', file);
+      }
+    }
+  } finally { cleanupGitDirectory(directory); }
+});
 
 test('Git candidate guidance requires literal staging and recovery queries', () => {
   const commitCheckText = commitCheckSource().replace('--literal-pathspecs add --', 'add --');
@@ -1001,7 +1058,7 @@ test('main exits 1 for a broken supported anchor and preserves memory', t => {
   const root = fixture(t, { 'README.md': '# Present\n[broken](#absent)\n', '.memory/current.md': 'preserve' });
   const source = 'import { main } from ' + JSON.stringify(moduleURL) +
     '; process.exitCode=main({root:' + JSON.stringify(root) + ',runRegressionTests:false});';
-  const run = spawnSync(process.execPath, ['--input-type=module', '-e', source], { cwd: root, encoding: 'utf8', timeout: 30000 });
+  const run = spawnSync(process.execPath, [...recording, '--input-type=module', '-e', source], { cwd: root, encoding: 'utf8', timeout: 30000 });
   assert.equal(run.status, 1);
   assert.match(run.stdout, /\[FAIL links\].*README.md:2.*anchor 없음/);
   assert.equal(fs.readFileSync(path.join(root, '.memory/current.md'), 'utf8'), 'preserve');
@@ -1013,7 +1070,7 @@ test('main reports example drift separately from links and leaves source files i
   const before = fs.readFileSync(path.join(root, exampleTaskRelative), 'utf8');
   const source = 'import { main } from ' + JSON.stringify(moduleURL) +
     '; process.exitCode=main({root:' + JSON.stringify(root) + ',runRegressionTests:false});';
-  const run = spawnSync(process.execPath, ['--input-type=module', '-e', source], { cwd: root, encoding: 'utf8', timeout: 30000 });
+  const run = spawnSync(process.execPath, [...recording, '--input-type=module', '-e', source], { cwd: root, encoding: 'utf8', timeout: 30000 });
   assert.equal(run.status, 1);
   assert.match(run.stdout, /\[FAIL memory-examples\].*Commit Hash/);
   assert.equal(fs.readFileSync(path.join(root, exampleTaskRelative), 'utf8'), before);

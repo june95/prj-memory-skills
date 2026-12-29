@@ -8,6 +8,9 @@ import { syncBuiltinESMExports } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { repository, createRun, assertOwned, consumer, cli, names, installed, listEntries, save, assertSourceUnchanged, removeRun, finishRun, tree, sha, command } from './helpers/skills-install.mjs';
 import { prepareNative, discoverCodex, nativeCase, assessReadEvidence, verifyNativeReadReview, assertClaudeFixtureConfig, auditClaudeReadScope, withoutParentSession, agentChildEnv } from './helpers/native-skills-smoke.mjs';
+import { ownedTemp } from './helpers/owned-temp.mjs';
+import './helpers/record-temps.mjs';
+
 
 test('Glob scope guard rejects parent and absolute patterns plus outside result paths', () => {
   const run = createRun(), cwd = consumer(run, 'scope-current'), canary = consumer(run, 'scope-canary');
@@ -167,7 +170,7 @@ process.stdout.write('middle-ready\\n');
 const timeoutPrefix = 'grill-command-timeout-';
 
 function timeoutRun(label) {
-  const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), timeoutPrefix + label + '-'));
+  const dir = ownedTemp(path.join(fs.realpathSync(os.tmpdir()), timeoutPrefix + label + '-'));
   for (const [name, source] of Object.entries(timeoutFixture)) fs.writeFileSync(path.join(dir, name), source);
   return { dir };
 }

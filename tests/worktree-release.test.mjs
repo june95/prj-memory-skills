@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { ownedTemp } from './helpers/owned-temp.mjs';
 
 // 루트가 Task 하나를 맡은 배정을 실제로 준비·수집·통합·반영한 격리 저장소다. 실행하는 명령의 cwd와 Git 설정은 이 임시 폴더 안에서만 고른다.
 const references = fileURLToPath(new URL('../.agents/skills/memory-execute/references/', import.meta.url));
@@ -16,7 +17,7 @@ const json = file => JSON.parse(read(file));
 const hash = value => createHash('sha256').update(value).digest('hex');
 const id = () => randomBytes(16).toString('hex');
 const temp = fs.realpathSync.native(os.tmpdir());
-const base = fs.mkdtempSync(path.join(temp, 'grill-wt-release-'));
+const base = ownedTemp(path.join(temp, 'grill-wt-release-'));
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)));
 env.GIT_CONFIG_NOSYSTEM = '1';
 env.GIT_CONFIG_GLOBAL = path.join(base, 'global.gitconfig');

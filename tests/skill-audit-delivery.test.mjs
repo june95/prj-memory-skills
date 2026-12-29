@@ -18,6 +18,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { buildSkills, checkPublishedSkills, readSkillInputs, SkillPublishError } from '../scripts/build-skills.mjs';
 import { auditLocal, RULESET } from '../.agents/skills/skill-audit/references/audit-rules.mjs';
 import { inspectWindows } from '../.agents/skills/skill-audit/references/audit-windows.mjs';
+import { ownedTemp } from './helpers/owned-temp.mjs';
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const sources = path.join(repository, '.agents/skills/skill-audit');
@@ -37,7 +38,7 @@ const write = (file, content) => {
 /** A folder of this file's own under the OS temp folder, removed only after it is shown to be it. */
 function temporary(prefix, cleanup) {
   const parent = fs.realpathSync(os.tmpdir());
-  const root = fs.mkdtempSync(path.join(parent, prefix));
+  const root = ownedTemp(path.join(parent, prefix));
   cleanup(() => {
     assert.equal(path.dirname(fs.realpathSync(root)), parent);
     assert(path.basename(root).startsWith(prefix));

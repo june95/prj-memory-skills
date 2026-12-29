@@ -13,8 +13,9 @@ import { after, describe, mock, test } from 'node:test';
 import { folderEntries, inspectWindows, pathType, runProgram, windowsRoot }
   from '../.agents/skills/skill-audit/references/audit-windows.mjs';
 import { RULESET } from '../.agents/skills/skill-audit/references/audit-rules.mjs';
+import { ownedTemp } from './helpers/owned-temp.mjs';
 
-const area = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'skill-audit-windows-'));
+const area = ownedTemp(path.join(fs.realpathSync.native(os.tmpdir()), 'skill-audit-windows-'));
 const violations = [];
 const inside = (target) => target === area || target.startsWith(area + path.sep);
 // What the provider part of a script would name; a script still holding one is never started.
