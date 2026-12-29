@@ -261,7 +261,7 @@ function during(ctx, file, step, body, command = 'releaseRoot') {
     "const [boundary, nth] = step.split('#');",
     "let hit = false, left = Number(nth ?? 1);",
     "const change = () => { " + body + " };",
-    "const out = (await import(helper))[command]([command === 'provision' ? command : 'release', root, file], { onStep(name) {",
+    "const out = (await import(helper))[command]([command === 'releaseRoot' ? 'release' : command, root, file], { onStep(name) {",
     "  if (hit || name !== boundary || --left) return;",
     "  hit = true; change();",
     "} });",
@@ -618,40 +618,112 @@ test('what changes right before the switch stops it and the root keeps taking pa
   }
 });
 
+/** 루트가 남은 채로 새 Task 하나를 작업 공간에 맡기는 다음 배정이다. 승인까지 마친 요청과 준비에 쓸 값을 돌려준다. */
+function nextBatch(ctx) {
+  const { root, send } = ctx, batchId = id(), name = 'P01-T03', phase = path.join(taskDir(root), '..', 'phase.md');
+  put(path.join(taskDir(root), '..', 'T03-new', 'task.md'), taskText().replaceAll(taskId, name).replace('# Task: T01', '# Task: T03'));
+  put(phase, read(phase).replace('\n\n## Progress', '\n| T03 | pending | 없음 | 새 작업 | [' + name + '](./T03-new/task.md) |\n\n## Progress'));
+  const proposal = { batchId, base: 'main', placement: 'separate', generated: [],
+    tasks: [{ key: { ...key, taskId: name }, writes: ['new.txt'], reads: [], contracts: [], integrationRequired: true }] };
+  const { base: from, proposalHash, streams: [{ space, tasks }] } = send('propose', proposal, 'proposed');
+  const rest = { disposable: false, autoRemove: false, cleanupApproval: null };
+  const assignment = { operationId: id(), rootId: registry(ctx).rootId, proposal, baseOid: from.oid, proposalHash, approval: null, spaces: [
+    { role: 'worker', path: space.path, branch: space.branch, tasks: tasks.map(({ key: mine, revision, contractHash }) => ({ key: mine, revision, contractHash })), ...rest },
+    { role: 'integration', path: path.join(root + '.worktrees', batchId, hash(batchId + '\0integration').slice(0, 32)), branch: 'prj/integration/' + batchId, tasks: [], ...rest },
+  ] };
+  const { fingerprint } = send('assign', assignment, 'ready');
+  assignment.approval = { fingerprint, evidence: '시험용 다음 배정 승인', checkedAt: '2026-12-18T13:00:00+09:00' };
+  return { assignment, batchId, fingerprint };
+}
+const saveRequest = body => { const file = path.join(base, id() + '.json'); put(file, JSON.stringify({ version: 1, ...body })); return file; };
+/** 루트의 project.md를 만드는 쓰기 요청이다. */
+function gateWrite(ctx, operationId, text = '# Project\n') {
+  const source = path.join(base, id() + '.md');
+  put(source, text);
+  return saveRequest({ operationId, workspaceId: registry(ctx).rootId, kind: 'plan', generation: registry(ctx).generation, session: null, replaces: null, task: null,
+    files: [{ path: 'project.md', before: null, after: hash(text), source }], folders: [], history: null });
+}
+const full = "throw Object.assign(new Error('full'), { code: 'ENOSPC' });";
+/** 대상과 바꾸려고 옆에 만들어 둔 파일이다. */
+const pendings = ctx => fs.readdirSync(path.join(ctx.root, '.memory'), { recursive: true }).filter(name => name.endsWith('.pending')).sort();
+const lockOf = ctx => path.join(control(ctx.root), 'writer.lock');
+
 test('a release that ran under the id of a stopped preparation used that id up, even when it was held, cut off or could not write', () => {
-  for (const status of ['released', 'held', 'cut', 'failed']) {
-    const ctx = ready(), { root, send } = ctx, batchId = id(), name = 'P01-T03', phase = path.join(taskDir(root), '..', 'phase.md');
+  for (const status of ['released', 'held', 'cut', 'unwritten', 'stuck']) {
+    const ctx = ready(), { root, send } = ctx;
     if (status === 'held') { addToBase(ctx, 'late.txt', 'from base'); put(path.join(root, 'late.txt'), 'mine'); }
-    put(path.join(taskDir(root), '..', 'T03-new', 'task.md'), taskText().replaceAll(taskId, name).replace('# Task: T01', '# Task: T03'));
-    put(phase, read(phase).replace('\n\n## Progress', '\n| T03 | pending | 없음 | 새 작업 | [' + name + '](./T03-new/task.md) |\n\n## Progress'));
-    const proposal = { batchId, base: 'main', placement: 'separate', generated: [],
-      tasks: [{ key: { ...key, taskId: name }, writes: ['new.txt'], reads: [], contracts: [], integrationRequired: true }] };
-    const { base: from, proposalHash, streams: [{ space, tasks }] } = send('propose', proposal, 'proposed');
-    const rest = { disposable: false, autoRemove: false, cleanupApproval: null };
-    const request = { operationId: id(), rootId: registry(ctx).rootId, proposal, baseOid: from.oid, proposalHash, approval: null, spaces: [
-      { role: 'worker', path: space.path, branch: space.branch, tasks: tasks.map(({ key: mine, revision, contractHash }) => ({ key: mine, revision, contractHash })), ...rest },
-      { role: 'integration', path: path.join(root + '.worktrees', batchId, hash(batchId + '\0integration').slice(0, 32)), branch: 'prj/integration/' + batchId, tasks: [], ...rest },
-    ] };
-    const { fingerprint } = send('assign', request, 'ready');
-    request.approval = { fingerprint, evidence: '시험용 다음 배정 승인', checkedAt: '2026-12-18T13:00:00+09:00' };
-    send('assign', request, 'reserved');
-    const order = path.join(base, id() + '.json'), wrong = path.join(base, id() + '.json'), body = { version: 1, operationId: id(), batchId, fingerprint };
-    put(order, JSON.stringify(body));
-    put(wrong, JSON.stringify({ ...json(ask(ctx)), operationId: body.operationId }));
+    const { assignment, batchId, fingerprint } = nextBatch(ctx), operationId = id();
+    send('assign', assignment, 'reserved');
+    const order = saveRequest({ operationId, batchId, fingerprint }), wrong = saveRequest({ ...json(ask(ctx)), operationId });
     assert.deepEqual(during(ctx, order, 'locked', crash, 'provision'), { crashed: true });
-    if (status === 'cut') {
-      // 끊긴 요청의 잠금이 남아 새 요청 ID도 막힌다. 잘못 보낸 요청부터 마친다.
-      assert.deepEqual(during(ctx, wrong, 'journal-preparing', crash), { crashed: true });
-      assert.equal(send('provision', { ...body, operationId: id() }, 'busy').reason, 'interrupted');
-    }
-    if (status === 'failed') {
-      const out = during(ctx, wrong, 'journal-preparing', "throw Object.assign(new Error('full'), { code: 'ENOSPC' });");
+    if (status === 'cut') assert.deepEqual(during(ctx, wrong, 'journal-preparing', crash), { crashed: true });
+    else if (['unwritten', 'stuck'].includes(status)) {
+      const out = during(ctx, wrong, status === 'stuck' ? 'journal-prepared' : 'journal-preparing', full);
       assert.equal(out.result.status, 'error', JSON.stringify(out.result));
-    } else release(ctx, wrong, status === 'held' ? 'held' : 'released');
-    assert.equal(fs.existsSync(path.join(control(root), 'releases', body.operationId + '.json')), status !== 'failed');
-    assert.ok(!fs.existsSync(path.join(control(root), 'writer.lock')), status);
+    } else release(ctx, wrong, status);
+    // 원래 요청부터 다시 보낸다. 잘못 보낸 요청이 ID를 썼으면 멈추고, 그 요청이 남긴 잠금은 그대로다.
+    const left = ['cut', 'stuck'].includes(status);
+    assert.equal(fs.existsSync(lockOf(ctx)), left, status);
     assert.equal(cli(['provision', root, order], 'blocked').reason, 'request-mismatch');
+    assert.equal(fs.existsSync(lockOf(ctx)), left, status);
+    if (left) {
+      const { reason, operation } = send('provision', { operationId: id(), batchId, fingerprint }, 'busy');
+      assert.deepEqual([reason, operation], ['interrupted', operationId]);
+      assert.equal(look(['status', root]).lock.operationId, operationId);
+      release(ctx, wrong, 'released');
+    }
+    assert.equal(fs.existsSync(path.join(control(root), 'releases', operationId + '.json')), status !== 'unwritten');
+    assert.ok(!fs.existsSync(lockOf(ctx)), status);
     send('provision', { operationId: id(), batchId, fingerprint }, 'prepared');
+  }
+});
+
+for (const command of ['provision', 'assign', 'write']) test('a request under the id of an interrupted release never frees its lock: ' + command, () => {
+  for (const step of ['journal-preparing', 'pending', 'switching']) {
+    const ctx = ready(), { root, send } = ctx, { assignment, batchId, fingerprint } = nextBatch(ctx), { operationId } = assignment;
+    if (command === 'provision') send('assign', { ...assignment, operationId: id() }, 'reserved');
+    const file = saveRequest({ ...json(ask(ctx)), operationId });
+    const wrong = command === 'provision' ? saveRequest({ operationId, batchId, fingerprint }) : command === 'assign' ? saveRequest(assignment) : gateWrite(ctx, operationId);
+    assert.deepEqual(during(ctx, file, step, crash), { crashed: true });
+    const guards = () => fs.readdirSync(control(root)).filter(name => /^(?:writer\.lock|journal\.json|takeover-)/.test(name)).sort(), left = guards();
+    assert.ok(left.includes('writer.lock') && left.includes('journal.json'), left.join());
+    if (step === 'pending') assert.ok(pendings(ctx).length);
+    const waiting = pendings(ctx);
+    for (let turn = 0; turn < 2; turn++) {
+      assert.equal(cli([command, root, wrong], 'blocked').reason, 'request-mismatch', step);
+      assert.deepEqual(guards(), left, step);
+      assert.deepEqual(pendings(ctx), waiting, step);
+    }
+    release(ctx, file, 'released');
+    assert.ok(!fs.existsSync(lockOf(ctx)));
+    assert.equal(historyOf(ctx).length, 1);
+  }
+});
+
+test('the applied ledger also keeps the id of a wrong request, so only the result tells whether the original one finished', () => {
+  // 끝난 쓰기: 사이에 다른 요청이 끝난 뒤 그 ID로 참여 종료가 실행됐다. 원래 요청은 멈추지만 결과는 남아 있다.
+  {
+    const ctx = ready(), operationId = id(), file = gateWrite(ctx, operationId), wrong = saveRequest({ ...json(ask(ctx)), operationId });
+    cli(['write', ctx.root, file], 'applied');
+    // 바로 이어서는 journal이 쓰기의 것이라 거부된다.
+    assert.equal(release(ctx, wrong, 'blocked').reason, 'request-mismatch');
+    assert.ok(!fs.existsSync(lockOf(ctx)));
+    const { path: at, after } = json(file).files[0], source = path.join(base, id() + '.md'), text = '# Project 2\n';
+    put(source, text);
+    cli(['write', ctx.root, saveRequest({ ...json(file), operationId: id(), generation: registry(ctx).generation, files: [{ path: at, before: after, after: hash(text), source }] })], 'applied');
+    release(ctx, wrong, 'released');
+    assert.equal(cli(['write', ctx.root, file], 'blocked').reason, 'request-mismatch');
+  }
+  // 끝나지 않은 쓰기: 같은 ID의 배정이 끝나 원장에 그 ID가 있어도 대상 파일은 없다. 새 ID로 보내면 적용된다.
+  {
+    const ctx = ready(), { assignment, batchId } = nextBatch(ctx), { operationId } = assignment, file = gateWrite(ctx, operationId);
+    assert.deepEqual(during(ctx, file, 'locked', crash, 'write'), { crashed: true });
+    cli(['assign', ctx.root, saveRequest(assignment)], 'reserved');
+    assert.equal(cli(['write', ctx.root, file], 'blocked').reason, 'request-mismatch');
+    assert.ok(json(path.join(control(ctx.root), 'applied.json')).operations.some(item => item.operationId === operationId));
+    assert.ok(registry(ctx).batches.some(item => item.batchId === batchId));
+    assert.ok(!fs.existsSync(path.join(ctx.root, '.memory', 'project.md')) && !fs.existsSync(lockOf(ctx)));
+    cli(['write', ctx.root, gateWrite(ctx, id())], 'applied');
   }
 });
 

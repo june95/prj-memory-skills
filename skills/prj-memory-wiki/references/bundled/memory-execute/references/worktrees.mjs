@@ -2002,13 +2002,14 @@ function abandon(ctx) {
   }
   if (ctx.phase === 'done' || ctx.phase === 'released') return ctx.phase === 'released';
   // 넘겨받은 잠금은 journal을 읽기 전에 멈췄더라도 그 요청의 prepared journal이 있으면(또는 확인할 수 없으면) 남긴다.
-  // 그 요청의 preparing journal이면 아직 대상이 바뀌지 않았으므로 preparing 정리와 같이 pending과 journal을 지운다.
+  // 그 요청의 preparing journal이면 아직 대상이 바뀌지 않았으므로 preparing 정리와 같이 pending과 journal을 지운다. 다만 다른 명령의 journal이면
+  // 같은 operationId를 잘못 쓴 것이다. 그 명령은 journal 하나로 끝나지 않을 수 있으므로 단계와 관계없이 남긴다.
   if (ctx.phase === 'checking' && own.takeover) {
     let journal;
     try { journal = readJournal(ctx.control); }
     catch { journal = { operationId: ctx.request.operationId, step: 'prepared' }; }
     if (journal && journal.operationId === ctx.request.operationId) {
-      if (journal.step === 'prepared') {
+      if (journal.step === 'prepared' || !(ctx.journalKind ? journal.kind === ctx.journalKind : writeKinds.includes(journal.kind))) {
         leave(own);
         return true;
       }
@@ -4326,7 +4327,7 @@ function abandonFirst(ctx) {
  */
 export function assign(args, hooks = {}) {
   const step = (name, detail) => hooks.onStep?.(name, detail);
-  const ctx = { step, phase: 'checking', own: null, root: true, first: false, now: new Date() };
+  const ctx = { step, phase: 'checking', own: null, root: true, first: false, now: new Date(), journalKind: 'assign' };
   let batchId = null;
   try {
     if (analysisUsage(args, 'assign')) throw broken('usage');
@@ -5152,7 +5153,7 @@ function provisionLocked(ctx) {
  */
 export function provision(args, hooks = {}) {
   const step = (name, detail) => hooks.onStep?.(name, detail);
-  const ctx = { step, phase: 'checking', own: null, root: true, now: new Date() };
+  const ctx = { step, phase: 'checking', own: null, root: true, now: new Date(), journalKind: 'provision' };
   let batchId = null;
   try {
     if (analysisUsage(args, 'provision')) throw broken('usage');
@@ -6316,7 +6317,7 @@ function collectTask(scope, item, hooks) {
   const step = (name, detail) => hooks.onStep?.(name, { ...detail, key: item.key });
   const operation = collectOperation(item.workspaceId, item.key);
   const entry = { key: item.key, workspaceId: item.workspaceId, status: null, resultId: null, operation, reasons: [] };
-  const ctx = { step, phase: 'checking', own: null, memory: scope.rootMemory, control: scope.rootControl, targets: null, now: new Date(),
+  const ctx = { step, phase: 'checking', own: null, memory: scope.rootMemory, control: scope.rootControl, targets: null, now: new Date(), journalKind: 'collect',
     request: { operationId: operation, workspaceId: scope.rootId, generation: null } };
   try {
     ctx.request.generation = readRegistry(ctx.control).value.generation;
@@ -7965,7 +7966,7 @@ function writeIntegration(ctx, files) {
   const changes = files.map(file => ({ ...file, after: digest(file.bytes) })).filter(file => file.after !== file.before);
   if (!changes.length) return;
   const targets = changes.map(file => ({ path: file.path, before: file.before, after: file.after }));
-  const journal = { version: 1, operationId: request.operationId, kind: ctx.journalKind ?? 'integrate', workspaceId: request.workspaceId, step: 'preparing',
+  const journal = { version: 1, operationId: request.operationId, kind: ctx.journalKind, workspaceId: request.workspaceId, step: 'preparing',
     targets, history: null };
   // 쓴 뒤 읽지 못하면 이후 통합과 루트의 모든 기록 쓰기가 멈추므로, 판독 한도를 넘으면 쓰지 않는다.
   if (targets.length > maxEntries * 2 + 4 || changes.some(file => file.bytes.length > (file.limit ?? recordLimit)) ||
@@ -8013,7 +8014,7 @@ function recoverIntegration(ctx) {
     if (journal.step !== 'done') throw blocked('journal-conflict');
     return;
   }
-  if (journal.kind !== (ctx.journalKind ?? 'integrate') || journal.workspaceId !== request.workspaceId || journal.history !== null ||
+  if (journal.kind !== ctx.journalKind || journal.workspaceId !== request.workspaceId || journal.history !== null ||
       journal.targets.some(target => !(ctx.journalTargets ?? integrationTarget).test(target.path))) throw blocked('request-mismatch');
   if (journal.step === 'prepared') {
     ctx.phase = 'prepared';
@@ -8596,7 +8597,7 @@ function evidenceDigest(ctx, record, { path: file, sha256 }) {
 
 /** 통합·반영 실행 하나의 문맥이다. hooks는 테스트가 단계 경계를 관측하거나 중단하고, 자동 병합의 시간 제한을 줄이려고 넘기는 값이다. */
 const newRun = hooks => ({ step: (name, detail) => hooks.onStep?.(name, detail), phase: 'checking', own: null, targets: null, judges: [],
-  reasons: [], mergeLimit: hooks.mergeLimit ?? mergeLimit });
+  journalKind: 'integrate', reasons: [], mergeLimit: hooks.mergeLimit ?? mergeLimit });
 
 /**
  * 통합과 반영의 실행 틀이다. 요청을 읽고, 루트의 쓰기 잠금을 잡고, 중단된 기록 쓰기를 마친 뒤 act를 부른다. 둘은 operationId와 journal이 같아

@@ -298,6 +298,7 @@ files 항목의 규칙은 다음과 같다.
 - 같은 요청의 journal이 done이면 적용 원장의 요청 지문도 대조한다. 내용이 다르면 다른 요청이 지나갔는지와 관계없이 `request-mismatch`다. prepared journal을 이어 마칠 때는 journal에 적힌 원래 요청을 마치며, 종류·공간·대상 경로와 전후 지문·history 유무만 대조한다(요청 지문은 그 쓰기가 원장에 남긴다).
 - 다른 요청이 끝난 뒤 다시 실행하면 적용 원장으로 판정한다. 원장에 있으면 아무것도 쓰지 않고 `applied`(같은 record)다. 원장에 없고 세대나 대상이 바뀌었으면 `stale`이며, 대상을 다시 읽어 새 operationId로 요청한다.
 - 관문은 다른 요청의 잠금·이양 기록·journal을 지우지 않고 대상을 되돌리지 않는다. 차단된 상태는 사용자가 원인을 확인해 처리한다. 그동안 같은 `.memory`의 다른 요청은 `busy`(`interrupted`)이며, `status`의 journal(그 요청의 `prepared`)로 차단된 복구가 남아 있음을 확인한다. 대상을 요청의 before나 after 내용으로 맞추면 같은 요청 파일로 다시 실행해 마칠 수 있다.
+- 중단된 요청의 operationId를 다른 명령의 요청에 잘못 쓰면 `request-mismatch`로 멈추고, 그 journal이 있으면 단계와 관계없이 잠금·journal·pending을 그대로 둔다. 쓰기·배정·준비·정리·참여 종료가 모두 같다. 푸는 순서는 [정리 요청](#정리-요청)에 있다.
 
 ### 읽기와 관문 밖 쓰기
 
@@ -2322,9 +2323,9 @@ node "<이 문서가 있는 디렉터리>/worktrees.mjs" remove "<관리 루트�
 - 요청은 `{version,operationId,rootId,items}`다. items는 1~64개이고 원소는 `{batchId,workspaceId,path,snapshotHash,approval}`이다. 같은 공간을 두 번 적지 않는다.
 - operationId는 새로 만든다. 중단됐거나 결과를 받지 못했으면 **같은 요청 파일**로 다시 실행한다. 같은 operationId로 내용이나 명령이 다르면 `request-mismatch`이고, 중단된 요청이 남긴 잠금은 그대로 둔다.
 - 중단된 요청이 첫 기록 쓰기를 마치기 전(그 요청의 journal이 없거나 같은 명령의 `preparing`)이면 구별할 근거가 없다. 그 operationId로 잘못 보낸 요청도 새 요청으로 판정하고, 승인과 맞으면 그대로 실행한다. 같은 operationId를 두 요청에 잘못 썼으면 아래 순서로 푼다.
-  1. 잘못 보낸 요청이 결과를 돌려주지 않고 끊겼으면 그 요청부터 같은 파일로 다시 보내 결과를 받는다.
-  2. 원래 요청을 같은 파일로 다시 보낸다. 멈춘 자리에서 이어 가거나 처음부터 판정한다. 이미 끝난 요청이어도 남은 잠금을 푼다.
-  3. 원래 요청도 `request-mismatch`로 멈추면 잘못 보낸 요청이 그 operationId를 쓴 것이다. 그 요청의 기록(`worktrees/removals/`나 `worktrees/releases/`의 `<operationId>.json`)이 있으면 결과가 `held`여도 그렇고, 그 결과는 유효하다. 원래 일이 아직 필요하면 새 operationId로 보낸다. 승인이 필요한 요청은 지금 상태를 다시 확인해 승인받는다.
+  1. 원래 요청을 같은 파일로 다시 보낸다. 멈춘 자리에서 이어 가거나 처음부터 판정한다. 이미 끝난 요청이어도 남은 잠금을 푼다. 원래 요청도 `request-mismatch`로 멈추면 잘못 보낸 요청이 그 operationId를 쓴 것이다. 그 요청의 기록(`worktrees/removals/`나 `worktrees/releases/`의 `<operationId>.json`)이 있으면 결과가 `held`여도 그렇고, 그 결과는 유효하다.
+  2. 그때 [`status`](#읽기와-관문-밖-쓰기)의 잠금에 그 operationId가 남아 있으면 잘못 보낸 요청이 끊겼거나 마치지 못하고 멈춘 것이다. 새 operationId도 `busy`(`interrupted`)로 막히므로, 잘못 보낸 요청을 같은 파일로 다시 보내 마친다. 승인한 내용이 그대로면 남은 일까지 실행한다. 참여 종료면 루트 전환까지 한다. 보내기 전에 사용자에게 알리고 그 승인이 아직 유효한지 확인한다. 유효하지 않으면 보내지 않고 잠금을 둔 채 사용자의 결정을 받는다. 다시 보내도 `blocked`면 [중단과 복구](#중단과-복구)의 차단된 상태로 처리한다.
+  3. 새 operationId로 보내기 전에 원래 일이 이미 끝났는지 실제 결과로 확인한다. 쓰기는 대상 파일의 내용과 history의 기록, 배정은 registry의 batchId, 준비·정리·참여 종료는 registry의 공간 state를 본다. `worktrees/applied.json`에 그 operationId가 있어도 잘못 보낸 쓰기나 배정의 것일 수 있으므로 그것만으로 끝났다고 보지 않는다. 끝난 history 쓰기를 새 operationId로 보내면 같은 기록이 한 번 더 남는다. 아직 필요하면 새 operationId로 보내고, 승인이 필요한 요청은 지금 상태를 다시 확인해 승인받는다.
 
 ### 정리 순서
 

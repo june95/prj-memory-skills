@@ -953,22 +953,27 @@ test('another request waits on an interrupted preparation, a stray journal stops
   expectPrepared(runProvision(project, batch.request));
 });
 
-test('an operationId left by an interrupted gate write is refused as request-mismatch', () => {
+for (const step of ['journal-prepared', 'journal-preparing']) test('an operationId left by an interrupted gate write is refused as request-mismatch and its lock stays: ' + step, () => {
   const project = newProject();
   const batch = reserved(project, ['A', 'B']);
   const operationId = id();
   const source = path.join(fx.requests, `s${++fx.counter}.md`);
   put(source, '# Project\n\nchanged\n');
-  const gate = { version: 1, operationId, workspaceId: batch.rootId, kind: 'plan', generation: registryOf(project).generation, session: null,
+  const gate = requestFile({ version: 1, operationId, workspaceId: batch.rootId, kind: 'plan', generation: registryOf(project).generation, session: null,
     replaces: null, task: null, files: [{ path: 'project.md', before: hash(fs.readFileSync(path.join(project, '.memory', 'project.md'))),
-      after: hash(fs.readFileSync(source)), source }], folders: [], history: null };
-  killedAt(project, requestFile(gate), { step: 'journal-prepared' }, 'write');
+      after: hash(fs.readFileSync(source)), source }], folders: [], history: null });
+  killedAt(project, gate, { step }, 'write');
   const out = runProvision(project, requestFile({ version: 1, operationId, batchId: batch.batchId, fingerprint: batch.fingerprint }));
   expectBlocked(out, 'request-mismatch');
   for (const space of batchOf(project, batch.batchId).spaces) {
     assert.equal(space.state, 'reserved');
     assert.equal(fs.existsSync(space.path), false);
   }
+  assert.ok(fs.existsSync(path.join(project, '.memory', 'worktrees', 'writer.lock')));
+  assert.equal(journalOf(project).kind, 'plan');
+  const applied = write(['write', project, gate]);
+  assert.equal(applied.result.status, 'applied', JSON.stringify(applied.result));
+  assert.equal(fs.existsSync(path.join(project, '.memory', 'worktrees', 'writer.lock')), false);
 });
 
 test('the commit policy is auto without a line, and a repeated or unknown policy holds only that space', () => {
