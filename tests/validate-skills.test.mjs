@@ -293,6 +293,59 @@ test('long/nested/indented fences and inline code do not become real links', t =
   assert.equal(out.skipped, 2);
 });
 
+test('repeated links reuse path resolution but keep each diagnostic and refresh on the next check', t => {
+  const root = fixture(t, {
+    'README.md': [
+      '[first][bad]', '[ok](guide.md#title)', '[wrong](./guide.md#missing)',
+      '[again](guide.md#missing)', '', '[bad]: guide.md#missing'
+    ].join('\r\n'),
+    'guide.md': '# Title\n'
+  });
+  const source = path.join(root, 'README.md'), guide = path.join(root, 'guide.md');
+  const lookup = t.mock.method(fs, 'realpathSync');
+  const out = checkLinks(root, [source]);
+  assert.equal(out.checked, 4);
+  assert.deepEqual(errors(out).map(d => d.line), [3, 4, 1]);
+  assert(errors(out).every(d => d.file === source && d.message.includes('guide.md#missing')));
+  assert.equal(lookup.mock.calls.filter(call => call.arguments[0] === guide).length, 1);
+
+  fs.writeFileSync(guide, '# Title\n# Missing\n');
+  assert.deepEqual(checkLinks(root, [source]), { checked: 4, skipped: 0, diagnostics: [] });
+  fs.unlinkSync(guide);
+  const absent = checkLinks(root, [source]);
+  assert.equal(errors(absent).length, 4);
+  assert(errors(absent).every(d => d.message.includes('링크 대상 없음')));
+});
+
+test('repeated link checks re-evaluate junction targets and never read excluded documents', t => {
+  const external = fixture(t, { 'page.md': '# Public\n' });
+  const root = fixture(t, {
+    'README.md': '[first](alias/page.md#public)\n[again](alias/page.md#public)\n',
+    'inside/page.md': '# Public\n',
+    '.memory/page.md': '# Public\n'
+  });
+  const source = path.join(root, 'README.md'), link = path.join(root, 'alias');
+  const reads = t.mock.method(fs, 'readFileSync');
+  for (const [target, message] of [[path.join(root, 'inside'), null], [external, '저장소 밖'], [path.join(root, '.memory'), '사용자 .memory']]) {
+    try { fs.symlinkSync(target, link, 'junction'); }
+    catch (error) {
+      if (['EPERM', 'EACCES'].includes(error.code)) { t.skip('이 환경에서 junction 생성 불가'); return; }
+      throw error;
+    }
+    try {
+      const start = reads.mock.callCount();
+      const out = checkLinks(root, [source]);
+      assert.deepEqual(errors(out), []);
+      assert.equal(out.checked, message ? 0 : 2);
+      assert.equal(out.skipped, message ? 2 : 0);
+      if (message) {
+        assert(out.diagnostics.every(d => d.message.includes(message)));
+        assert.deepEqual(reads.mock.calls.slice(start).map(c => c.arguments[0]), [source]);
+      }
+    } finally { fs.unlinkSync(link); }
+  }
+});
+
 test('external URLs, placeholder paths and outside-repo links skip while supported anchors are checked', t => {
   const root = fixture(t, { 'README.md': '# Title\n[web](https://example.invalid)\n[mail](mailto:x@example.invalid)\n[plan](plans/{id}.md)\n[outside](../foreign.md)\n[heading](#title)' });
   const out = checkLinks(root, [path.join(root, 'README.md')]);

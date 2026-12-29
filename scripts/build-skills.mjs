@@ -179,6 +179,7 @@ function publicCalls(text, entry) {
     let value = line.replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s<>]+/gi, url => '\u0000' + (urls.push(url) - 1) + '\u0000');
     const bareCall = callExampleLines.has(index + 1) && sourceNames.some(name => new RegExp('^\\s*' + name + '(?=\\s|$)').test(value));
     for (const name of sourceNames) {
+      if (!value.includes(name)) continue;
       if (bareCall) value = value.replace(new RegExp('(?<![A-Za-z0-9_./:-])' + name + '(?![A-Za-z0-9_./:-])', 'g'), 'prj-' + name);
       value = value.replace(new RegExp('(?<![A-Za-z0-9_./:-])([/$])(?:grill-us:)?' + name + '(?![A-Za-z0-9_./:-])', 'g'), '$1prj-' + name);
       value = value.replace(new RegExp('`' + name + '(?=\\s|`)', 'g'), '`prj-' + name);
@@ -189,7 +190,7 @@ function publicCalls(text, entry) {
 }
 
 /** 각 SKILL에서 도달 가능한 allowlist 문서만 자기 references로 옮긴다. 순환 참조도 한 번만 생성한다. */
-function skillDocuments(documents, name) {
+function skillDocuments(documents, name, prepared) {
   const rootEntry = name + '/SKILL.md';
   const output = new Map();
   const origins = new Map();
@@ -213,9 +214,12 @@ function skillDocuments(documents, name) {
       }
       return destination;
     }
-    if (entry.endsWith('/SKILL.md')) text = publicFrontmatter(text, entry.split('/')[0]);
-    text = publicCalls(text, entry);
-    text = rewriteMarkdownLinks(text, target => {
+    // 최초 방문 순서와 미참조 문서 제외를 지킨다. 스킬별 상대 링크는 캐시하지 않는다.
+    if (!prepared.has(entry)) {
+      if (entry.endsWith('/SKILL.md')) text = publicFrontmatter(text, entry.split('/')[0]);
+      prepared.set(entry, publicCalls(text, entry));
+    }
+    text = rewriteMarkdownLinks(prepared.get(entry), target => {
       if (/^file:/i.test(target)) throw new Error('절대 파일 URI는 포함하지 않음');
       if (/^[a-z][a-z0-9+.-]*:/i.test(target) || target.startsWith('//')) return target;
       const hash = target.indexOf('#');
@@ -239,8 +243,9 @@ function skillDocuments(documents, name) {
 
 function bundleFor(repository) {
   const { documents, sourceSnapshot } = inputs(repository);
+  const prepared = new Map();
   const bundle = new Map();
-  for (const name of sourceNames) for (const [file, content] of skillDocuments(documents, name)) bundle.set('prj-' + name + '/' + file, Buffer.from(content));
+  for (const name of sourceNames) for (const [file, content] of skillDocuments(documents, name, prepared)) bundle.set('prj-' + name + '/' + file, Buffer.from(content));
   const files = [...bundle].sort(([a], [b]) => a.localeCompare(b, 'en')).map(([file, bytes]) => ({ path: file, sha256: digest(bytes) }));
   bundle.set('build.json', json({ formatVersion: 1, generator, sourceSnapshot, files }));
   return { bundle, sourceSnapshot };

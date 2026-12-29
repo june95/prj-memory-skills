@@ -310,8 +310,12 @@ export function extractMarkdownAnchors(text) {
 
 export function checkLinks(root, files) {
   const out = result();
-  // 한 번의 검사에서 여러 링크가 가리키는 문서는 제목 색인을 한 번만 만든다. 검사하는 동안 파일은 바뀌지 않는다.
-  const indexes = new Map();
+  // 검사 중 입력은 고정된다. 다음 호출에서는 경로와 제목을 모두 새로 확인한다.
+  const paths = new Map(), indexes = new Map();
+  function realPath(file) {
+    if (!paths.has(file)) paths.set(file, fs.realpathSync(file));
+    return paths.get(file);
+  }
   function anchorsOf(file) {
     if (!indexes.has(file)) indexes.set(file, markdownAnchorIndex(fs.readFileSync(file, 'utf8')));
     return indexes.get(file);
@@ -332,14 +336,17 @@ export function checkLinks(root, files) {
       references.set(m[1].trim().toLowerCase(), m[2].replace(/^<|>$/g, ''));
     }
     text = text.replace(/^[ \t]*\[[^\]]+\]:[^\n]*$/gm, match => ' '.repeat(match.length));
+    // 정상 링크는 줄 번호가 필요 없다. 오류와 제외 항목만 원래 위치를 계산한다.
+    function report(offset, message, severity) {
+      diagnostic(out, 'links', file, lineAt(text, offset), message, severity);
+    }
     function verify(target, offset) {
-      const line = lineAt(text, offset);
-      if (!target) { diagnostic(out, 'links', file, line, '빈 링크 대상 제외', 'info'); return; }
+      if (!target) { report(offset, '빈 링크 대상 제외', 'info'); return; }
       if (/^[a-z][a-z0-9+.-]*:/i.test(target) || target.startsWith('//')) {
-        diagnostic(out, 'links', file, line, '외부 URL/프로토콜 제외', 'info'); return;
+        report(offset, '외부 URL/프로토콜 제외', 'info'); return;
       }
       if (/[{}]/.test(target) || /<[^>]+>/.test(target)) {
-        diagnostic(out, 'links', file, line, '동적 placeholder 경로 제외', 'info'); return;
+        report(offset, '동적 placeholder 경로 제외', 'info'); return;
       }
       let local, fragment;
       try {
@@ -347,42 +354,44 @@ export function checkLinks(root, files) {
         local = decodeURIComponent(hash < 0 ? target : target.slice(0, hash)).replace(/\\([ ()[\]<>\\])/g, '$1');
         fragment = hash < 0 ? null : decodeURIComponent(target.slice(hash + 1));
       }
-      catch { diagnostic(out, 'links', file, line, '잘못된 링크 percent encoding: ' + target); return; }
+      catch { report(offset, '잘못된 링크 percent encoding: ' + target); return; }
       const absolute = local ? path.resolve(path.dirname(file), local) : file;
       if (!within(root, absolute)) {
-        diagnostic(out, 'links', file, line, '저장소 밖 경로 제외', 'info'); return;
+        report(offset, '저장소 밖 경로 제외', 'info'); return;
       }
       if (within(path.join(root, '.memory'), absolute)) {
-        diagnostic(out, 'links', file, line, '사용자 .memory 대상 제외', 'info'); return;
+        report(offset, '사용자 .memory 대상 제외', 'info'); return;
       }
-      if (!fs.existsSync(absolute)) {
-        out.checked++; diagnostic(out, 'links', file, line, '링크 대상 없음: ' + target);
+      if (!paths.has(absolute) && !fs.existsSync(absolute)) {
+        out.checked++; report(offset, '링크 대상 없음: ' + target);
+        return;
       }
-      else if (!within(fs.realpathSync(root), fs.realpathSync(absolute))) {
-        diagnostic(out, 'links', file, line, '저장소 밖 심볼릭 링크 대상 제외', 'info');
-      } else if (within(path.join(fs.realpathSync(root), '.memory'), fs.realpathSync(absolute))) {
-        diagnostic(out, 'links', file, line, '사용자 .memory 심볼릭 링크 대상 제외', 'info');
+      const resolved = realPath(absolute);
+      if (!within(realPath(root), resolved)) {
+        report(offset, '저장소 밖 심볼릭 링크 대상 제외', 'info');
+      } else if (within(path.join(realPath(root), '.memory'), resolved)) {
+        report(offset, '사용자 .memory 심볼릭 링크 대상 제외', 'info');
       } else if (fragment === null || fragment === '') { out.checked++; }
       else if (!/\.md$/i.test(absolute)) {
-        diagnostic(out, 'links', file, line, 'Markdown 외 fragment 제외: ' + target, 'info');
+        report(offset, 'Markdown 외 fragment 제외: ' + target, 'info');
       } else {
-        const index = anchorsOf(absolute);
+        const index = anchorsOf(resolved);
         if (index.anchors.has(fragment)) out.checked++;
-        else if (index.uncertain) diagnostic(out, 'links', file, line, '지원 밖 HTML/제목 구문으로 fragment 판단 제외: ' + target, 'info');
-        else { out.checked++; diagnostic(out, 'links', file, line, 'Markdown anchor 없음: ' + target); }
+        else if (index.uncertain) report(offset, '지원 밖 HTML/제목 구문으로 fragment 판단 제외: ' + target, 'info');
+        else { out.checked++; report(offset, 'Markdown anchor 없음: ' + target); }
       }
     }
     const used = [];
     for (const m of text.matchAll(/!?\[[^\]\n]*\]\(/g)) {
       const parsed = inlineDestination(text, m.index + m[0].length);
-      if (!parsed) { diagnostic(out, 'links', file, lineAt(text, m.index), '닫히지 않은 링크'); continue; }
+      if (!parsed) { report(m.index, '닫히지 않은 링크'); continue; }
       used.push([m.index, parsed.end]);
       verify(parsed.target, m.index);
     }
     for (const m of text.matchAll(/!?\[([^\]\n]+)\](?:\[([^\]\n]*)\])?/g)) {
       if (used.some(([a, b]) => m.index >= a && m.index < b)) continue;
       const key = (m[2] || m[1]).trim().toLowerCase();
-      if (m[2] !== undefined && !references.has(key)) diagnostic(out, 'links', file, lineAt(text, m.index), `reference 정의 없음: ${key}`);
+      if (m[2] !== undefined && !references.has(key)) report(m.index, `reference 정의 없음: ${key}`);
       else if (references.has(key)) verify(references.get(key), m.index);
     }
   }

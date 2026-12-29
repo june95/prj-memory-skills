@@ -2889,6 +2889,26 @@ function compactFixture(t) {
   return root;
 }
 
+test('shared conversions ignore unused references', t => {
+  const root = compactFixture(t);
+  const unused = 'grill-me/references/unused/SKILL.md';
+  write(sourceAt(root, unused), '---\nmetadata: {}\n---\n');
+  changeMetadata(root, value => value.sourceFiles.push(unused));
+  const result = buildSkills({ repoRoot: root });
+  assert(!result.files.some(file => file.includes('/unused/')));
+});
+
+test('shared conversions report the first invalid document in traversal order', t => {
+  const root = compactFixture(t);
+  const first = sourceAt(root, 'grill-me/SKILL.md'), original = read(first);
+  write(first, original + '\n[invalid](file:///blocked.md)\n');
+  write(sourceAt(root, 'backend-implementation/SKILL.md'),
+    '---\nname: backend-implementation\ndescription: fixture\nmetadata: {}\n---\n');
+  assert.throws(() => buildSkills({ repoRoot: root }), /절대 파일 URI/);
+  write(first, original);
+  assert.throws(() => buildSkills({ repoRoot: root }), /metadata는 block mapping/);
+});
+
 /** 문서에서 링크한 도우미는 원시 bytes 그대로 배포되므로 읽을 수 없는 후보를 만들 때 쓴다. */
 function withChecker(root, bytes) {
   const checker = 'memory-execute/references/check-validation-map.mjs';
