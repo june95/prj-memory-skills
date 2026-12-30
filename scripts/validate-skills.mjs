@@ -1168,7 +1168,8 @@ export const regressionSuites = ['validate-skills', 'build-skills', 'repository-
   // 병렬 작업의 단계별 회귀와 전체 흐름이다. 임시 저장소에서만 워크트리를 만든다.
   'worktree-identity', 'worktree-writes', 'worktree-proposal', 'worktree-assignment', 'worktree-provision', 'worktree-resume',
   'worktree-completion', 'worktree-sync', 'worktree-integration', 'worktree-promotion', 'worktree-progress', 'worktree-preview',
-  'worktree-cleanup', 'worktree-release', 'worktree-flow'];
+  'worktree-cleanup', 'worktree-cleanup-recovery', 'worktree-cleanup-records',
+  'worktree-release', 'worktree-release-recovery', 'worktree-flow'];
 /**
  * 따로 실행하는 시험이다. behavior-eval은 요청할 때만 쓰는 행동 평가 도구의 하네스이고,
  * release-tester-manual은 비공개 저장소의 수동 검증 예시만 확인한다. 둘 다 모델과 네트워크를 쓰지 않는다.
@@ -1194,22 +1195,75 @@ export function suiteListIssues(files, listed = regressionSuites, manual = manua
   ];
 }
 
-/** 묶음 하나를 실행한다. 오래 걸리므로 출력을 모으지 않고 바로 보여 준다. */
-const runGroup = group => spawnSync(process.execPath, ['--test', ...group.map(name => path.join(projectRoot, 'tests', name + '.test.mjs'))],
-  // 독립 문서/checkout 소유권과 실제 npx 통합 검사를 포함한다. native 모델 호출은 별도 수동 gate다.
-  { cwd: projectRoot, stdio: ['ignore', 'inherit', 'inherit'], timeout: suiteTimeout });
+// 두 묶음은 수십 분 이상 걸릴 수 있어 각각 시작할 때 다시 측정한다.
+// Windows의 loadavg는 항상 0이므로 같은 방식으로 CPU 유휴 시간의 증가분을 본다.
+function availableResources() {
+  const times = () => os.cpus().reduce((sum, { times }) => {
+    sum.idle += times.idle;
+    sum.total += times.user + times.nice + times.sys + times.idle + times.irq;
+    return sum;
+  }, { idle: 0, total: 0 });
+  const before = times();
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+  const after = times();
+  const { bavail, bsize } = fs.statfsSync(os.tmpdir());
+  return {
+    cpus: os.availableParallelism(),
+    idle: (after.idle - before.idle) / (after.total - before.total),
+    memory: Math.min(os.freemem(), process.availableMemory()),
+    storage: bavail * bsize,
+  };
+}
+
+/** 파일마다 별도 Git·Node 프로세스와 임시 폴더를 쓴다. 자원 정보가 불충분하면 한 파일씩 실행한다. */
+function concurrency(probe) {
+  try {
+    const { cpus, idle, memory, storage } = probe();
+    if (!Number.isInteger(cpus) || cpus < 1 || !Number.isFinite(idle) || idle <= 0.25 || idle > 1 ||
+        !Number.isFinite(memory) || !Number.isFinite(storage)) return 1;
+    // CPU는 절반까지만, 메모리와 임시 공간은 각각 1 GiB를 남기고 파일당 512 MiB를 잡는다.
+    const slots = Math.floor(Math.min(memory, storage) / (512 * 1024 ** 2)) - 2;
+    return Math.max(1, Math.min(8, Math.floor(cpus / 2), Math.floor(cpus * idle), slots));
+  } catch {
+    return 1;
+  }
+}
+
+/** 실제 설치와 워크트리 시험은 별도 묶음이다. probe와 launch는 회귀 시험에서만 교체한다. */
+export function runGroup(group, { probe = availableResources, launch = spawnSync } = {}) {
+  if (!group.length) throw new Error('빈 시험 묶음은 실행할 수 없습니다.');
+  const limit = Math.min(group.length, concurrency(probe));
+  return launch(process.execPath, ['--test', '--test-concurrency=' + limit,
+    ...group.map(name => path.join(projectRoot, 'tests', name + '.test.mjs'))],
+    { cwd: projectRoot, stdio: ['ignore', 'inherit', 'inherit'], timeout: suiteTimeout });
+}
 
 /** 앞 묶음이 실패해도 뒤 묶음을 실행해 모든 실패를 한 번에 보여 준다. 시간 초과와 신호 종료도 실패다. 모두 성공했을 때만 true다. */
 export function runSuites(groups = suiteGroups, run = runGroup) {
+  // 올바른 파일 목록이라도 실행 묶음을 만들 때 빠지거나 중복되면 안 된다.
+  const files = regressionSuites.map(name => name + '.test.mjs');
+  const issues = suiteListIssues(files, groups.flat(), []);
+  const mixed = groups.length !== 2 || groups[0].some(name => name.startsWith('worktree-')) ||
+    groups[1].some(name => !name.startsWith('worktree-'));
+  if (mixed || issues.length) {
+    if (mixed) console.error('일반 시험과 워크트리 시험을 두 묶음으로 분리해야 합니다.');
+    for (const issue of issues) console.error('FAIL: ' + issue);
+    return false;
+  }
   let passed = true;
   for (const group of groups) {
-    const suite = run(group);
-    if (suite.error || suite.status !== 0) {
-      console.error(suite.error?.message || '회귀 검사 실패'); passed = false;
+    try {
+      const suite = run(group);
+      if (suite.status === 0 && !suite.error && !suite.signal) continue;
+      console.error(suite.error?.message || '회귀 검사 실패');
+    } catch (error) {
+      console.error(error?.message || '회귀 검사 시작 실패');
     }
+    passed = false;
   }
   return passed;
 }
+
 
 /** suites는 시험에서 묶음 실행을 대신하려고 넘긴다. */
 export function main({ root = projectRoot, runRegressionTests = true, suites = runSuites } = {}) {

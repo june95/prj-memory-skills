@@ -355,6 +355,8 @@ node scripts/build-skills.mjs
 node scripts/validate-skills.mjs
 ~~~
 
+검증기는 설치를 포함한 일반 시험과 워크트리 시험을 차례로 실행합니다. 동시에 실행할 파일 수는 각 묶음을 시작할 때 CPU 부하, 가용 메모리와 OS 임시 공간을 보고 정합니다. 재개 동작만 확인할 때는 `node --test tests/worktree-resume.test.mjs`, 정리만 확인할 때는 `node --test "tests/worktree-cleanup*.test.mjs"`를 사용합니다. 공통 동작을 바꿨다면 [검증 범위를 넓히는 기준](.agents/skills/memory-execute/references/validation-scope.md#워크트리-시험-선택)을 확인합니다.
+
 성공은 exit 0, 검사 실패·도구 오류는 exit 1입니다. 다른 디렉터리에서는 스크립트의 절대 경로를 지정하면 됩니다. CLI 옵션은 없습니다. 검사 결과에는 종류별 검사 수·제외 진단 수·오류 수와 제외/실패의 파일·행·사유가 표시됩니다. fence 안 링크 여러 개는 하나의 제외 진단에 개수를 함께 표시합니다.
 
 - **문서:** AGENTS.md, README.md, examples·docs·packaging·.agents/skills·skills 아래 Markdown을 검사합니다. .memory, .git, .codeburn, node_modules와 심볼릭 링크 디렉터리는 탐색하지 않습니다.

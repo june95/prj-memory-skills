@@ -10,6 +10,22 @@
 
 탐색 대상은 root AGENTS.md/README.md, examples·docs·packaging·.agents/skills·skills의 Markdown이다. `.memory`, `.codeburn`, node_modules, .git은 탐색하지 않는다. symlink를 따라 저장소 밖을 읽지 않으며 임시 Git·설치 실험은 검증기 소유 OS 임시 경로에서만 수행한다. 검사 자체는 원본 문서·사용자 index·설정을 수정하지 않는다. 배포 freshness와 소유권·변조·빈 디렉터리·링크 보호, source/public 일치와 LF/consumer checkout도 회귀로 확인한다.
 
+### 워크트리 시험 선택
+
+바꾼 동작과 직접 영향을 받는 경로를 먼저 확인한다. 아래 명령은 저장소 루트에서 해당 범위만 빠르게 확인할 때 쓴다.
+
+| 변경 범위 | 명령 |
+| --- | --- |
+| 배정 | `node --test tests/worktree-assignment.test.mjs` |
+| 재개 | `node --test tests/worktree-resume.test.mjs` |
+| 정리 | `node --test "tests/worktree-cleanup*.test.mjs"` |
+| 루트 참여 종료 | `node --test "tests/worktree-release*.test.mjs"` |
+| 여러 단계가 사용하는 기록·도우미 또는 영향이 불명확한 워크트리 변경 | `node --test "tests/worktree-*.test.mjs"` |
+
+두 동작에만 영향이 있으면 같은 `node --test`에 두 경로를 한 번씩 넣는다. 검증 실행기·시험 목록·공통 임시 폴더 처리·배포 입력을 바꾸거나 워크트리 밖의 영향이 불명확할 때는 로컬 배포본을 다시 만들고 옵션 없는 전체 검사를 실행한다. 선별 결과는 실행한 범위에만 적용한다. 태스크에서 전체 검사를 요구하면 그대로 수행한다.
+
+전체 명령은 설치를 포함한 일반 시험을 끝낸 뒤 워크트리 시험을 실행한다. 각 묶음은 실행 직전 CPU 여유, 가용 메모리, 실제 OS 임시 폴더의 여유 공간에 맞춰 동시에 실행할 시험 파일 수를 제한한다. 부하가 높거나 판단 자료가 없으면 한 파일씩 실행한다. 임시 저장소와 작업 폴더는 각 시험이 소유하고 정리한다. 앞 묶음의 실패나 시간 초과도 실패로 남기며 다음 묶음과 문서 검사를 계속한다.
+
 ## Result Categories
 
 | 종류 | 확인 범위 |

@@ -9,7 +9,7 @@ import {
   collectDocuments, readFences, checkLinks, checkTaskMessages, checkExamples, checkSkillFrontmatter, checkHtmlIds,
   identifyMessage, decodeIgnoreOutput, cleanupGitDirectory, createGitFixture, checkGitCases, extractSecretScanCommand, runSecretScanCheck,
   extractMarkdownAnchors, extractTaskTemplateContract, checkMemoryExamples, checkOfflineHtmlResources,
-  main, manualSuites, regressionSuites, runSuites, suiteGroups, suiteListIssues
+  main, manualSuites, regressionSuites, runGroup, runSuites, suiteGroups, suiteListIssues
 } from '../scripts/validate-skills.mjs';
 import { listFolder, ownedTemp } from './helpers/owned-temp.mjs';
 import './helpers/record-temps.mjs';
@@ -1086,12 +1086,75 @@ test('every suite file is listed once, and a missing, unknown or repeated entry 
   assert(second.length > 0 && second.every(name => name.startsWith('worktree-')) && !first.some(name => name.startsWith('worktree-')));
 });
 
+test('the worktree commands in the guide select all and only the requested suites', () => {
+  const root = path.dirname(import.meta.dirname);
+  const guide = fs.readFileSync(path.join(root, '.agents/skills/memory-execute/references/validation-scope.md'), 'utf8');
+  for (const name of ['worktree-assignment', 'worktree-resume', 'worktree-cleanup', 'worktree-release', 'worktree']) {
+    const family = name === 'worktree' || name === 'worktree-cleanup' || name === 'worktree-release';
+    const pattern = 'tests/' + name + (name === 'worktree' ? '-*' : family ? '*' : '') + '.test.mjs';
+    assert(guide.includes('node --test ' + (family ? '"' + pattern + '"' : pattern)), pattern);
+    const selected = fs.globSync(pattern, { cwd: root }).map(file => path.basename(file, '.test.mjs'));
+    const expected = regressionSuites.filter(file => file === name || file.startsWith(name + '-'));
+    assert(expected.length > 0);
+    assert.deepEqual(selected.sort(), expected.sort());
+  }
+});
+
+test('the two regression groups run each file once even with one slot and reject invalid schedules', t => {
+  t.mock.method(console, 'error', () => {});
+  const [general, worktrees] = suiteGroups;
+  for (const groups of [
+    [general, worktrees.slice(1)],
+    [general, [...worktrees, worktrees[0]]],
+    [general, [worktrees[1], ...worktrees.slice(1)]],
+    [general, [...worktrees, manualSuites[0]]],
+    [general.filter(name => name !== 'skills-install'), ['skills-install', ...worktrees]],
+    [general.concat(worktrees)],
+    [general, []],
+  ]) {
+    let calls = 0;
+    assert.equal(runSuites(groups, () => { calls++; return { status: 0 }; }), false);
+    assert.equal(calls, 0);
+  }
+  assert.throws(() => runGroup([]), /빈 시험 묶음/);
+  const seen = [];
+  let probes = 0;
+  const probe = () => { probes++; throw new Error('statfs unavailable'); };
+  const launch = (executable, args, options) => {
+    assert.equal(executable, process.execPath);
+    assert.deepEqual(args.slice(0, 2), ['--test', '--test-concurrency=1']);
+    assert.equal(options.timeout, 4 * 60 * 60 * 1000);
+    seen.push(args.slice(2));
+    return { status: 0 };
+  };
+  assert.equal(runSuites(suiteGroups, group => runGroup(group, { probe, launch })), true);
+  assert.equal(probes, 2);
+  assert.deepEqual(seen, suiteGroups.map(group => group.map(name => path.join(import.meta.dirname, name + '.test.mjs'))));
+});
+
+test('group concurrency respects CPU load, memory, temporary space and the number of files', () => {
+  const GiB = 1024 ** 3;
+  const available = { cpus: 16, idle: 1, memory: 8 * GiB, storage: 20 * GiB };
+  const slots = (changes, group = suiteGroups[1]) => runGroup(group, {
+    probe: () => ({ ...available, ...changes }),
+    launch: (_, args) => args[1],
+  });
+  for (const [change, limit] of [
+    [{}, 8], [{ cpus: 128 }, 8], [{ cpus: 6 }, 3], [{ cpus: 1 }, 1],
+    [{ memory: 2 * GiB }, 2], [{ storage: 3 * GiB }, 4], [{ idle: 0.1 }, 1],
+    [{ memory: 0 }, 1], [{ idle: 0.25 }, 1], [{ idle: 1.1 }, 1], [{ idle: 0.4 }, 6], [{ storage: 0 }, 1], [{ idle: NaN }, 1],
+    ...Object.keys(available).map(key => [{ [key]: undefined }, 1]),
+  ]) assert.equal(slots(change), '--test-concurrency=' + limit);
+  assert.equal(slots({}, ['worktree-resume']), '--test-concurrency=1');
+});
+
 test('one failed suite group fails the whole validation and never skips the other group', t => {
   const messages = t.mock.method(console, 'error', () => {}).mock, ok = { status: 0 };
   const outcomes = [
     [[ok, ok], true], [[{ status: 1 }, ok], false], [[ok, { status: 1 }], false],
     // 신호로 끝나면 status가 null이고, 시간 초과나 시작 실패는 error가 있다.
     [[{ status: null, signal: 'SIGTERM' }, ok], false], [[{ status: null, error: new Error('timed out') }, ok], false],
+    [[{ status: 0, signal: 'SIGTERM' }, ok], false],
   ];
   for (const [results, expected] of outcomes) {
     const ran = [], before = messages.callCount();
@@ -1099,6 +1162,17 @@ test('one failed suite group fails the whole validation and never skips the othe
     assert.deepEqual(ran, suiteGroups);
     assert.equal(messages.callCount() - before, expected ? 0 : 1);
   }
+  const before = messages.callCount();
+  assert.equal(runSuites(suiteGroups, () => ({ status: 1 })), false);
+  assert.equal(messages.callCount() - before, 2);
+
+  const started = [];
+  assert.equal(runSuites(suiteGroups, group => {
+    started.push(group);
+    if (group === suiteGroups[0]) throw new Error('start failed');
+    return ok;
+  }), false);
+  assert.deepEqual(started, suiteGroups);
 });
 
 test('main fails when a suite group fails even though every document check passes', t => {
