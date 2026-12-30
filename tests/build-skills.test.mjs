@@ -309,6 +309,8 @@ test('installed completion checker compares task rows and reports gate failures'
   });
 });
 
+const emptyReviewLinks = ['[승인]()', '[TBD]()', '[확인](#)', '[검사](   )', '[참조](없음)'];
+
 test('installed review snapshot checker compares staged content with the last reviewed snapshot', t => {
   const root = fixture(t);
   const { outputRoot } = buildSkills({ repoRoot: root });
@@ -387,6 +389,42 @@ test('installed review snapshot checker compares staged content with the last re
     return output;
   };
 
+  // --report를 요청했을 때만 같은 대조에서 문장도 나온다. 예외 근거가 exit를 바꾸면 안 된다.
+  const asReport = (lines, args, exit, expected) => {
+    write(snapshotFile, lines.join('\n') + '\n');
+    const result = run(snapshotFile, ['--report', ...args], repo);
+    assert.equal(result.status, exit, result.stdout + result.stderr);
+    const data = JSON.parse(result.stdout);
+    assert.equal(data.status, ['matched', 'mismatched', 'error'][exit]);
+    assert.equal(data.reviewSnapshotMatch, expected && '- Review Snapshot Match: ' + expected);
+    return data;
+  };
+  const matchText = '대조 1개 · 불일치 없음 · 리뷰 밖 없음 · 예외 없음';
+  // 실제 대조 줄을 그대로 완료 검사에 넣어 출력과 판독을 함께 대조한다.
+  const gate = recordRunner(root, path.join(skill, 'references/check-task-record.mjs'));
+  const ready = snapshot => gate(gateFixture(root, snapshot).done, 'gate', doneFiles());
+  expectRecord(ready(asReport([reviewed], [], 0, matchText).reviewSnapshotMatch), 0);
+  asReport([line(v2.replace(/\n/g, '\r\n'), 'src/app.js')], [], 0, matchText);
+  asReport([reviewed], ['--approval-evidence', '승인 기록'], 2);
+  asReport([reviewed], ['--generated-evidence', 'test.md#build'], 2);
+  asReport(['bad snapshot'], [], 2);
+  const drift = line(v2.replace('2', '3'), 'src/app.js');
+  asReport([drift], [], 1, '대조 1개 · 불일치 src/app.js · 리뷰 밖 없음 · 예외 없음');
+  const approved = asReport([drift], ['--approval-evidence', 'task.md#approval'], 1,
+    '대조 1개 · 불일치 src/app.js · 리뷰 밖 없음 · 예외 승인(task.md#approval)');
+  expectRecord(ready(approved.reviewSnapshotMatch), 0);
+  for (const bad of ['없음', ' ', '근거 · 예외 없음', '기록\n다른 줄', 'TODO', '**없음**', '__TBD__', '~~없음~~', '[]()', ...emptyReviewLinks]) {
+    asReport([drift], ['--approval-evidence', bad], 2);
+  }
+  for (const bad of emptyReviewLinks) asReport([drift], ['--generated', 'src/app.js', '--generated-evidence', bad], 2);
+  // Windows Git은 역슬래시 경로를 index에 넣지 않으므로 같은 비정규 경로인 DEL로 대조한다.
+  const oddPath = process.platform === 'win32' ? 'odd\x7fname.js' : 'odd\\name.js';
+  const rawName = Buffer.from(oddPath);
+  indexInfo(rawEntry(rawName, '100644', git('hash-object', '-w', 'src/old.js').trim()));
+  check([reviewed], 1, [['unreviewed-path', oddPath, null]]);
+  assert.deepEqual(asReport([reviewed], [], 2).issues, [{ code: 'invalid-report-path', path: oddPath }]);
+  indexInfo(rawEntry(rawName, '0', '0'.repeat(40)));
+
   // 일치: 소문자·대문자 hex와 sha256sum 바이너리 표시를 받는다.
   assert.equal(check([reviewed], 0, []).checked, 1);
   check([hash(Buffer.from(v2)).toUpperCase() + ' *src/app.js'], 0, []);
@@ -450,6 +488,18 @@ test('installed review snapshot checker compares staged content with the last re
   check([reviewed], 1, [['unreviewed-path', 'skills/out.md', null]], { args: ['--generated', 'skills/out'] });
   check([reviewed], 1, [['unreviewed-path', 'skills/out.md', null]], { args: ['--generated', 'skills'] });
   check([line(v2.replace('2', '3'), 'src/app.js')], 1, [['generated-path', 'skills/out.md', null], ['content-mismatch', 'src/app.js', null]], { args: ['--generated', 'skills/'] });
+  asReport([reviewed], [], 1, '대조 2개 · 불일치 없음 · 리뷰 밖 skills/out.md · 예외 없음');
+  const generated = ['--generated', 'skills/'];
+  const linkedReport = asReport([reviewed], [...generated, '--generated-evidence', '[검사](./test.md#build)'], 0,
+    '대조 2개 · 불일치 없음 · 리뷰 밖 없음 · 예외 생성물([검사](./test.md#build))');
+  expectRecord(ready(linkedReport.reviewSnapshotMatch), 0);
+  asReport([reviewed], generated, 2);
+  asReport([reviewed], [...generated, '--generated-evidence', 'test.md#build'], 0,
+    '대조 2개 · 불일치 없음 · 리뷰 밖 없음 · 예외 생성물(test.md#build)');
+  asReport([drift], [...generated, '--generated-evidence', 'test.md#build', '--approval-evidence', 'task.md#approval'], 1,
+    '대조 2개 · 불일치 src/app.js · 리뷰 밖 없음 · 예외 생성물(test.md#build), 승인(task.md#approval)');
+  asReport([reviewed, line('absent', 'gone, 한글.md')], [], 1,
+    '대조 3개 · 불일치 gone%2C 한글.md · 리뷰 밖 skills/out.md · 예외 없음');
   git('restore', '--staged', '--', 'skills/out.md');
   // 커밋할 내용은 staged blob이다. 작업 트리를 읽지 않으므로 작업 트리만 바뀌거나 지워져도 index 내용과 대조한다.
   put('src/app.js', v2.replace('2', '3'));
@@ -701,6 +751,147 @@ function expectRecord({ run }, exit, issues = [], warnings = []) {
   }
   return result;
 }
+
+test('standalone checkers run through linked paths without import.meta.main', t => {
+  const { root, skill } = installedExecute(t);
+  const legacy = path.join(root, 'legacy');
+  const linked = path.join(root, 'linked');
+  fs.mkdirSync(legacy);
+  fs.symlinkSync(legacy, linked, 'junction');
+  try {
+    for (const [name, status] of [['check-review-snapshot.mjs', 'error'], ['check-validation-map.mjs', 'input-error']]) {
+      const source = read(path.join(skill, 'references', name));
+      write(path.join(legacy, name), swap(source, /import\.meta\.main/g, 'undefined'));
+      // 인자가 없는 명령은 입력 오류다. 실행 경로를 못 알아보고 출력 없이 성공하면 안 된다.
+      const entry = path.join(linked, name);
+      const run = spawnSync(process.execPath, [entry], { cwd: root, encoding: 'utf8', windowsHide: true });
+      assert.equal(run.status, 2, run.stderr);
+      assert.equal(JSON.parse(run.stdout).status, status);
+      const imported = spawnSync(process.execPath, ['--input-type=module', '-e',
+        'await import(' + JSON.stringify(pathToFileURL(entry).href) + ')', entry], { cwd: root, encoding: 'utf8', windowsHide: true });
+      assert.equal(imported.status, 0, imported.stderr);
+      assert.equal(imported.stdout, '');
+    }
+  } finally {
+    fs.unlinkSync(linked);
+  }
+});
+
+function gateFixture(root, match) {
+  const first = '  - 검증: AC1 · 결과: pass · 근거: [대조](./test.md) · 예외: 없음';
+  const second = first.replace('AC1', 'AC2');
+  const done = swap(swap(doneTask(registeredTask(root)), /^- Validation Map:.*$/m,
+    '- Validation Map:\n' + first + '\n' + second), /^- Review Snapshot Match:.*$/m, match);
+  return { done, first, second };
+}
+
+test('installed gate uses one task version for completion, evidence and the validation map', t => {
+  const { root, skill } = installedExecute(t);
+  const checker = path.join(skill, 'references/check-task-record.mjs');
+  const check = recordRunner(root, checker);
+  const match = '- Review Snapshot Match: 대조 3개 · 불일치 없음 · 리뷰 밖 없음 · 예외 없음';
+  const { done, first, second } = gateFixture(root, match);
+  const gate = (text, files = doneFiles(), options = {}) => check(text, 'gate', files, options);
+  const success = gate(done);
+  const passed = expectRecord(success, 0);
+  assert.equal(passed.mode, 'gate');
+  assert.equal(passed.criteriaCount, 2);
+  assert.equal(passed.taskSHA256, hash(Buffer.from(done)));
+  const crlf = '\ufeff' + done.replace(/\n/g, '\r\n');
+  assert.equal(expectRecord(gate(crlf), 0).taskSHA256, hash(Buffer.from(crlf)));
+  // 단독 호출의 기존 구조 검사와 등록 모드는 이웃 검사기가 없어도 그대로 동작한다.
+  const incomplete = swap(done, second, '');
+  expectRecord(check(incomplete, 'completion', doneFiles()), 0);
+  expectRecord(check(registeredTask(root), 'registration'), 0);
+  const refusal = (text, code) => {
+    const { run } = gate(text);
+    assert.equal(run.status, 1, run.stdout);
+    const result = JSON.parse(run.stdout);
+    assert(result.issues.some(item => item.code === code && item.line > 0), run.stdout);
+    assert(!run.stdout.includes('PRIVATE-MARKER'));
+  };
+  refusal(incomplete, 'missing-result');
+  const malformed = swap(swap(done, second, '  PRIVATE-MARKER'), '- Verdict: ready', '- Verdict: pending');
+  const invalid = expectRecord(gate(malformed), 2);
+  assert.equal(invalid.error.code, 'validation-input');
+  assert.equal(invalid.error.line, lineOf(malformed, 'PRIVATE-MARKER'));
+  assert(invalid.issues.some(item => item.code === 'incomplete-at-done'));
+  assert(!JSON.stringify(invalid).includes('PRIVATE-MARKER'));
+  refusal(swap(done, second, second + '\n' + second), 'duplicate-result');
+  refusal(swap(done, second, second.replace('결과: pass', '결과: fail')), 'failed-validation');
+  refusal(swap(done, second, second.replace('결과: pass', '결과: 미실행')), 'unexecuted-without-exception');
+  refusal(swap(done, second, second.replace('test.md', 'absent.md')), 'missing-evidence');
+  refusal(swap(done, second, second.replace('test.md', 'test.md#없는절')), 'missing-evidence');
+  const excepted = second.replace('결과: pass', '결과: 미실행').replace('예외: 없음', '예외: 승인(사용자, task.md#change-log)');
+  expectRecord(gate(swap(done, second, excepted)), 0);
+  for (const ref of emptyReviewLinks) {
+    refusal(swap(done, match, match.replace('불일치 없음', '불일치 file.md').replace('예외 없음', '예외 승인(' + ref + ')')), 'invalid-review-match');
+    refusal(swap(done, match, match.replace('예외 없음', '예외 생성물(' + ref + ')')), 'invalid-review-match');
+  }
+  for (const replacement of ['', match + '\n' + match, '- Review Snapshot Match: PRIVATE-MARKER',
+    match.replace('3개', '0개'), match.replace('불일치 없음', '불일치 file.md'),
+    match.replace('리뷰 밖 없음', '리뷰 밖 src/a'), match.replace('예외 없음', '예외 승인(없음)'),
+    match.replace('불일치 없음', '불일치 file.md').replace('예외 없음', '예외 승인(**없음**)'),
+    match.replace('예외 없음', '예외 생성물(__TBD__)'), match.replace('예외 없음', '예외 생성물([]())'),
+    match.replace('예외 없음', '예외 승인(위치)'), match.replace('예외 없음', '예외 생성물()'),
+    '- Review Snapshot Match: 해당 없음(보고 생략)', '- Review Snapshot Match: 아직 대조하지 않음(단독 commit-check)']) {
+    refusal(swap(done, match, replacement), 'invalid-review-match');
+  }
+  for (const summary of [
+    '대조 3개 · 불일치 없음 · 리뷰 밖 없음 · 예외 생성물(test.md#build)',
+    '대조 3개 · 불일치 없음 · 리뷰 밖 없음 · 예외 생성물([검사](./test.md#build))',
+    '대조 3개 · 불일치 src/a, src/b · 리뷰 밖 c · 예외 승인(task.md#approval)',
+    '대조 3개 · 불일치 src/a · 리뷰 밖 없음 · 예외 생성물(test.md#build), 승인(task.md#approval)'
+  ]) expectRecord(gate(swap(done, match, '- Review Snapshot Match: ' + summary)), 0);
+
+  const noCommit = done.replace(/^\| commit \|.*$/m, '| commit | 필요 시 | 변경 없음 | skipped | 없음 |')
+    .replace('- Commit Status: committed', '- Commit Status: skipped')
+    .replace(/^- Working File Cleanup: .*$/m, '- Working File Cleanup: 남은 파일 없음')
+    .replace(match, '- Review Snapshot Match: 해당 없음(변경 없음)');
+  expectRecord(gate(noCommit, doneFiles({ 'commit.md': null })), 0);
+  refusal(swap(noCommit, '해당 없음(변경 없음)', '해당 없음()'), 'invalid-review-match');
+
+  const before = done.replace('## Status: done', '## Status: in_progress')
+    .replace('- Commit Status: committed', '- Commit Status: pending')
+    .replace(/^\| commit \|.*$/m, '| commit | 필요 시 | 검증 후 커밋 | pending | 없음 |')
+    .replace(/^\| commit-check \|.*$/m, '| commit-check | 필수 | 확인 | running | 없음 |');
+  expectRecord(gate(before), 0);
+  const future = '| deployment | 필수 | 커밋 후 반영 | pending | 수행 시 deployment.md |';
+  const withLaterStage = text => swap(text, /^(\| commit \|.*)$/m, '$1\n' + future);
+  expectRecord(gate(withLaterStage(before)), 0);
+  refusal(swap(before, /^(\| commit-check \|.*)$/m, future + '\n$1'), 'incomplete-at-gate');
+  refusal(withLaterStage(done), 'incomplete-at-done');
+  const unstaged = swap(before, match, '- Review Snapshot Match: 아직 대조하지 않음(단독 commit-check)');
+  refusal(unstaged, 'invalid-review-match');
+  const only = gate(unstaged).folder;
+  const standalone = (dir, mode) => spawnSync(process.execPath,
+    [checker, path.join(dir, 'task.md'), '--mode', mode, '--unstaged'], { cwd: root, encoding: 'utf8' });
+  assert.equal(standalone(only, 'gate').status, 0);
+  assert.equal(standalone(success.folder, 'gate').status, 1);
+  assert.equal(standalone(only, 'completion').status, 2);
+  refusal(swap(before, '| test | 필수 | 완료 조건 검증 | passed |',
+    '| test | 필수 | 완료 조건 검증 | running |'), 'incomplete-at-gate');
+
+  // 판독 중 원본이 교체되면 먼저 읽어 둔 값으로 성공 처리하지 않는다.
+  const hook = path.join(root, 'change-during-gate.mjs');
+  write(hook, [
+    "import fs from 'node:fs';",
+    "import path from 'node:path';",
+    "const open = fs.openSync;",
+    "fs.openSync = (file, ...args) => {",
+    "  if (typeof file === 'string' && file.endsWith('test.md')) fs.appendFileSync(path.join(path.dirname(file), 'task.md'), '\\n');",
+    "  return open(file, ...args);",
+    "};",
+  ].join('\n'));
+  const changed = spawnSync(process.execPath, ['--import', pathToFileURL(hook).href, checker,
+    path.join(success.folder, 'task.md'), '--mode', 'gate'], { encoding: 'utf8', windowsHide: true });
+  assert.equal(changed.status, 2);
+  assert.equal(JSON.parse(changed.stdout).error.code, 'changed-during-read');
+  const copy = path.join(root, 'single', 'check-task-record.mjs');
+  write(copy, fs.readFileSync(checker));
+  const missing = recordRunner(root, copy)(done, 'gate', doneFiles());
+  assert.equal(expectRecord(missing, 2).error.code, 'gate-unavailable');
+});
 
 test('standalone checkers agree on Validation table boundaries, escapes and keys', t => {
   const { root, skill } = installedExecute(t);

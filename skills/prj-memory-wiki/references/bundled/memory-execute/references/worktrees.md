@@ -1189,7 +1189,7 @@ Task 키 세 값은 [재개 판정](#판정-요청)과 같이 각각 개별 인�
    - 1~4에 걸리면 그 사유 하나로 멈춘다. 5부터는 사유를 모두 모은다.
 5. 완료를 확인한다.
    - [완료 근거](#판정-순서)가 있어야 한다(`evidence-missing`). 커밋 없는 완료는 Commit Policy가 `auto`나 `none`이어야 한다.
-   - [Task 기록 검사](commit-check.md#task-기록-검사)의 completion 모드가 exit 0이어야 한다(`record-check`).
+   - [통합 완료 검사](commit-check.md#통합-완료-검사)가 exit 0이어야 한다. 판정한 task.md의 SHA256이 처음 읽은 원본과 인계할 파일에 모두 일치해야 한다. 결과 기록과 수집 시 재대조에서 문제가 있으면 기존 record-check로 보류한다. 정리 직전에도 출처와 루트에 보존한 근거를 같은 기준으로 확인한다.
    - Task 폴더에 `work/commit-intent.json`이 없어야 한다(`intent-open`). 성공한 의도는 완료 정리가 지우므로, 남아 있으면 완료 처리가 끝나지 않은 것이다.
    - history에 이 Task의 `task-done` 기록이 정확히 하나 있고, 그 기록의 링크가 이 task.md를 가리켜야 한다(`history-missing`).
    - current의 Active Task가 이 task.md를 가리키지 않아야 한다(`pointer-pending`). current를 읽거나 링크를 풀 수 없어도 같다.
@@ -1287,7 +1287,7 @@ files는 `{path,purpose,bytes,sha256}` 배열이다. path는 Task 폴더 기준 
 | `request-mismatch` | 다른 요청이 이 결과 기록의 operationId를 썼다. 그 요청을 같은 파일로 다시 보내 마친 뒤 다시 실행한다. 정리나 참여 종료면 [정리 요청](#정리-요청)의 2처럼 먼저 승인을 확인한다 |
 | `not-done` | Task가 done이 아니다. 완료한 뒤 기록한다 |
 | `evidence-missing` | 완료 근거가 없거나 커밋을 찾을 수 없다. 커밋 없는 완료의 Commit Policy가 `auto`·`none`이 아니어도 같다 |
-| `record-check` | Task 기록 검사의 completion 모드가 통과하지 않는다. [완료 직후 재검사](commit-check.md#완료-직후-task-기록-재검사)로 원인을 확인한다 |
+| `record-check` | 통합 완료 검사에 실패했거나 확인한 Task 버전이 다르다. [완료 직후 재검사](commit-check.md#완료-직후-task-기록-재검사)로 원인을 확인한다 |
 | `intent-open` | `work/commit-intent.json`이 남아 있다. [Recovery](resume.md#recovery)와 [작업 파일 정리](commit-check.md#working-file-cleanup)를 마친다 |
 | `history-missing` | 이 Task의 `task-done` 기록이 없거나 여럿이다. [done 뒤 완료 처리 중단](resume.md#done-뒤-완료-처리-중단)으로 남은 처리를 한다 |
 | `pointer-pending` | current가 아직 이 Task를 가리키거나 확인할 수 없다. 완료 처리의 current 갱신을 마친다 |
@@ -1298,6 +1298,8 @@ files는 `{path,purpose,bytes,sha256}` 배열이다. path는 Task 폴더 기준 
 | `files` | [근거 목록](#근거-목록)에 걸린 파일이 있다. issues를 고친 뒤 다시 실행한다 |
 | `history-secret` | 이 Task의 history 기록(events로 옮길 기록)에 비밀 형태 값이 있다(순서 8). 값과 기록 원문은 출력하지 않는다. 그 history 기록을 바로잡은 뒤 같은 `result`를 다시 실행한다 |
 | `record-too-large` | 결과 기록이 판독 한도(1 MiB)를 넘는다(순서 9). 아무것도 쓰지 않았다. 근거 파일·기록 md 수나 경로 길이를 줄인 뒤 같은 `result`를 다시 실행한다. 커밋 없는 완료의 사유 글도 크기에 든다 |
+
+예전 결과가 `record-check`로 보류되면 출처의 task.md와 인계 목록에서 같은 버전을 확인하고 [통합 완료 검사](commit-check.md#통합-완료-검사)로 누락된 검증 결과나 리뷰 대조 근거를 찾는다. 일시적인 판독 오류라면 원래 입력으로 재시도한다. 과거 근거가 없어 확인할 수 없으면 원본과 결과 기록을 보존하고 보류 사유를 보고한다. 이미 수집한 결과도 보존 근거를 확인하기 전에는 정리하지 않는다.
 
 검사하는 형태가 늘면 이미 기록한 결과가 새로 `files`(`secret`)나 `history-secret`에 걸릴 수 있다. 도우미는 남은 결과 기록을 고치거나 지우지 않는다. 값이 실제 비밀이면 사용자에게 알려 먼저 폐기하거나 바꾸게 한다.
 
@@ -1474,7 +1476,7 @@ node "<이 문서가 있는 디렉터리>/worktrees.mjs" collect "<프로젝트 
 | receivedAt | 수집한 시각(offset 포함 ISO 8601). 같은 Task의 앞선 수신 기록이 있으면 그 가운데 가장 늦은 시각의 1초 뒤보다 이르게 적지 않는다(읽을 수 없는 시각은 빼고 본다). 시계가 뒤로 갔거나 같은 초에 다시 받았어도 뒤에 받은 결과가 더 늦다 |
 
 - 새 수신 기록만 만든다. 고치거나 지우지 않는다. Task를 다시 열어 새 Revision이나 커밋으로 마치면 새 결과 ID의 수신 기록이 더해진다.
-- 루트에서 출처 없이 다시 확인할 수 있다. files의 sha256은 루트 Task 폴더의 파일과, rootRecord는 루트 history의 기록과 대조한다. Task 기록 검사의 completion 모드는 루트의 task.md로 실행한다.
+- 루트에서 출처 없이 다시 확인할 수 있다. files의 sha256은 루트 Task 폴더의 파일과, rootRecord는 루트 history의 기록과 대조한다. 루트의 task.md에도 [통합 완료 검사](commit-check.md#통합-완료-검사)를 실행한다.
 - 수신 기록은 [작업 파일](conventions.md#working-files)이 아니다. 완료 정리와 tidy 정리의 대상이 아니다.
 
 ### 수집 결과

@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const headings = new Set(['Validation', 'Completion Check']);
 const boundary = ' · ';
@@ -318,7 +319,8 @@ function validationResults(lines) {
   return [...outside(lines.slice(0, start)), ...results, ...outside(lines.slice(end))];
 }
 
-function compare(text) {
+/** 이미 안전하게 읽은 동일 Task 본문을 CLI와 통합 검사에서 함께 사용한다. */
+export function compareValidationMap(text) {
   const { sections: sectionsByName, variants } = sections(text);
   const section = name => {
     if (!sectionsByName.has(name) && variants.has(name)) {
@@ -357,14 +359,29 @@ function compare(text) {
   return { status: issues.length ? 'blocked' : 'matched', criteriaCount: rows.length, issues };
 }
 
-try {
-  const [file, ...extra] = process.argv.slice(2);
-  if (!file || extra.length) throw new Error('사용법: node check-validation-map.mjs <task.md>');
-  const result = compare(readTask(file));
-  console.log(JSON.stringify(result, null, 2));
-  if (result.issues.length) process.exitCode = 1;
-} catch (error) {
-  // 파일 경로와 원문은 출력에 반복하지 않는다.
-  console.log(JSON.stringify({ status: 'input-error', message: error.code ?? error.message }));
-  process.exitCode = 2;
+function main() {
+  try {
+    const [file, ...extra] = process.argv.slice(2);
+    if (!file || extra.length) throw new Error('사용법: node check-validation-map.mjs <task.md>');
+    const result = compareValidationMap(readTask(file));
+    console.log(JSON.stringify(result, null, 2));
+    if (result.issues.length) process.exitCode = 1;
+  } catch (error) {
+    // 파일 경로와 원문은 출력에 반복하지 않는다.
+    console.log(JSON.stringify({ status: 'input-error', message: error.code ?? error.message }));
+    process.exitCode = 2;
+  }
 }
+
+// 통합 검사에서 가져올 때는 CLI를 실행하지 않는다.
+function invoked() {
+  if (typeof import.meta.main === 'boolean') return import.meta.main;
+  // 구버전 Node에서도 설치 링크나 junction으로 실행한 명령은 실제 경로로 구분한다.
+  if (!process.argv[1] || process.execArgv.some(arg => /^(?:-e|-p|-pe|--eval|--print)(?:=|$)/.test(arg))) return false;
+  try {
+    return fs.realpathSync.native(path.resolve(process.argv[1])) === fs.realpathSync.native(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+if (invoked()) main();

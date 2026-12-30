@@ -395,7 +395,7 @@ Workflow는 결과를 확정하는 순서다. 전체 실행에서 [리뷰 중 �
 - 추가 테스트 파일이나 구현 조정이 생기면 실제 변경 scope와 해당 증거를 갱신한다. 변경된 내용에 영향을 받는 단계만 stale로 표시하고 재수행한다.
 - 실행하지 못한 검사는 통과가 아니다. 명령 오류·timeout·환경 차단·미실행을 passed나 skipped로 기록하지 않고 그 결과와 원인을 그대로 남긴다.
 - 테스트·lint 규칙·validator·CI 게이트처럼 검사를 추가하거나 바꾸면, 일부러 만든 위반에서 그 검사가 실패하고 정상 대조군에서 통과하는지 확인한 근거를 남긴다. 위반에서 실패하지 않는 검사는 해당 AC의 근거가 되지 않는다.
-- Completion Check는 `pending / ready / blocked`를 사용한다. ready에는 현재 Revision·snapshot, 완료 조건별 근거, Validation 표 행마다의 [Validation Map](templates.md#validation-map) 줄, 적용 단계 판정, 남은 위험, Git 경계를 기록한다. ready 판정에는 [Validation 자동 대조](commit-check.md#validation-대조)와 [Quality Gate](commit-check.md#quality-gate)를 적용한다.
+- Completion Check는 `pending / ready / blocked`를 사용한다. ready에는 현재 Revision·snapshot, 완료 조건별 근거, Validation 표 행마다의 [Validation Map](templates.md#validation-map) 줄, 적용 단계 판정, 남은 위험, Git 경계를 기록한다. ready 판정에는 [통합 완료 검사](commit-check.md#통합-완료-검사)와 [Quality Gate](commit-check.md#quality-gate)를 적용한다.
 - done은 현재 Revision의 AC를 Quality Gate 기준으로 모두 충족했다는 뜻이다. `미실행`은 [Validation Map](templates.md#validation-map)의 대체·승인 예외를 따르고, `fail`로 남은 AC가 있으면 done이 아니다. AC가 `fail`로 남은 채 사용자가 마무리를 승인하면 [Failed Criteria Closure](#failed-criteria-closure)의 승인된 Revision과 재판정으로만 마무리한다.
 - ready는 현재 근거로 완료 정책 처리에 진입할 수 있다는 공통 준비 판정이며 done은 아니다. auto이고 Task 범위의 커밋 대상 변경이 있으면 커밋 가능 판정을 포함하며 성공 commit 후 done이다. auto여도 Task 범위 변경이 없으면 이유를 기록하고 commit을 skipped로 처리할 수 있다. 명시적 none도 사용자 지시·남은 미커밋 변경을 기록하고 완료 조건·품질 판정 후 done 가능하다. check_only 및 단계 단독 실행은 자동 finalize하지 않는다.
 - 전체 Task 실행은 사전 목표·완료 조건 → 적용 단계의 유효 근거·품질 확인 → Task 범위 Git 변경 및 커밋 정책 처리 → done/finalize 순서다. 별도 commit-check 단계가 해당 없음이어도 공통 품질·완료 정책 판정을 Task의 Completion Check에 남긴다. 새 단계나 enum은 만들지 않는다.
@@ -607,7 +607,7 @@ memory-execute 실행 시작(재개 포함)에 한 번, 그리고 tidy 삭제·c
 | Revision 승인 | `task-revision-<plan-id>-<task-id>` | 승인받은 계약 변경으로 Blueprint Revision을 올린 뒤. [실패한 AC 조정](#failed-criteria-closure)도 해당한다 |
 | 차단 | `task-blocked-<plan-id>-<task-id>` | Task Status를 blocked로 쓴 뒤 |
 | 차단 해제 | `task-unblocked-<plan-id>-<task-id>` | blocked였던 Task의 Status를 되돌린 뒤 |
-| 완료 | `task-done-<plan-id>-<task-id>` | Task를 done으로 쓰고 [completion 재검사](commit-check.md#task-기록-검사)를 마친 뒤, Phase·Plan·current보다 먼저. 커밋한 Task는 확인한 커밋 SHA를, 커밋 없이 완료한 Task는 그 사유를 Result에 적는다 |
+| 완료 | `task-done-<plan-id>-<task-id>` | Task를 done으로 쓰고 [통합 완료 재검사](commit-check.md#통합-완료-검사)를 마친 뒤, Phase·Plan·current보다 먼저. 커밋한 Task는 확인한 커밋 SHA를, 커밋 없이 완료한 Task는 그 사유를 Result에 적는다 |
 | 결정 | `activity-decision-<decision-id>` | 결정 문서를 저장하거나 기존 결정에 항목을 더한 뒤 |
 | push | `activity-push-<브랜치>` | 사용자 요청으로 push한 뒤 |
 | 설치 | `activity-install-<패키지 이름>` | 설치본을 갱신한 뒤 |

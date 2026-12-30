@@ -168,7 +168,7 @@ Dependencies에는 실제 선행만 한 항목씩 쓴다. 예를 들어 `- [P01-
 - Blocking Findings: 없음 또는 {해결되지 않은 문제}
 - Remaining Risks: {확인하지 못한 영역}
 - 실패·승인 범위: {실패나 제한된 반영 승인 시 실패 Criteria·근거, 승인 권한자·출처·범위, 남은 조건. 실패한 AC를 승인된 Revision으로 고쳐 마무리했으면 Change Log의 [AC 조정 기록](templates.md#ac-조정-기록) 항목과 실패 근거가 있는 판정 단계 보고 절도 링크([Failed Criteria Closure](conventions.md#failed-criteria-closure)). 해당하지 않으면 없음}
-- Review Snapshot Match: 아직 대조하지 않음 {review가 적용되고 커밋할 변경이 있으면 [리뷰 snapshot 대조](commit-check.md#리뷰-snapshot-대조)의 고정 키 줄(`대조 <N>개 · 불일치 … · 리뷰 밖 … · 예외 …`)을 적는다. 검사기가 exit 2이거나 실행하지 못했으면 `아직 대조하지 않음(<원인>)`으로 둔다. review가 적용되지 않거나 커밋할 변경이 없으면 `해당 없음(<이유>)`}
+- Review Snapshot Match: 아직 대조하지 않음 {review가 적용되고 커밋할 변경이 있으면 --report의 reviewSnapshotMatch를 확인해 [리뷰 snapshot 대조](commit-check.md#리뷰-snapshot-대조)의 고정 키 줄(`대조 <N>개 · 불일치 … · 리뷰 밖 … · 예외 …`)을 적는다. 검사기가 exit 2이거나 실행하지 못했으면 `아직 대조하지 않음(<원인>)`으로 둔다. review가 적용되지 않거나 커밋할 변경이 없으면 `해당 없음(<이유>)`}
 - Staging: 아직 수행하지 않음
 - Working File Cleanup: 아직 수행하지 않음 {커밋 없는 완료일 때 [작업 파일 정리](commit-check.md#working-file-cleanup)의 옮기기 전 기록과 결과(지운 것·남긴 것·끊긴 링크)를 적는다. 커밋한 Task는 commit 보고에 적는다}
 
@@ -205,7 +205,7 @@ Dependencies에는 실제 선행만 한 항목씩 쓴다. 예를 들어 `- [P01-
 
 완료 판정 때 Completion Check의 `- Validation Map:` 아래에 Validation 표의 행마다 다음 줄을 하나씩 둔다. 이 라벨은 다른 필드와 합치지 않고 그대로 단독 줄로 둔다. 결과 줄은 들여쓰지 않거나 3칸까지만 들여쓰고 아래 형식을 그대로 쓴다. 결과 줄 모양은 앞쪽의 공백·문장 부호·기호·숫자와 체크 상자(`[x]`)를 벗긴 텍스트가 `검증`으로 시작하고 바로 뒤가 한글 음절이 아닌 줄이다. `검`과 `증` 사이의 공백과 빈칸으로 그려지는 기호(U+2800·U+1D159)는 무시한다. 글머리·번호·인용·강조·코드 표기를 겹쳐 쓴 줄뿐 아니라 `(검증 …)`, `→ 검증 …`, 날짜로 시작하는 줄, `- 검증/승인: …`도 결과 줄 모양이다(`검증하지 않은`·`검증은`은 아니다). 판별 전에 폭 없는 문자, 탭·줄바꿈(U+0009~U+000D)이 아닌 제어 문자, 결합 부호를 지우고, 전각 문자·유니코드 공백 같은 호환 문자는 기본 문자로 바꾼다. 화면에서 폭이 있는 한글 채움 문자(U+115F·U+1160·U+3164·U+FFA0)는 결과 줄 모양을 판별할 때 지우고 결과 키를 검사할 때 공백류로 본다. 4칸 이상이나 탭으로 들여쓴 결과 줄 모양과, `- Validation Map:` 아래 맨 앞 글머리 줄 중 아래 형식이 아닌 결과 줄 모양은 숨은 결과로 보고 검사기가 형식 오류(`invalid-result`)로 알린다. 글자 목록 표기(`가.`·`ⓐ`)로 시작하거나 `검증결과`처럼 붙여 쓰거나 `검-증`처럼 단어 안에 보이는 기호를 넣은 줄은 결과 줄 모양이 아니어서 검사되지 않으므로, 결과 줄을 이렇게 쓰지 않는다. `- Validation Map:` 아래의 다른 맨 앞 글머리 줄(예: `- 남은 검증:`)은 map을 끝낸다. 결과 줄은 map 안에만 둔다. Completion Check에서 map 앞이나 map이 끝난 뒤의 줄이 결과 줄 모양이면서 결과 키(공백류와 선택적인 강조·코드 표기에 이어지는 `·` 뒤의 `결과:`)를 가지면, 코드 펜스 속이어도 검사기가 형식 오류(`result-outside-map`)로 알리고 결과로 대조하지 않는다. map 안에는 코드 펜스를 두지 않는다. 0~3칸 들여 연 펜스는 형식 오류(`fence-in-map`)이고 펜스 속 줄은 결과로 대조하지 않는다([Validation 대조](commit-check.md#validation-대조)). map 안에 설명을 둘 때는 4칸 이상 들여쓰고 앞쪽을 벗겨도 `검증`으로 시작하지 않게 쓴다. 1~3칸 들여쓰거나 글머리 없이 이어 쓴 설명은 검사기가 해석할 수 없는 기록(exit 2)으로 멈춘다. 줄 안의 단독 CR·U+2028·U+2029는 물리 줄과 표·map 구조를 그대로 두고 위 숨은 결과 판정에만 조각별로 적용한다. HTML 주석은 문서에서 0열에 연다. 1~3칸 들여 연 주석은 입력 오류(exit 2)다. commit-check 단계가 해당 없음인 Task도 같다. ready·blocked 판정은 [Quality Gate](commit-check.md#quality-gate)가 한다.
 
-Validation에는 `Criteria` 헤더가 있는 Markdown 표를 둔다. 섹션 제목은 템플릿의 `## Validation`과 `## Completion Check`를 그대로 쓴다. 표의 헤더·구분 행·데이터 행 양끝에 파이프를 쓰고 행 사이에 빈 줄을 넣지 않는다. 완료 판정 직전 [자동 대조](commit-check.md#validation-대조)를 실행한다. 이미 있는 Completion Check의 결과 줄도 대조하며 같은 Criteria는 한 행과 한 줄에만 사용한다.
+Validation에는 `Criteria` 헤더가 있는 Markdown 표를 둔다. 섹션 제목은 템플릿의 `## Validation`과 `## Completion Check`를 그대로 쓴다. 표의 헤더·구분 행·데이터 행 양끝에 파이프를 쓰고 행 사이에 빈 줄을 넣지 않는다. 완료 판정 직전 [통합 완료 검사](commit-check.md#통합-완료-검사)로 대조한다. 이미 있는 Completion Check의 결과 줄도 대조하며 같은 Criteria는 한 행과 한 줄에만 사용한다.
 
 `- 검증: <Criteria 값> · 결과: <pass|fail|미실행> · 근거: <보고 상대 링크#절 또는 Task 안 위치> · 예외: <없음|대체(<대체 근거>; AC 영향: <영향>)|승인(<사용자|오너>, <승인 근거 위치>)>`
 

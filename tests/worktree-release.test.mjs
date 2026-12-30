@@ -70,6 +70,9 @@ function taskText(commit, policy = 'auto') {
     .replace('- Resume Stage: {첫 적용 단계}', '- Resume Stage: ' + (done ? '없음' : 'implementation'));
   if (!done) return text;
   text = text.replace('## Status: pending', '## Status: done').replace('- Verdict: pending', '- Verdict: ready')
+    .replace(/^- Validation Map:.*$/m, '- Validation Map:\n' +
+      ['AC1', 'AC2'].map(id => '  - 검증: ' + id + ' · 결과: pass · 근거: [테스트](./test.md) · 예외: 없음').join('\n'))
+    .replace(/^- Review Snapshot Match:.*$/m, '- Review Snapshot Match: 해당 없음(리뷰 생략)')
     .replace(/^- Staging: .*$/m, '- Staging: ' + (commit ? '후보 1개' : '해당 없음(변경 없음)'))
     .replace(/^- Commit Status: .*$/m, '- Commit Status: ' + (commit ? 'committed' : 'skipped'))
     .replace(/^- Working File Cleanup: .*$/m, '- Working File Cleanup: 지운 것 없음. 남긴 것 없음. 끊긴 링크 없음.');

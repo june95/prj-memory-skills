@@ -70,6 +70,9 @@ function taskText(commit, policy = 'auto') {
     .replace('- Resume Stage: {첫 적용 단계}', '- Resume Stage: ' + (done ? '없음' : 'implementation'));
   if (!done) return text;
   text = text.replace('## Status: pending', '## Status: done').replace('- Verdict: pending', '- Verdict: ready')
+    .replace(/^- Validation Map:.*$/m, '- Validation Map:\n' +
+      ['AC1', 'AC2'].map(id => '  - 검증: ' + id + ' · 결과: pass · 근거: [테스트](./test.md) · 예외: 없음').join('\n'))
+    .replace(/^- Review Snapshot Match:.*$/m, '- Review Snapshot Match: 해당 없음(리뷰 생략)')
     .replace(/^- Staging: .*$/m, '- Staging: ' + (commit ? '후보 1개' : '해당 없음(변경 없음)'))
     .replace(/^- Commit Status: .*$/m, '- Commit Status: ' + (commit ? 'committed' : 'skipped'))
     .replace(/^- Working File Cleanup: .*$/m, '- Working File Cleanup: 지운 것 없음. 남긴 것 없음. 끊긴 링크 없음.');
@@ -277,6 +280,11 @@ test('even a no-code task needs a received report and matching evidence', () => 
   const out = query(ctx);
   assert.equal(byRole(out, 'worker').eligible, true, JSON.stringify(out));
   assert.equal(byRole(out, 'integration').eligible, false);
+  const file = path.join(taskDir(ctx.worker), 'task.md');
+  const invalid = read(file).replace('검증: AC1 · 결과: pass', '검증: AC1 · 결과: fail');
+  assert.notEqual(invalid, read(file));
+  changing(file, invalid, () => held(ctx, 'record-check'));
+  assert.equal(byRole(query(ctx), 'worker').eligible, true);
   changing(path.join(taskDir(ctx.root), 'evidence/proof.txt'), null, () => held(ctx, 'evidence-missing'));
 });
 
@@ -291,6 +299,13 @@ test('a modified or missing root copy is not proof of transfer', () => {
   const file = path.join(receipts, fs.readdirSync(receipts)[0]);
   changing(file, null, () => held(ctx, 'receipt-missing'));
   changing(file, JSON.stringify({ ...json(file), files: [] }), () => held(ctx, 'evidence-missing'));
+  // 루트의 task.md와 수신 지문은 일치하지만 검증 결과가 잘못된 경우다.
+  const task = path.join(dir, 'task.md');
+  const invalid = read(task).replace('검증: AC1 · 결과: pass', '검증: AC1 · 결과: fail');
+  const receipt = json(file);
+  assert.notEqual(invalid, read(task));
+  receipt.files.find(item => item.path === 'task.md').sha256 = hash(invalid);
+  changing(task, invalid, () => changing(file, JSON.stringify(receipt), () => held(ctx, 'evidence-missing')));
   changing(path.join(dir, 'test.md'), '다른 보고\n', () => held(ctx, 'evidence-missing'));
   changing(path.join(dir, 'evidence/proof.txt'), null, () => held(ctx, 'evidence-missing'));
   const history = path.join(ctx.root, '.memory/history');

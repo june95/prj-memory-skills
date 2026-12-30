@@ -89,6 +89,10 @@ function taskDoc(name, { commit = null, status = 'done', goal = '결과를 만�
     (match, head) => head + rows.join('\n') + '\n');
   text = swap(text, /^\| \{완료 조건\(예: AC1\)\} \|.*$/m, '| AC1 | 명령 | 저장소 root | 통과 |\n| AC2 | 명령 | 저장소 root | 통과 |');
   if (!done) return text;
+  text = swap(text, /^- Validation Map:.*$/m, '- Validation Map:\n' +
+    ['AC1', 'AC2'].map(id => '  - 검증: ' + id + ' · 결과: pass · 근거: [테스트](./test.md) · 예외: 없음').join('\n'));
+  text = swap(text, /^- Review Snapshot Match:.*$/m, '- Review Snapshot Match: ' +
+    (commit ? '대조 1개 · 불일치 없음 · 리뷰 밖 없음 · 예외 없음' : '해당 없음(커밋 없음)'));
   text = swap(text, '- Verdict: pending', '- Verdict: ready');
   text = swap(text, '- Staging: 아직 수행하지 않음', commit ? '- Staging: 명시 후보 1개' : '- Staging: 해당 없음(커밋 없음)');
   if (!commit) text = swap(text, /^- Working File Cleanup: .*$/m, '- Working File Cleanup: 지운 것 없음. 남긴 것 없음. 끊긴 링크 없음.');
@@ -391,7 +395,7 @@ function actingOnce(method, where, act, run) {
     return out;
   } finally { fs[method] = original; }
 }
-const recordCheck = file => spawnSync(process.execPath, [recordChecker, file, '--mode', 'completion'], { encoding: 'utf8', windowsHide: true }).status;
+const recordCheck = file => spawnSync(process.execPath, [recordChecker, file, '--mode', 'gate'], { encoding: 'utf8', windowsHide: true }).status;
 
 /**
  * 루트에 옮긴 결과를 출처 없이 대조한다: 수신 기록의 files 지문이 루트 파일과 같고, events의 루트 번호마다 기록이 하나이며
@@ -701,6 +705,22 @@ test('a changed root contract, an existing root file and an unreachable or forei
   assert.equal(later.result.results[3].resultId, receiptOf(project, 'D').resultId);
   assert.deepEqual(snapshot(project, { control: true, dirs: true }), received);
   fs.renameSync(gone, a);
+});
+
+test('collection checks the validation map again before accepting a recorded result', () => {
+  const { project, pathOf } = setup({ tasks: ['A', 'B'] });
+  const worker = pathOf('A');
+  const file = path.join(complete(worker, 'A').dir, 'task.md');
+  const saved = fs.readFileSync(file, 'utf8');
+  const original = snapshot(project, { control: true, dirs: true });
+  put(file, swap(saved, '검증: AC1 · 결과: pass', '검증: AC1 · 결과: fail'));
+  const { exit, result: outcome } = collectOne(project, 'A');
+  assert.deepEqual([exit, outcome.status, outcome.reasons], [1, 'retry', ['record-check']]);
+  assert.deepEqual(receiptsOf(project), []);
+  assert.deepEqual(snapshot(project, { control: true, dirs: true }), original);
+  put(file, saved);
+  assert.equal(collectOne(project, 'A').result.status, 'collected');
+  assertCollected(project, 'A', worker);
 });
 
 test('a source that changes during transfer is held without writing, and a record changed after it was made is not collected', () => {

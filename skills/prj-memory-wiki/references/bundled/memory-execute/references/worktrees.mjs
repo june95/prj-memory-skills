@@ -2442,14 +2442,18 @@ function sourceText(bytes) {
 }
 
 /** 링크·별칭이 아닌 경로의 일반 파일을 읽는다. 없거나 읽을 수 없으면 null이다. */
-function readSource(file, limit) {
+function readSourceBytes(file, limit) {
   try {
     rejectLinks(path.dirname(file));
-    const bytes = readPlain(file, limit, () => fail('unreadable'));
-    return bytes && sourceText(bytes);
+    return readPlain(file, limit, () => fail('unreadable'));
   } catch {
     return null;
   }
+}
+
+function readSource(file, limit) {
+  const bytes = readSourceBytes(file, limit);
+  return bytes && sourceText(bytes);
 }
 
 const insideFolder = (folder, file) => {
@@ -2741,10 +2745,11 @@ function phaseTasks(memory, planId, phaseId, cache) {
     try { stat = lstat(file); }
     catch { result.unreadable.push(shownPath(memory, file)); continue; }
     if (!stat) continue;
-    const text = isCanonical(dir) ? readSource(file, taskFileLimit) : null;
-    const parsed = text === null ? null : parseTask(text);
+    const bytes = isCanonical(dir) ? readSourceBytes(file, taskFileLimit) : null;
+    const text = bytes && sourceText(bytes);
+    const parsed = text == null ? null : parseTask(text);
     if (!parsed) { result.unreadable.push(shownPath(memory, file)); continue; }
-    result.tasks.push({ dir, ...parsed });
+    result.tasks.push({ dir, ...parsed, recordSHA256: digest(bytes) });
   }
   return result;
 }
@@ -5594,13 +5599,19 @@ function assignedSpace(env, key) {
   return env;
 }
 
-/** Task 기록 검사의 completion 모드다. 검사기를 실행할 수 없으면 internal이다. */
-function recordCheckPasses(taskFile) {
+/** 최초 판독과 같은 task.md를 대상으로 완료·검증표·리뷰 대조를 한 번에 확인한다. */
+function recordCheckPasses(taskFile, expected) {
   if (!lstat(recordChecker)) throw broken('internal');
-  const run = spawnSync(process.execPath, [recordChecker, taskFile, '--mode', 'completion'],
+  const run = spawnSync(process.execPath, [recordChecker, taskFile, '--mode', 'gate'],
     { windowsHide: true, timeout: 120000, maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
   if (run.error) throw broken('internal');
-  return run.status === 0;
+  if (run.status !== 0) return false;
+  try {
+    const result = JSON.parse(run.stdout);
+    return result.mode === 'gate' && result.status === 'passed' && result.taskSHA256 === expected;
+  } catch {
+    return false;
+  }
 }
 
 /** current의 Active Task가 이 task.md를 가리키는지 본다. 확인할 수 없으면 가리킨다고 본다. */
@@ -6066,7 +6077,7 @@ function buildResult(env, key, seen = {}) {
     else if (policy !== 'none') reasons.add('evidence-missing');
     noCommitReason = workflowRow(task, 'commit').reason.trim();
   }
-  if (!recordCheckPasses(taskFile)) reasons.add('record-check');
+  if (!recordCheckPasses(taskFile, task.recordSHA256)) reasons.add('record-check');
   try { if (lstat(path.join(task.dir, 'work', 'commit-intent.json'))) reasons.add('intent-open'); }
   catch { reasons.add('intent-open'); }
   const blocks = new Map();
@@ -6089,6 +6100,8 @@ function buildResult(env, key, seen = {}) {
   // 7. 근거 목록.
   const listing = evidenceList(task);
   if (listing.issues.length) reasons.add('files');
+  const recordedTask = listing.files.find(item => item.path === 'task.md');
+  if (recordedTask?.sha256 !== task.recordSHA256) reasons.add('record-check');
 
   // 8. events로 옮길 history 기록의 비밀 형태 검사다(수집 순서 8과 같은 검사). 수집이 루트로 옮기므로 기록 전에 막는다.
   if ([...blocks.values()].some(historySecret)) reasons.add('history-secret');
@@ -10062,7 +10075,8 @@ function retentionTask(ctx, place, key, outbox, accepted, allowed) {
   });
   const citations = evidenceList(task);
   const copies = new Map(latest.files.map(item => [item.path, item.sha256]));
-  if (citations.issues.length || citations.files.some(item => copies.get(item.path) !== item.sha256) || !recordCheckPasses(file)) {
+  if (citations.issues.length || citations.files.some(item => copies.get(item.path) !== item.sha256) ||
+      copies.get('task.md') !== task.recordSHA256 || !recordCheckPasses(file, task.recordSHA256)) {
     throw blocked('evidence-missing');
   }
   retentionHistory(ctx, place, built, latest, accepted);

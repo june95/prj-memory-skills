@@ -1,9 +1,10 @@
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // task.md 한 개의 구조와 상태 값을 읽기 전용으로 점검한다.
-// 사용법: node check-task-record.mjs <task.md> --mode <registration|completion>
+// 사용법: node check-task-record.mjs <task.md> --mode <registration|completion|gate> [--unstaged]
 // exit 0 통과, 1 식별한 문제, 2 입력 오류. 출력은 JSON 하나이고 코드·줄 번호·짧은 값만 담는다.
 
 // 값 목록은 conventions.md Task Fields·Workflow와 같다. Verdict는 templates.md Task 템플릿의 초기값과
@@ -17,7 +18,7 @@ export const executionStatuses = Object.freeze(['pending', 'running', 'passed', 
 export const commitStatuses = Object.freeze(['pending', 'prepared', 'committed', 'failed', 'skipped']);
 export const verdicts = Object.freeze(['pending', 'ready', 'blocked']);
 
-const modes = ['registration', 'completion'];
+const modes = ['registration', 'completion', 'gate'];
 const limit = 2 * 1024 * 1024;
 const initial = '아직 수행하지 않음';
 const workflowHeader = ['Stage', 'Applicability', 'Reason / Trigger', 'Status', 'Evidence'];
@@ -103,7 +104,7 @@ function rejectLinks(selected, fail) {
 
 // 제한된 크기의 일반 파일 한 개만 읽는다. 경로의 링크·junction은 따라가지 않고, FIFO는 읽기 전에 거절한다.
 // 구성요소 검사 뒤 realpath로 한 번 더 대조한다. 인용 보고서는 하드 링크도 받지 않는다.
-function readRecord(file, label) {
+function readRecord(file, label, gate) {
   const selected = path.resolve(file);
   const identity = value => process.platform === 'win32' ? value.toLowerCase() : value;
   const fail = code => { throw new InputError(code, label); };
@@ -144,6 +145,14 @@ function readRecord(file, label) {
     const after = checkPath();
     if (size !== Number(opened.size) || opened.dev !== after.dev || opened.ino !== after.ino ||
         opened.size !== after.size || opened.mtimeNs !== after.mtimeNs) fail('changed-during-read');
+    if (gate) {
+      gate.taskSHA256 = createHash('sha256').update(bytes.subarray(0, size)).digest('hex');
+      // 보고서를 확인하는 동안 task.md가 교체되거나 바뀌었으면 이전 결과로 통과시키지 않는다.
+      gate.verify = () => {
+        const current = checkPath();
+        if (['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'].some(key => current[key] !== opened[key])) fail('changed-during-read');
+      };
+    }
     try {
       return new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, size));
     } catch {
@@ -976,13 +985,47 @@ function cleanupRecorded(text) {
   });
 }
 
-function checkTaskRecord(file, mode) {
+// gate만 동봉한 두 판정 함수를 쓴다. 단독 registration·completion은 종전처럼 이 파일만 있으면 된다.
+async function gateRules(unstaged) {
+  try {
+    const { compareValidationMap } = await import('./check-validation-map.mjs');
+    const { validReviewMatch } = await import('./check-review-snapshot.mjs');
+    if (typeof compareValidationMap !== 'function' || typeof validReviewMatch !== 'function') throw new Error();
+    return { compareValidationMap, validReviewMatch, unstaged };
+  } catch {
+    throw new InputError('gate-unavailable');
+  }
+}
+
+/** 대조가 적용되는 시점과 예외를 구분한다. 기록을 읽는 것만으로 실제 승인을 대신하지 않는다. */
+function checkReviewField(gate, completion, rows, taskStatus, commitValue, add) {
+  const field = fieldIn(completion.lines, 'Review Snapshot Match');
+  const value = field?.value ?? '';
+  const issue = reason => add('invalid-review-match', field?.duplicate ?? field?.number ?? completion.heading.number, reason);
+  if (!field || field.duplicate || !value) return issue(!field ? 'missing' : field?.duplicate ? 'duplicate' : 'empty');
+  const reviewed = rows.get('review')?.status === 'passed';
+  const commit = rows.get('commit');
+  const before = taskStatus !== 'done' && commitValue === 'pending' && commit?.status === 'pending';
+  if (gate.unstaged) {
+    if (!before || !reviewed || value !== '아직 대조하지 않음(단독 commit-check)') issue('unstaged');
+    return;
+  }
+  const skip = commit?.status === 'skipped' && commit.applicability !== '필수' &&
+    (commitValue === 'skipped' || (taskStatus !== 'done' && commitValue === 'pending'));
+  if (!reviewed || skip) {
+    if (!value.startsWith('해당 없음(') || !value.endsWith(')') || emptyEvidence(value.slice('해당 없음('.length, -1))) issue('not-applicable');
+    return;
+  }
+  if (!gate.validReviewMatch(value)) issue('invalid-or-unresolved');
+}
+
+function checkTaskRecord(file, mode, gate) {
   const issues = [];
   const warnings = [];
   const add = (code, line, value) => issues.push(value === undefined ? { code, line } : { code, line, value: short(value) });
   const taskFile = path.resolve(file);
   const directory = path.dirname(taskFile);
-  const text = readRecord(taskFile, 'task.md');
+  const text = readRecord(taskFile, 'task.md', gate);
   const lines = scan(text, 'task.md');
   const last = Math.max(1, lines.length);
 
@@ -1140,7 +1183,7 @@ function checkTaskRecord(file, mode) {
     }
   }
 
-  if (mode === 'completion') {
+  if (mode === 'completion' || gate) {
     const completion = section('Completion Check');
     const verdict = completion && fieldIn(completion.lines, 'Verdict');
     let verdictValue = null;
@@ -1158,6 +1201,29 @@ function checkTaskRecord(file, mode) {
         if (!executionStatuses.includes(row.status) || !applicabilities.includes(row.applicability)) continue;
         const done = row.applicability === '필수' ? row.status === 'passed' : ['passed', 'skipped'].includes(row.status);
         if (!done) add('incomplete-at-done', row.number, stage);
+      }
+    }
+
+    if (gate && completion) {
+      let map;
+      try {
+        map = gate.compareValidationMap(text);
+      } catch (error) {
+        const line = /\(줄 (\d+)\)/.exec(error.message)?.[1];
+        const failure = new InputError('validation-input', 'task.md', line ? Number(line) : completion.heading.number);
+        failure.issues = issues;
+        throw failure;
+      }
+      for (const issue of map.issues) add(issue.code, issue.line, issue.criteria ?? undefined);
+      gate.criteriaCount = map.criteriaCount;
+      checkReviewField(gate, completion, rows, taskStatus, commitValue, add);
+      if (taskStatus !== 'done') {
+        for (const [stage, row] of rows) {
+          if (stage === 'commit-check') break;
+          if (row.status !== 'passed' && !(row.status === 'skipped' && row.applicability !== '필수')) {
+            add('incomplete-at-gate', row.number, stage);
+          }
+        }
       }
     }
 
@@ -1229,27 +1295,35 @@ function checkTaskRecord(file, mode) {
 }
 
 function parseArguments(args) {
-  let file;
-  let mode;
+  let file, mode, unstaged = false;
   for (let index = 0; index < args.length; index++) {
     if (args[index] === '--mode') {
       if (mode !== undefined || index + 1 >= args.length) return { mode };
       mode = args[++index];
+    } else if (args[index] === '--unstaged') {
+      if (unstaged) return { mode };
+      unstaged = true;
     } else if (file === undefined) {
       file = args[index];
     } else {
       return { mode };
     }
   }
-  return { file, mode };
+  return { file, mode, unstaged };
 }
 
-function main() {
-  const { file, mode } = parseArguments(process.argv.slice(2));
+async function main() {
+  const { file, mode, unstaged } = parseArguments(process.argv.slice(2));
   const shown = modes.includes(mode) ? mode : null;
   try {
-    if (!file || !shown) throw new InputError('usage');
-    const result = checkTaskRecord(file, mode);
+    if (!file || !shown || (unstaged && mode !== 'gate')) throw new InputError('usage');
+    const gate = mode === 'gate' ? await gateRules(unstaged) : null;
+    const result = checkTaskRecord(file, mode, gate);
+    if (gate) {
+      gate.verify();
+      result.taskSHA256 = gate.taskSHA256;
+      result.criteriaCount = gate.criteriaCount ?? 0;
+    }
     console.log(JSON.stringify(result, null, 2));
     if (result.issues.length) process.exitCode = 1;
   } catch (error) {
@@ -1257,7 +1331,8 @@ function main() {
     const reason = { code: error instanceof InputError ? error.code : 'internal' };
     if (error instanceof InputError && error.file) reason.file = error.file;
     if (error instanceof InputError && error.line) reason.line = error.line;
-    console.log(JSON.stringify({ status: 'error', mode: shown, issues: [], warnings: [], error: reason }));
+    const issues = error instanceof InputError ? error.issues ?? [] : [];
+    console.log(JSON.stringify({ status: 'error', mode: shown, issues, warnings: [], error: reason }));
     process.exitCode = 2;
   }
 }
@@ -1272,4 +1347,4 @@ const invoked = (() => {
     return false;
   }
 })();
-if (invoked) main();
+if (invoked) await main();

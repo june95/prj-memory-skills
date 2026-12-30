@@ -1,13 +1,14 @@
 // 커밋할 index의 내용(staged blob)을 마지막 리뷰 차수의 snapshot 파일과 경로별로 대조하는 읽기 전용 검사기다.
 // 실행 전 commit-check.md의 ‘리뷰 snapshot 대조’와 worktrees.md의 ‘Git 조회 전제’를 확인한다.
-// 사용법: node check-review-snapshot.mjs <snapshot 파일> [--generated <파일 또는 /로 끝나는 폴더>...]  (저장소 root에서 실행)
+// 사용법: node check-review-snapshot.mjs <snapshot 파일> [--generated <경로>...] [--report [--generated-evidence <근거>] [--approval-evidence <위치>]]
 // exit 0 일치, 1 식별한 불일치, 2 입력 오류. 출력은 코드·경로·줄 번호만 담은 JSON이고 파일 내용은 쓰지 않는다.
 import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 
-const usage = '사용법: node check-review-snapshot.mjs <snapshot 파일> [--generated <파일 또는 /로 끝나는 폴더>...]';
+const usage = '사용법: node check-review-snapshot.mjs <snapshot 파일> [--generated <경로>...] [--report [--generated-evidence <근거>] [--approval-evidence <위치>]]';
 const limit = 2 * 1024 * 1024;
 const blocking = new Set(['content-mismatch', 'unreviewed-path', 'deleted-after-review']);
 const gitlink = '160000';
@@ -47,15 +48,30 @@ function parseArguments(argv) {
   const [file, ...rest] = argv;
   if (!file || file.startsWith('--')) throw new InputError(usage);
   const generated = [];
-  let flag = false;
-  let pending = false;
-  for (const arg of rest) {
+  const report = { enabled: false, generated: null, approval: null };
+  let inGenerated = false, pending = false;
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i];
+    if (pending && arg.startsWith('--')) throw new InputError(usage);
     if (arg === '--generated') {
-      if (pending) throw new InputError(usage);
-      flag = pending = true;
+      inGenerated = pending = true;
       continue;
     }
-    if (!flag || arg.startsWith('--')) throw new InputError(usage);
+    if (arg === '--report') {
+      if (report.enabled) throw new InputError(usage);
+      report.enabled = true;
+      inGenerated = false;
+      continue;
+    }
+    if (arg === '--generated-evidence' || arg === '--approval-evidence') {
+      const key = arg === '--generated-evidence' ? 'generated' : 'approval';
+      const ref = rest[++i];
+      if (report[key] !== null || !evidenceRef(ref) || ref.startsWith('--')) throw new InputError(usage);
+      report[key] = ref;
+      inGenerated = false;
+      continue;
+    }
+    if (!inGenerated || arg.startsWith('--')) throw new InputError(usage);
     pending = false;
     const directory = arg.endsWith('/');
     const value = directory ? arg.slice(0, -1) : arg;
@@ -64,8 +80,8 @@ function parseArguments(argv) {
     if (kind !== 'ok') throw new InputError('생성물 경로를 해석할 수 없습니다.');
     generated.push(directory ? { prefix: value + '/' } : { exact: value });
   }
-  if (pending) throw new InputError(usage);
-  return { file, generated };
+  if (pending || (!report.enabled && (report.generated || report.approval))) throw new InputError(usage);
+  return { file, generated, report };
 }
 
 /** 링크를 따라가지 않고 제한된 크기의 일반 파일 하나를 읽는다. FIFO는 읽기 전에 거절한다. */
@@ -414,15 +430,95 @@ function compare(snapshot, generated) {
   return { status: issues.some(issue => blocking.has(issue.code)) ? 'mismatched' : 'matched', checked: paths.length, issues };
 }
 
-try {
-  const { file, generated } = parseArguments(process.argv.slice(2));
-  const snapshot = parseSnapshot(readSnapshot(file));
-  checkRepositoryRoot();
-  const result = compare(snapshot, generated);
-  console.log(JSON.stringify(result, null, 2));
-  process.exitCode = result.status === 'matched' ? 0 : 1;
-} catch (error) {
-  // 파일 원문과 Git 오류 출력은 반복하지 않는다.
-  console.log(JSON.stringify({ status: 'error', checked: 0, issues: error.issues ?? [], message: error.code ?? error.message }, null, 2));
-  process.exitCode = 2;
+// 기록용 한 줄의 경로는 구분자·마크다운 문법과 겹치지 않도록 한다. 원래 JSON의 경로는 그대로 둔다.
+function reportPath(file) {
+  if (classify(file) !== 'ok') {
+    throw new InputError('대조 기록에 넣을 수 없는 경로입니다.', [{ code: 'invalid-report-path', path: file }]);
+  }
+  if (file === '없음') return encodeURIComponent(file);
+  return file.replace(/[%·,<>\x60\[\]\p{Cc}\p{Cf}\p{Zl}\p{Zp}]|^\s|\s$/gu, c => encodeURIComponent(c));
 }
+
+function evidenceRef(value) {
+  if (!value || value !== value.trim() || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}<>\x60]| · |\), /u.test(value)) return false;
+  // 표시 문구가 있어도 링크 대상이 비어 있으면 확인 위치가 아니다.
+  const plain = value.replace(/[*_~]/g, '').trim();
+  const link = plain.indexOf('](');
+  if (link !== -1 && (!plain.startsWith('[') || !plain.endsWith(')') || plain.lastIndexOf('](') !== link)) return false;
+  const ref = link === -1 ? plain : plain.slice(link + 2, -1).trim();
+  return /[\p{L}\p{N}]/u.test(ref) && !/^(?:없음$|미확인$|미정$|아직 |[{}]|(?:TODO|TBD)(?![a-z0-9]))/i.test(ref);
+}
+
+/** 호출자가 확인한 근거 위치만 인용한다. 승인 여부를 추측하거나 Git 판정과 exit를 바꾸지 않는다. */
+function reportLine({ checked, issues }, refs) {
+  const mismatched = [], unreviewed = [];
+  let generated = false;
+  for (const issue of issues) {
+    if (issue.code === 'generated-path') generated = true;
+    else if (issue.code === 'unreviewed-path') unreviewed.push(reportPath(issue.path));
+    else if (blocking.has(issue.code)) mismatched.push(reportPath(issue.path));
+  }
+  if (generated !== Boolean(refs.generated)) throw new InputError('생성물 차이와 생성 검사 근거를 대조하세요.');
+  if (refs.approval && !mismatched.length && !unreviewed.length) throw new InputError('승인할 불일치 경로가 없습니다.');
+  const exceptions = [];
+  if (refs.generated) exceptions.push('생성물(' + refs.generated + ')');
+  if (refs.approval) exceptions.push('승인(' + refs.approval + ')');
+  const list = values => values.join(', ') || '없음';
+  return '- Review Snapshot Match: 대조 ' + checked + '개 · 불일치 ' + list(mismatched) +
+    ' · 리뷰 밖 ' + list(unreviewed) + ' · 예외 ' + list(exceptions);
+}
+
+/** 완료에 사용할 수 있는 네 항목과 예외의 조합만 받는다. 실제 예외 근거 확인은 실행 담당의 책임이다. */
+export function validReviewMatch(value) {
+  const fields = value.split(' · ');
+  const count = /^대조 ([1-9]\d*)개$/.exec(fields[0]);
+  if (fields.length !== 4 || !count || !Number.isSafeInteger(Number(count[1])) ||
+      !fields[1].startsWith('불일치 ') || !fields[2].startsWith('리뷰 밖 ') || !fields[3].startsWith('예외 ')) return false;
+  const paths = new Set();
+  for (const list of [fields[1].slice('불일치 '.length), fields[2].slice('리뷰 밖 '.length)]) {
+    if (list === '없음') continue;
+    for (const item of list.split(', ')) {
+      let file;
+      try { file = decodeURIComponent(item); } catch { return false; }
+      if (classify(file) !== 'ok' || isMemory(file) || reportPath(file) !== item || paths.has(file)) return false;
+      paths.add(file);
+    }
+  }
+  const rest = fields[3].slice('예외 '.length);
+  const entries = rest === '없음' ? [] : rest.split('), ').map((s, i, a) => i < a.length - 1 ? s + ')' : s);
+  const match = (part, name) => part?.startsWith(name + '(') && part.endsWith(')') && evidenceRef(part.slice(name.length + 1, -1));
+  const generated = match(entries[0], '생성물');
+  if (generated) entries.shift();
+  if (paths.size && match(entries[0], '승인')) entries.shift();
+  else if (paths.size) return false;
+  return !entries.length && paths.size + (generated ? 1 : 0) <= Number(count[1]);
+}
+
+function main() {
+  try {
+    const { file, generated, report } = parseArguments(process.argv.slice(2));
+    const snapshot = parseSnapshot(readSnapshot(file));
+    checkRepositoryRoot();
+    const result = compare(snapshot, generated);
+    if (report.enabled) result.reviewSnapshotMatch = reportLine(result, report);
+    console.log(JSON.stringify(result, null, 2));
+    process.exitCode = result.status === 'matched' ? 0 : 1;
+  } catch (error) {
+    // 파일 원문과 Git 오류 출력은 반복하지 않는다.
+    console.log(JSON.stringify({ status: 'error', checked: 0, issues: error.issues ?? [], message: error.code ?? error.message }, null, 2));
+    process.exitCode = 2;
+  }
+}
+
+// 통합 검사에서 가져올 때는 CLI를 실행하지 않는다.
+function invoked() {
+  if (typeof import.meta.main === 'boolean') return import.meta.main;
+  // 구버전 Node에서도 설치 링크나 junction으로 실행한 명령은 실제 경로로 구분한다.
+  if (!process.argv[1] || process.execArgv.some(arg => /^(?:-e|-p|-pe|--eval|--print)(?:=|$)/.test(arg))) return false;
+  try {
+    return fs.realpathSync.native(path.resolve(process.argv[1])) === fs.realpathSync.native(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+if (invoked()) main();

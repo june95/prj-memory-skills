@@ -79,6 +79,8 @@ const bundledCheckers = new Set(['memory-execute/references/check-validation-map
 /** 검사기가 같은 폴더에서 가져오거나 실행하는 다른 검사기다. 그 검사기를 배포하면 함께 같은 폴더에 둔다. */
 const checkerImports = new Map([['memory-execute/references/worktrees.mjs',
   ['memory-execute/references/append-history.mjs', 'memory-execute/references/check-task-record.mjs', 'memory-execute/references/working-files.mjs']],
+  ['memory-execute/references/check-task-record.mjs',
+    ['memory-execute/references/check-validation-map.mjs', 'memory-execute/references/check-review-snapshot.mjs']],
   ['skill-audit/references/run-audit.mjs', ['skill-audit/references/audit-rules.mjs', 'skill-audit/references/audit-github.mjs',
     'skill-audit/references/audit-installed.mjs', 'skill-audit/references/audit-windows.mjs']],
   ['skill-audit/references/audit-rules.mjs', ['skill-audit/references/audit-core.mjs']],

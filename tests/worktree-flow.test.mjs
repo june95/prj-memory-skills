@@ -68,6 +68,9 @@ function taskDoc(name, commit = null) {
   text = swap(text, '- Resume Stage: {첫 적용 단계}', `- Resume Stage: ${commit ? '없음' : 'implementation'}`);
   if (!commit) return text;
   text = swap(text, '## Status: pending', '## Status: done');
+  text = swap(text, /^- Validation Map:.*$/m, '- Validation Map:\n' +
+    ['AC1', 'AC2'].map(id => '  - 검증: ' + id + ' · 결과: pass · 근거: [테스트](./test.md) · 예외: 없음').join('\n'));
+  text = swap(text, /^- Review Snapshot Match:.*$/m, '- Review Snapshot Match: 해당 없음(리뷰 생략)');
   text = swap(text, '- Verdict: pending', '- Verdict: ready');
   text = swap(text, /^- Staging: .*$/m, '- Staging: 후보 1개');
   text = swap(text, /^- Commit Status: .*$/m, '- Commit Status: committed');

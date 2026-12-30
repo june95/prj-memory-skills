@@ -13,9 +13,9 @@
    - 제어 폴더가 있는 공간에서도 ready·done은 그 공간의 후보와 근거로만 판정한다. 통합 후보의 검증과 통합 보류는 이 판정의 조건이나 근거가 아니며, 완료 뒤 [통합](worktrees.md#integration)이 따로 다룬다. 반대로 ready·done과 `auto` 커밋 정책은 Task 커밋까지의 근거이고 기준 브랜치를 옮기는 승인이 아니다. 기준 브랜치는 [반영](worktrees.md#promotion)의 전체 검증과 별도 승인으로만 옮긴다.
 3. [증거·환경](conventions.md#evidence-and-completion)의 현재 Revision/snapshot·변경 영향을 대조한다. 파일 존재만으로 유효하다고 보지 않고 실패·stale를 생략으로 덮지 않는다.
    - [경량 보고](templates.md#경량-보고)에서 설명을 링크로 대신했다면 표준으로 전환한 뒤에도 연결한 절을 직접 열어 대상·범위·기대 결과가 현재 판정과 맞는지 대조한다. 기록 검사는 보고 안의 링크까지 확인하지 않는다. 필수 근거를 확인할 수 없거나 완료 조건을 막는 실패·차단이 남았다면 ready로 두지 않는다.
-   - Completion Check에 [Validation Map](templates.md#validation-map)을 기록한 뒤, ready를 쓰기 직전에 [Validation 대조 명령](#validation-대조)을 실행한다. 판정에 사용한 대상과 exit를 남긴다. map을 수정했다면 같은 Task에 다시 실행한다.
+   - Completion Check에 [Validation Map](templates.md#validation-map)을 기록한다. 판정에 사용한 대상과 실제 exit를 남기고 입력을 수정하면 그 영향을 다시 확인한다.
    - Expected Result에 기준선 비교를 선언한 행의 `pass`는 test 보고의 [Baseline Comparison](templates.md#baseline-comparison) 절에서 같은 환경의 유효한 비교와 새 실패 0건을 확인한다.
-   - 같은 때 [Task 기록 검사](#task-기록-검사)를 completion 모드로 실행하고 대상과 exit를 남긴다. exit 1이면 blocked다. exit 2이거나 실행하지 못하면 ready를 보류하고 원인을 기록한다. warnings는 Completion Check `Remaining Risks`에 코드와 줄 번호로 남긴다. task.md를 고쳤다면 다시 실행한다.
+   - 아래 리뷰 대조까지 기록한 뒤 ready 직전에 [통합 완료 검사](#통합-완료-검사)를 한 번 실행한다. task.md를 고쳤으면 다시 실행한다.
    - review가 적용됐고 커밋할 Task 변경이 있으면, ready를 쓰기 전에 [Staging](#staging)으로 명시 후보를 stage하고 [리뷰 snapshot 대조](#리뷰-snapshot-대조)를 실행한다. 예외로 넘기지 못한 차이가 있으면 blocked이고 review 단계로 돌아간다. 커밋할 변경이 없거나 review가 적용되지 않은 Task는 Completion Check에 `Review Snapshot Match: 해당 없음(<이유>)`을 적는다. 단독 commit-check는 그 절의 단독 실행 규칙을 따른다.
 4. Task diff에 테스트·검사를 약하게 만든 변경이 있는지 [검사 약화 기준](review.md#compliance)으로 확인한다. task.md Scope/Constraints의 명시 승인이 없는 약화는 High이므로 blocked다.
 5. 현재 산출물의 미해결 Critical/High·미승인 변경·AC 미달성이면 blocked다. 대상 결함과 조사 작업은 [Investigation Outcomes](conventions.md#investigation-outcomes)로 구분하되 후속 등록만으로 완료 차단을 해소하지 않는다. 다른 severity도 AC를 막으면 차단한다.
@@ -24,9 +24,24 @@
 
 공통 점검 자체가 코드 리팩토링을 수행하지 않는다. 수정이 필요하면 적절한 구현·review-action 단계로 반환한다. 수정 후 영향받은 증거를 갱신하고 다시 판정한다. 단계 단독 commit-check 요청이면 발견 사항만 기록하며 다른 단계·staging·commit·포인터 전진을 수행하지 않는다.
 
+### 통합 완료 검사
+
+일반 실행과 워크트리 결과 인계가 같은 명령을 사용한다. `gate`는 [Task 기록 검사](#task-기록-검사)의 completion 규칙, [검증표 대조](#validation-대조), [리뷰 대조 기록](#리뷰-snapshot-대조)을 한 번에 확인한다. 세 검사기를 함께 배포한다. 등록·분석용 단독 명령의 출력과 용도는 유지한다.
+
+~~~text
+node "<검사기 디렉터리>/check-task-record.mjs" "<Task 절대 경로>/task.md" --mode gate
+~~~
+
+- ready 직전에는 Workflow에서 commit-check 앞에 있는 단계와 승인·검증 결과를 확인한다. 앞선 단계가 미완료이면 `incomplete-at-gate`에 표시된 행을 확인한다. commit-check 이후의 커스텀 단계는 해당 순서에 실행하고 done에서 완료를 확인한다. 검토한 커밋 후보가 있으면 실제 index와 대조한 뒤 결과 줄을 채운다. 아직 수행하지 않은 commit-check와 commit의 성공을 미리 요구하지 않는다. 커밋할 변경이 없으면 사유와 commit 행의 생략을 먼저 명시한다.
+- 단독 commit-check에서 아직 stage하지 않은 후보만 `--mode gate --unstaged`를 쓸 수 있다. 이때는 미대조 사유를 남긴다. commit 준비·완료·인계에서는 이 옵션을 쓸 수 없다. 실제 커밋 전에는 정식 대조가 다시 필요하다.
+- 완료 직후와 중단 복구, 워크트리 결과 생성·수집과 정리 근거 확인도 같은 판정을 거친다. task.md를 한 번 읽은 내용으로 대조하고, 판독 중 변경되거나 인계할 원본과 바이트가 다르면 진행하지 않는다. 과거 기록이 불충분하면 확인할 근거를 보고한다. 과거 완료를 소급 수정하지 않는다.
+- 결과의 `mode`는 `gate`다. 판독이 끝나면 `taskSHA256`(원시 바이트), `criteriaCount`를 함께 돌려준다. exit 0이면 형식·근거 대조를 통과했다. 승인 주체, 실제 명령 결과, 예외의 근거와 허용 범위는 여전히 실행 담당이 확인한다. 경고는 Remaining Risks에 기록한다.
+- exit 1은 기록·검증표·리뷰 대조 문제다. 기존 오류 코드와 줄 번호를 유지하고, 필수 리뷰 대조 기록의 누락·중복·형식 오류는 `invalid-review-match`로 알린다. exit 2는 판독 실패, 누락된 도구나 해석할 수 없는 입력이다. 두 경우 모두 ready·후속 처리와 인계를 보류한다. 이 검사 뒤 같은 버전에 단독 검사를 다시 실행할 필요가 없다.
+- `gate-unavailable`은 통합에 필요한 이웃 검사기를 불러오지 못했다는 뜻이다. 같은 배포본의 세 파일을 확인한다. `validation-input`은 검증표나 결과를 읽을 수 없는 경우다. 표시된 줄과 함께 반환된 문제를 확인하고 필요하면 [검증표만 진단](#validation-대조)한다.
+
 ### Validation 대조
 
-이 문서 옆에 배포된 [검사기](check-validation-map.mjs)를 선택한 `task.md` 한 개에 실행한다. 검사기와 Task 경로는 실제로 확인한 경로를 개별 인자로 넘긴다. 아래의 두 경로는 예시다.
+통합 완료 검사에 포함된 검증표 판정을 따로 진단할 때만 이 문서 옆에 배포된 [검사기](check-validation-map.mjs)를 선택한 task.md 한 개에 실행한다. 두 경로는 예시다.
 
 ```text
 node "<이 문서가 있는 디렉터리>/check-validation-map.mjs" "<선택한 Task의 절대 경로>/task.md"
@@ -47,13 +62,13 @@ node "<이 문서가 있는 디렉터리>/check-validation-map.mjs" "<선택한 
 이 문서 옆에 배포된 [검사기](check-task-record.mjs)로 task.md의 구조와 상태 값을 확인한다. 선택한 `task.md` 한 개에 모드를 정해 실행한다. 검사기와 Task 경로는 실제로 확인한 경로를 개별 인자로 넘긴다. 아래의 두 경로는 예시다.
 
 ```text
-node "<이 문서가 있는 디렉터리>/check-task-record.mjs" "<선택한 Task의 절대 경로>/task.md" --mode <registration|completion>
+node "<이 문서가 있는 디렉터리>/check-task-record.mjs" "<선택한 Task의 절대 경로>/task.md" --mode <registration|completion|gate>
 ```
 
 - 실행 지점
   - registration: [prj-memory-intake](../../memory-intake/guide.md#registration)·[prj-memory-plan](../../../../SKILL.md#artifacts)이 task.md를 쓴 뒤 실행한다. exit 0이 되기 전에는 등록·계획 완료로 보고하지 않는다.
-  - completion: [Quality Gate](#quality-gate) 3단계에서 Validation 대조와 함께, ready를 쓰기 직전에 실행한다. registration의 오류 검사를 포함한다. 등록 전용 경고는 내지 않는다.
-  - completion 재실행: Task를 done으로 쓴 직후 [완료 직후 Task 기록 재검사](#완료-직후-task-기록-재검사)를 적용한다.
+  - completion: 구조·근거만 따로 진단한다. registration의 오류 검사를 포함하고 등록 전용 경고는 내지 않는다. 이 결과 하나로 완료하지 않는다.
+  - gate: [통합 완료 검사](#통합-완료-검사)로 ready 직전과 [완료 직후](#완료-직후-task-기록-재검사)에 확인한다.
 - 출력은 JSON 하나다: `{ status, mode, issues: [{ code, line, value? }], warnings: [{ code, line }] }`. `line`은 task.md의 줄 번호다. 근거 오류의 `value`에는 고정 사유나 단계 이름만 둔다. 인용한 경로·앵커·쿼리·원문은 옮기지 않는다.
   - exit 0(`passed`): 문제가 없다. warnings는 있을 수 있다.
   - exit 1(`issues`): 아래 코드의 문제를 하나 이상 찾았다. registration이면 task.md를 고쳐 다시 실행한다. completion이면 blocked이고, 기록이나 해당 단계를 바로잡은 뒤 다시 실행한다.
@@ -115,7 +130,7 @@ node "<이 문서가 있는 디렉터리>/check-task-record.mjs" "<선택한 Tas
 
 ### 완료 근거
 
-- `check-validation-map.mjs`는 task.md 안의 행·결과·예외와 pass 근거의 빈 안내 값을 대조한다. 보고서 판독은 `check-task-record.mjs --mode completion`이 맡는다. 둘 다 통과하고 실행 담당이 실제 결과를 확인해야 ready로 진행한다.
+- [통합 완료 검사](#통합-완료-검사)는 check-validation-map.mjs의 행·결과·예외 대조와 check-task-record.mjs의 근거 판독을 함께 수행한다. 실행 담당이 실제 결과까지 확인해야 ready로 진행한다.
 - passed의 Evidence와 pass의 근거에서 직접 인용한 Task 폴더 바로 아래의 [표준 단계 보고서](conventions.md#working-files)와 task.md 자체를 확인한다. 비표준 파일명은 passed 행의 Evidence에서 직접 인용한 같은 폴더의 Markdown만 보고서로 인정한다. map이 단독으로 가리킨 다른 md는 열지 않고 `not-report`로 알린다. 파일만 인용하면 본문이, `#절`을 지정하면 그 절의 본문이 있어야 한다. ATX 제목, 중복 제목의 `-1`·`-2` 접미, 퍼센트 인코딩을 지원한다. 다른 절의 내용, 제목·주석·표 머리·양식 안내만으로는 부족하다. TODO·TBD로 시작하는 안내는 콜론으로 설명을 붙이거나 밑줄·별표·백틱으로 감싸도 실제 결과로 세지 않는다. 여러 보고서를 인용하면 각 링크가 유효해야 한다.
 - Workflow에서 `Completion Check`처럼 task.md 제목으로 시작하는 표기는 유지한다. 일반 pass의 서술형 위치는 `manual-evidence` 경고로 구분해 실행 담당이 확인한다. 외부 URL만으로는 근거를 충족하지 않는다. 일반 첨부는 Task 내부 파일의 존재만 확인하고 본문이나 내부 앵커를 판독하지 않는다.
 - Expected Result가 기준선 대비 새 실패 0이면 test.md의 해당 `Baseline Comparison` 절과 정확한 `- Criteria: AC1` 같은 식별자 및 비교 기록을 요구한다. 결과는 해당 식별자 다음부터 다음 Criteria 또는 절 경계 전까지 확인한다. 다른 절·다른 Criteria·단순 서술로 대신하지 않는다.
@@ -123,7 +138,7 @@ node "<이 문서가 있는 디렉터리>/check-task-record.mjs" "<선택한 Tas
 
 ### 완료 직후 Task 기록 재검사
 
-현재 실행에서 Task를 done으로 쓰자마자 [Task 기록 검사](#task-기록-검사)를 completion 모드로 다시 실행한다. exit 0 뒤에 완료 이력·Phase·Plan·current를 갱신한다.
+현재 실행에서 Task를 done으로 쓰자마자 [통합 완료 검사](#통합-완료-검사)를 다시 실행한다. exit 0 뒤에 완료 이력·Phase·Plan·current를 갱신한다.
 
 - exit 1이 기록 표기의 문제라면 실제 근거에 맞게 기록을 바로잡고 다시 실행한다.
 - 필수 단계가 실제로 미완료이거나 실패했다면 Task Status는 `in_progress`, Resume Stage는 그 단계로 되돌리고, 이번 실행의 재검사 결과·되돌린 이유를 Progress에 적는다. 이 세 값을 Task 파일 한 번의 교체로 먼저 기록한다. 이어 단계 보고를 남기고 필요한 단계를 실행한다. 보고를 쓰기 전에 중단돼도 [재개 순서](resume.md#resume-order)가 이 Task 근거로 복귀한 단계와 blocker를 확인한다. Phase·Plan·current의 완료 갱신은 재검사 exit 0까지 보류한다.
@@ -165,6 +180,11 @@ node "<이 문서가 있는 디렉터리>/check-review-snapshot.mjs" "<마지막
 - 예외로 넘긴 경로는 그 예외 근거가 Quality Gate 2의 현재 snapshot 리뷰 근거를 대신한다.
 - 단독 commit-check는 staging하지 않으므로 후보가 이미 stage된 index에만 실행한다. 아니면 `아직 대조하지 않음(단독 commit-check)`으로 두며, 그때의 ready는 이 대조를 뺀 판정이다. 단독 commit은 후보를 stage한 뒤 커밋 의도를 기록하기 전에 이 대조를 실행한다. 예외로 넘기지 못한 차이가 있거나 exit 2이거나 실행하지 못하면 커밋하지 않는다.
 - 전환 규칙: 이 규칙 전에 시작한 리뷰라 마지막 차수에 snapshot 파일도 대상 줄의 `sha256:`도 없으면 실행 전 대조를 할 수 없다. 그 차수 보고에 파일별 SHA256 표가 있으면 그 값을 같은 값 그대로 sha256sum 형식 작업 파일로 옮겨 검사기에 넘기고, 그 출처와 작업 파일의 SHA256·줄 수를 Staging 기록에 남긴다. 표가 없으면 다음 차수로 재리뷰한다. snapshot 파일이 있는데 `sha256:`이 없는 차수에는 표가 있어도 이 규칙을 쓰지 않는다. 그 파일이나 표가 리뷰 뒤 바뀌지 않았음을 확인할 수 없어 다음 차수로 재리뷰한다.
+- 같은 대조에 `--report`를 붙이면 기존 JSON에 `reviewSnapshotMatch`가 추가된다. 실제 파일을 수정하지 않으며 실행 담당이 반환한 한 줄을 확인하고 기록한다. 기본 JSON과 0·1·2의 의미는 유지한다. 입력 오류면 줄을 만들지 않는다.
+  - `content-mismatch`와 `deleted-after-review`는 불일치, `unreviewed-path`는 리뷰 밖에 남는다. `line-ending-only`는 Staging에 별도 기록한다. `generated-path`가 있으면 `--generated-evidence <생성 검사 근거>`를 제공해야 한다.
+  - 남은 불일치·리뷰 밖 경로 **전부**를 직접 승인받았을 때만 `--approval-evidence <승인 위치>`를 제공한다. 위치 표시는 승인이 아니다. 일치하지 않는 비교의 exit 1은 그대로다. 승인되지 않은 차이는 통과시키지 않는다. 두 근거가 모두 있으면 생성물, 승인 순서로 적는다. 해당 차이 없이 예외를 추가하지 않는다.
+  - 값은 한 줄이어야 한다. 경로가 구분자나 예약어와 겹치면 보고용으로 퍼센트 인코딩해 경계를 보존한다. 근거는 민감한 원문 없이 확인 위치만 제공한다. 확인 위치는 일반 문구나 단일 링크로 적는다. 서식을 붙인 빈 양식이나 대상이 비었거나 `#`뿐인 링크는 거절한다. 역슬래시 등 저장소 상대 경로 규칙에 맞지 않는 이름은 `--report`에서 `invalid-report-path`와 경로를 알리고 기록 줄을 만들지 않는다. 검토가 필요 없거나 커밋할 변경이 없으면 `해당 없음(<구체적 이유>)`을 사용한다. 단독 점검 예외를 제외한 미대조·입력 오류·누락은 진행할 수 없다.
+
 - 결과는 Completion Check에 아래 고정 키 줄로 남긴다. 키 네 개를 이 순서로 ` · `로 잇고 값 안에는 ` · `를 쓰지 않는다. 경로 목록은 `, `로 잇는다. `불일치`에는 `content-mismatch`·`deleted-after-review` 경로를, `리뷰 밖`에는 `unreviewed-path` 경로를 적고, 승인 예외로 넘긴 경로도 목록에 그대로 둔다. 두 예외를 함께 쓰면 `, `로 잇는다. 대조하지 않는 Task는 `- Review Snapshot Match: 해당 없음(<이유>)`이다.
 
   `- Review Snapshot Match: 대조 <N>개 · 불일치 <없음|경로 목록> · 리뷰 밖 <없음|경로 목록> · 예외 <없음|생성물(<생성 검사 근거>)|승인(<승인 위치>)>`

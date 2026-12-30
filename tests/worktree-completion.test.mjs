@@ -89,6 +89,10 @@ function doneDoc(name, { commit = null, status = 'done', verdict = 'ready', poli
   text = swap(text, /(\| Stage \| Applicability \| Reason \/ Trigger \| Status \| Evidence \|\n\|[^\n]*\n)(?:\|[^\n]*\n)+/,
     (match, head) => head + rows.join('\n') + '\n');
   text = swap(text, /^\| \{완료 조건\(예: AC1\)\} \|.*$/m, '| AC1 | 명령 | 저장소 root | 통과 |\n| AC2 | 명령 | 저장소 root | 통과 |');
+  text = swap(text, /^- Validation Map:.*$/m, '- Validation Map:\n' +
+    ['AC1', 'AC2'].map(id => '  - 검증: ' + id + ' · 결과: pass · 근거: [테스트](./test.md) · 예외: 없음').join('\n'));
+  text = swap(text, /^- Review Snapshot Match:.*$/m, '- Review Snapshot Match: ' +
+    (commit ? '대조 1개 · 불일치 없음 · 리뷰 밖 없음 · 예외 없음' : '해당 없음(커밋 없음)'));
   text = swap(text, '- Verdict: pending', `- Verdict: ${verdict}`);
   text = swap(text, '- Staging: 아직 수행하지 않음', commit ? '- Staging: 명시 후보 1개' : '- Staging: 해당 없음(커밋 없음)');
   if (!commit) text = swap(text, /^- Working File Cleanup: .*$/m, '- Working File Cleanup: 지운 것 없음. 남긴 것 없음. 끊긴 링크 없음.');
@@ -363,6 +367,58 @@ test('without a control folder, with bad arguments or outside the assignment not
   expectBlocked(run(fx1.project, 'A'), ['not-assigned']);
   assert.deepEqual(outboxOf(a), []);
   assert.equal(fs.existsSync(path.join(a, '.memory', 'worktrees', 'writer.lock')), false);
+});
+
+test('result holds invalid validation maps and review records even when the task claims done', () => {
+  const { spaceOf } = setup();
+  const space = spaceOf('A').path;
+  const { dir } = complete(space, 'A');
+  const file = path.join(dir, 'task.md');
+  const valid = fs.readFileSync(file, 'utf8');
+  const row = valid.split('\n').find(line => line.includes('검증: AC2 · 결과: pass'));
+  assert(row);
+  for (const bad of [
+    swap(valid, row, ''),
+    swap(valid, row, row + '\n' + row),
+    swap(valid, row, row.replace('결과: pass', '결과: fail')),
+    swap(valid, row, row.replace('결과: pass', '결과: 미실행')),
+    swap(valid, row, row.replace('./test.md', './missing.md')),
+    swap(valid, /^- Review Snapshot Match: .*$/m, '- Review Snapshot Match: 대조함'),
+    swap(valid, /^- Review Snapshot Match: .*$/m, ''),
+  ]) {
+    put(file, bad);
+    expectBlocked(run(space, 'A'), ['record-check']);
+    assert.deepEqual(outboxOf(space), []);
+    assert.equal(fs.readFileSync(file, 'utf8'), bad);
+  }
+  // 작업 폴더 안의 임시 사본만 바꾼다. 첫 판독 뒤 다른 유효한 버전이 되거나 검사 뒤
+  // 근거 목록에서 사라지면 결과가 없어야 하고, 복원한 뒤에는 다시 기록할 수 있어야 한다.
+  const change = 'data:text/javascript,' + encodeURIComponent(`
+    import fs from 'node:fs';
+    const stat = fs.lstatSync;
+    fs.lstatSync = (target, ...args) => {
+      if (target === process.env.AT_STEP) {
+        fs.lstatSync = stat;
+        const file = process.env.TASK_COPY;
+        if (process.env.MOVE_COPY) fs.renameSync(file, file + '.saved');
+        else fs.appendFileSync(file, '\\n');
+      }
+      return stat(target, ...args);
+    };
+  `);
+  const changed = (at, move) => cliWith({
+    node: ['--import', change], env: { AT_STEP: at, TASK_COPY: file, MOVE_COPY: move ? '1' : '' },
+  }, 'result', space, ...Object.values(T.A.key));
+  put(file, valid);
+  expectBlocked(changed(path.join(references, 'check-task-record.mjs'), false), ['record-check']);
+  assert.equal(fs.readFileSync(file, 'utf8'), valid + '\n');
+  assert.deepEqual(outboxOf(space), []);
+  put(file, valid);
+  expectBlocked(changed(path.join(dir, 'work', 'commit-intent.json'), true), ['record-check']);
+  assert.equal(fs.existsSync(file), false);
+  assert.deepEqual(outboxOf(space), []);
+  fs.renameSync(file + '.saved', file);
+  assert.equal(run(space, 'A').result.status, 'recorded');
 });
 
 test('only a fully completed task is recorded: unfinished results and pending completion steps are held', () => {

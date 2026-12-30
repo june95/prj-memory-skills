@@ -99,6 +99,10 @@ function taskDoc(name, { commit = null, revision = 1, unchanged = false, plain =
   text = swap(text, /^\| \{완료 조건\(예: AC1\)\} \|.*$/m, ['AC1', 'AC2'].map(ac => `| ${ac} | 명령 | 저장소 root | 통과 |`).join('\n'));
   text = swap(text, '- Resume Stage: {첫 적용 단계}', `- Resume Stage: ${pick('없음', 'design-guide-update')}`);
   if (!done) return text;
+  text = swap(text, /^- Validation Map:.*$/m, '- Validation Map:\n' +
+    ['AC1', 'AC2'].map(id => '  - 검증: ' + id + ' · 결과: pass · 근거: [테스트](./test.md) · 예외: 없음').join('\n'));
+  text = swap(text, /^- Review Snapshot Match:.*$/m, '- Review Snapshot Match: ' +
+    (commit ? '대조 1개 · 불일치 없음 · 리뷰 밖 없음 · 예외 없음' : '해당 없음(커밋 없음)'));
   text = swap(text, '- Verdict: pending', '- Verdict: ready');
   text = swap(text, '- Staging: 아직 수행하지 않음', `- Staging: ${unchanged ? '해당 없음(커밋 없음)' : '명시 후보 1개'}`);
   if (unchanged) text = swap(text, /^- Working File Cleanup: .*$/m, '- Working File Cleanup: 지운 것 없음. 남긴 것 없음. 끊긴 링크 없음.');

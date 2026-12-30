@@ -70,6 +70,9 @@ function taskText(commit, policy = 'auto') {
     .replace('- Resume Stage: {첫 적용 단계}', '- Resume Stage: ' + (done ? '없음' : 'implementation'));
   if (!done) return text;
   text = text.replace('## Status: pending', '## Status: done').replace('- Verdict: pending', '- Verdict: ready')
+    .replace(/^- Validation Map:.*$/m, '- Validation Map:\n' +
+      ['AC1', 'AC2'].map(id => '  - 검증: ' + id + ' · 결과: pass · 근거: [테스트](./test.md) · 예외: 없음').join('\n'))
+    .replace(/^- Review Snapshot Match:.*$/m, '- Review Snapshot Match: 해당 없음(리뷰 생략)')
     .replace(/^- Staging: .*$/m, '- Staging: ' + (commit ? '후보 1개' : '해당 없음(변경 없음)'))
     .replace(/^- Commit Status: .*$/m, '- Commit Status: ' + (commit ? 'committed' : 'skipped'))
     .replace(/^- Working File Cleanup: .*$/m, '- Working File Cleanup: 지운 것 없음. 남긴 것 없음. 끊긴 링크 없음.');
@@ -402,6 +405,12 @@ for (const [name, make] of Object.entries({
     untracked: ctx => put(path.join(ctx.worker, 'note.txt'), 'local'),
     commit: ctx => git(ctx.worker, 'commit', '-q', '--allow-empty', '-m', 'later'),
     'next task': ctx => put(path.join(taskDir(ctx.worker), 'task.md'), read(path.join(taskDir(ctx.worker), 'task.md')).replace('## Status: done', '## Status: in_progress')),
+    'validation map': ctx => {
+      const file = path.join(taskDir(ctx.worker), 'task.md');
+      const failed = read(file).replace('검증: AC1 · 결과: pass', '검증: AC1 · 결과: fail');
+      assert.notEqual(failed, read(file));
+      put(file, failed);
+    },
     session: ctx => put(path.join(control(ctx.worker), 'session.json'), '{'),
     receipt: ctx => { const dir = path.join(control(ctx.root), 'receipts'); fs.unlinkSync(path.join(dir, fs.readdirSync(dir)[0])); },
     evidence: ctx => fs.unlinkSync(path.join(taskDir(ctx.root), 'evidence/proof.txt')),
@@ -414,6 +423,7 @@ for (const [name, make] of Object.entries({
     const out = remove(ctx, file, 'held');
     assert.equal(out.items[0].state, 'held', name);
     assert.ok(out.items[0].reasons.length > 0, name);
+    if (name === 'validation map') assert.ok(out.items[0].reasons.includes('record-check'), JSON.stringify(out));
     assert.ok(fs.existsSync(ctx.worker), name);
     assert.equal(stateOf(ctx, 'worker'), 'prepared', name);
     if (name === 'path') assert.equal(read(path.join(ctx.worker, 'mine.txt')), 'mine');
