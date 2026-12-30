@@ -439,7 +439,10 @@ contractHash는 아래 값을 정해진 순서의 JSON(공백 없음, UTF-8)으�
   - `## Workflow` 제목 줄과, 표의 머리글·각 행을 Stage·Applicability 두 칸만 남긴 `| <Stage> | <Applicability> |` 줄. 구분 행과 표 밖의 줄은 넣지 않는다.
   - Acceptance Criteria의 체크 표시(`- [x]`)는 `- [ ]`로 바꿔 넣는다.
 - contract에 넣지 않는 것: `## Status:` 줄, Workflow의 Reason / Trigger·Status·Evidence 열, `## Completion Check`, `## Progress`, `## Change Log`, 그 밖의 절. 실행 상태·보고·진행률은 계약이 아니다.
-- decisions: Metadata의 Source와 Decision Summary에 있는 결정 문서 링크 가운데 앵커가 있는 것. ref는 `.memory/decisions/` 기준 `<파일>#<앵커>`다. text는 그 제목 줄부터 같거나 높은 단계의 다음 제목 전까지다. 앵커는 [Task 기록 검사](commit-check.md#task-기록-검사)와 같은 GitHub 방식이다. 앵커 없는 결정 문서 링크는 문서 전체를 가리키므로 넣지 않는다.
+- decisions: Metadata의 Source와 Decision Summary에서 [결정 항목](conventions.md#decision-fields)을 가리키는 인라인 링크를 읽는다. ref는 `.memory/decisions/` 기준 `<파일>#<앵커>`다. 같은 참조는 한 번만 넣고, 문서가 다르면 같은 번호도 따로 넣는다. [제목 앵커](commit-check.md#task-기록-검사)는 퍼센트 인코딩을 풀어 대조한다. text는 그 제목 줄부터 같거나 높은 단계의 다음 제목 전까지다.
+  - 항목을 명시한 링크에 앵커가 없거나 ID·번호·실제 제목이 맞지 않으면 제안은 `contract-unreadable`로 보류한다. Task의 해당 줄과 원본 결정을 확인한다. 예전의 짧은 링크도 표준 상대 경로로 실제 앵커를 확인할 수 있으면 유지한다. 결정 항목이 드라이브 경로나 `file:` 주소로 적혔으면 열거나 복사하지 않고 보류한다. 웹 자료나 번호 없이 문서 전체를 가리키는 일반 출처는 제외한다. 링크 없는 ID·번호나 끊긴 결정 링크도 인계할 수 없다. 번호마다 항목에 직접 연결한 뒤 확인한다.
+  - 준비할 때도 같은 기준으로 사본의 항목을 확인한다. 필요한 문서만 통째로 옮기되 지문은 연결한 절로 한정한다. 재개 시 그 절의 변경은 `decision-changed`, 확인할 수 없는 계약은 `contract-unreadable`이다. 승인 없이 갱신하거나 재배정하지 않는다.
+  - 예전 배정과 결과는 들여쓴 Source가 새로 반영되거나 코드·주석의 예시가 제외되어 지문이 달라질 수 있다. 지문 형식(version 1)은 유지한다. 보류되면 루트와 사본의 참조 절, 결정 사본과 기존 결과를 대조하고 과거 기록은 보존한다. [재개 판정](#readiness)과 기존 수집 절차를 따르며 이전 성공을 소급해서 바꾸지 않는다.
 - validation: Validation 표에서 `CV<번호>` 이름으로 Phase의 [Common Validation](templates.md#common-validation)을 링크한 칸. row는 phase.md의 Common Validation 표에서 ID 칸이 같은 행의 앞뒤 공백을 뗀 줄이다. 같은 ID의 행이 하나가 아니면 찾지 못한 것으로 본다.
 - 제목은 코드 펜스와 줄 맨 앞의 HTML 주석 밖의 `#` 줄만 본다. 펜스·주석이 닫히지 않은 채 문서가 끝나면 그 문서를 읽을 수 없는 것으로 본다(task.md면 `task-unreadable`, 결정 문서·phase.md면 `contract-unreadable`).
 - `# Task:` 제목 줄이나 `## Workflow` 절·표가 없거나, 링크한 결정 절이나 공통 검증 행을 찾지 못하면 그 Task를 보류한다(`contract-unreadable`).
@@ -483,7 +486,7 @@ streams 항목은 `{state,tasks,conflicts,space}`이다.
 | `after-pending` | 후보 밖의 선행 Task가 `done`이 아님 | keys: 그 선행 |
 | `cycle` | 선행이 순환함 | keys: 같은 순환의 Task |
 | `after-held` | 선행 후보가 보류됨 | keys: 보류된 선행 전부(요청 순서와 무관) |
-| `contract-unreadable` | 계약 지문의 대상을 찾지 못함 | values: `title:# Task:`, `section:Workflow`, `decision:<ref>`, `cv:<ID>`, `link:<링크 대상>` |
+| `contract-unreadable` | 계약 지문의 대상을 찾지 못함 | values: `title:# Task:`, `section:Workflow`, `decision:<ref>`, `decision:line-<줄>:<사유>`([등록 오류](commit-check.md#task-기록-검사)), `cv:<ID>`, `link:<링크 대상>` |
 | `already-assigned` | 루트의 배정에 이미 있는 키 | values: 배정된 workspaceId |
 
 | exit | status | 뜻 |
@@ -791,7 +794,7 @@ Windows에서 이미 등록된 루트의 `assign`이 `registry.json`을 교체�
   - 사용자 Git 설정이 하는 일. 준비가 실행하는 Git 쓰기 명령(`worktree add`·`switch`)에는 사용자가 직접 Git을 실행할 때와 같이 저장소·사용자 설정의 훅·필터(예: post-checkout 훅, LFS 필터)가 적용되며, 그 설정은 다른 곳에 쓰거나 저장된 인증으로 원격에 접근할 수 있다. 준비 도우미가 원격 가져오기 명령을 직접 실행하거나 인증 정보를 읽어 옮기지는 않는다. 모든 Git 호출에 `GIT_NO_LAZY_FETCH=1`을 전달하지만 지원하는 Git에서만 지연 받기가 꺼진다. 미지원 Git에서 부분 클론 설정으로 누락 객체를 받아 저장하는 일도 사용자 설정의 영향이다. 준비 전 판별처럼 무쓰기가 필요한 조회는 [Git 조회 전제](#git-조회-전제)를 먼저 확인한다.
   - 관문 밖 직접 쓰기, 준비 중 사용자가 그 경로·브랜치에서 직접 하는 작업.
   - 전원 차단·OS 장애, 네트워크·동기화 폴더, 다른 컴퓨터의 동시 실행.
-  - 옮기는 루트 기록의 내용 정확성. 준비는 기록을 옮길 뿐 다시 판정하지 않는다. 계약 변경은 각 단계·결과 수집·통합 전의 대조([재개 판정](#readiness))가 다룬다.
+  - 옮기는 루트 기록의 내용 정확성. 준비는 전달할 결정 문서에서 참조한 ID와 제목을 대조한다. 결정 내용이나 실행 결과를 다시 판단하지 않는다. 계약 변경은 각 단계·결과 수집·통합 전의 대조([재개 판정](#readiness))가 다룬다.
 - 보장:
   1. 잠금 안에서 다시 확인한 예약(배정과 승인 지문)·기준 커밋·경로·브랜치·Git 작업 목록이 승인과 같을 때만 그 공간을 만든다. 걸린 공간에는 아무것도 만들지 않고 사유를 돌려준다.
   2. 다시 실행하면 준비된 공간은 그대로 돌려준다. 중단된 공간은 [공간별 판정](#공간별-판정)의 조건이 맞을 때만 이어서 준비한다(worker는 `preparing`, 루트는 `reserved`). 루트가 이미 승인 브랜치에 있으면 현재 상태와 함께 **최신 HEAD reflog 항목**에서 같은 요청과 승인 배정의 전환 근거를 확인한다. 이름과 커밋만 같은 브랜치는 채택하지 않는다. 고의로 위조한 기록은 구별하지 못하므로 [실행 담당도 출처를 확인한다](#루트-전환-중단-확인).
@@ -918,7 +921,7 @@ worker 공간의 `.memory`는 새 워크트리 바로 아래의 `.memory.<operat
 | 출처 기록 | `worktrees/seed.json`(아래) |
 | current | `current.md`(아래) |
 
-- 옮기는 파일은 링크가 아닌 일반 파일이고 8 MiB 이하의 UTF-8이어야 하며, 경로에 링크·별칭이 없어야 한다. 읽을 수 없거나 Task 폴더·Plan 파일을 하나로 찾지 못하면 `seed-unreadable`이다.
+- 옮기는 파일은 링크가 아닌 일반 파일이고 8 MiB 이하의 UTF-8이어야 하며, 경로에 링크·별칭이 없어야 한다. 결정 문서는 하드 링크도 거절한다. 항목이 일치하지 않거나 읽을 수 없거나 Task 폴더·Plan 파일을 하나로 찾지 못하면 `seed-unreadable`이다.
 - 옮기지 않는 것: 다른 Task, history, Task 폴더의 하위 폴더(`work/`·`evidence/`·`captures/`), 커밋 의도, wiki, 프로젝트 설정, 링크, 그 밖의 `.memory` 항목.
 - `seed.json`은 `{version:1, batchId, workspaceId, baseOid, tasks, files}`다. tasks는 배정에 적힌 이 공간의 Task `{key,revision,contractHash}`를 order 순서로, files는 옮긴 파일 `{path,sha256}`(`.memory` 기준 `/` 구분 상대 경로, 글자 순)이다. 준비 때 옮긴 내용의 출처 기록이다. [재개 판정](#readiness)의 계약 대조는 이 기록이 아니라 공간 사본과 루트의 지금 기록을 비교한다.
 - `current.md`는 [Current](templates.md#current) 형식이다. Active Plan·Phase·Task는 공간의 첫 Task(order 1)와 그 Plan·Phase, Active Stage는 그 task.md Progress의 `Resume Stage` 값(그 Task의 Workflow 표에 있는 단계 이름일 때만. 아니면 없음으로 두고 Next Step에 Workflow에서 첫 적용 단계를 확인하라고 적는다), Task Status는 `pending`, Commit Policy는 그 task.md Metadata 값의 첫 낱말(`auto`·`none`·`check_only`. 줄이 없으면 `auto`, 줄이 둘 이상이거나 다른 값이면 `seed-unreadable`), Last Completed Task는 없음이다. Next Step에는 공간이 맡은 Task 순서도 적는다. 첫 Task의 묶음 밖 선행 가운데 루트에서 `done`이 아닌 것이 있으면 Active Task·Stage를 없음으로 두고 Next Step에 기다리는 선행을 적는다.
@@ -966,7 +969,7 @@ worker 공간의 `.memory`는 새 워크트리 바로 아래의 `.memory.<operat
 | `space-changed` | `preparing` 공간이 그 배정의 준비가 만든 모습과 다르거나(Git이 보고한 추적 파일 변경, 한도를 넘은 판독 출력, 상태 판독의 표준 오류 진단·0이 아닌 exit·신호 종료 포함), 놓인 `.memory`의 신원이 이 공간의 것이 아님. 상태 판독을 시작하지 못했거나 시간 제한을 넘긴 경우는 이 사유가 아니라 실행 전체의 `git-error`다 |
 | `tracked-memory` | 새 워크트리에 기준 커밋이 추적한 `.memory`가 있음 |
 | `control-not-ignored` | 새 `.memory`에 둘 파일 경로가 새 워크트리에서 Git ignore 대상이 아님 |
-| `seed-unreadable` | 옮길 파일을 읽을 수 없거나 Task 폴더·Plan 파일을 하나로 찾지 못함 |
+| `seed-unreadable` | 옮길 파일이나 Task 폴더·Plan 파일을 확인할 수 없음. 결정 문서의 하드 링크와 실제 ID·항목 제목도 확인한다 |
 | `root-moved`·`root-dirty`·`intent-unresolved`·`session-active`·`active-task` | 루트 전환 조건에 걸림(공간별 판정의 root 공간) |
 | `create-failed` | 워크트리·브랜치·`.memory`를 만들다 실패함(부분 클론에서 기준 커밋의 내용이 로컬에 없음, 무시 규칙 판독 실패, 임시 경로가 무시되지 않음, 남은 임시 ignore 파일을 지우지 못함 포함). 원인을 해결한 뒤 같은 요청으로 다시 실행한다 |
 
@@ -1108,7 +1111,7 @@ Task 키 세 값은 [Task 키](#제어-경로와-형식) 형식이며 각각 개
 | `task-unreadable` | `blocked` | 판정할 Task를 찾지 못했거나 기록을 읽을 수 없다. 같은 Phase의 다른 task.md도 같은 키일 수 있어 하나라도 읽지 못하거나 같은 키가 여럿이면 막힌다. 루트의 독립 작업은 루트 기록에서 찾는다. 요청한 키의 번호·형식·대소문자를 확인하고 같은 Phase의 기록도 점검한다. Phase 폴더까지의 상위 경로와 각 Task 폴더에 링크·junction이나 별칭(대소문자·짧은 이름 등)이 없는지, Phase 바로 아래에 링크가 없는지 본다. task.md는 링크가 아닌 2 MiB 이하의 일반 파일이고 엄격한 UTF-8로 읽을 수 있어야 한다. `## Metadata` 절과 그 안의 Plan ID·Phase ID·Task ID·Blueprint Revision 줄, `## Status:` 제목이 각각 하나인지, 닫히지 않은 코드 펜스나 HTML 주석이 없는지 확인한다. Metadata 값은 앞뒤 공백을 제거한 뒤 검사한다. 세 ID는 각각 1~200개 UTF-16 코드 단위이며 제어 문자·줄 구분 문자·문단 구분 문자를 포함할 수 없다. Blueprint Revision은 첫 자리가 0이 아닌 1~9자리 정수다 |
 | `task-done` | `blocked` | 시작·단계 진입인데 이미 done이다. 완료 기록·current 갱신이 끊겼으면 [done 뒤 완료 처리 중단](resume.md#done-뒤-완료-처리-중단)으로 남은 처리만 하고, 명시 사후 단계는 `review` 시점으로 판정한다(루트 공간이 `prepared`인 참여 루트의 배정 밖 Task는 읽기 전용 검토만. [판정 순서](#판정-순서) 2). 아니면 [다음 Task](#다음-task)로 간다 |
 | `active-task` | `blocked` | current가 다른 진행 중 Task를 가리키거나 확인할 수 없다. 그 Task를 마치거나 [Switch](resume.md#switch)로 옮긴다 |
-| `contract-unreadable` | `blocked` | 이 공간이나 루트에서 계약 지문을 계산할 수 없다 |
+| `contract-unreadable` | `blocked` | 이 공간이나 루트에서 계약 지문을 계산할 수 없다. 해당 Task의 Source와 Decision Summary, 결정 문서와 실제 항목, 선행·공통 검증을 대조한 뒤 다시 판정한다 |
 | `after-unreadable` | `blocked` | 선행 선언을 풀 수 없거나 배정 밖 선행을 루트에서 찾거나 읽을 수 없다 |
 | `evidence-missing` | `blocked` | done인 선행의 완료 근거(커밋 없는 완료의 사유 기록 포함)가 없거나 그 커밋을 찾을 수 없다 |
 | `head-missing` | `blocked` | 같은 공간 선행의 커밋이 실행 HEAD에 없다(브랜치를 되돌리거나 rebase로 커밋을 다시 쓴 경우 등). 사용자가 브랜치와 기록을 확인한다 |

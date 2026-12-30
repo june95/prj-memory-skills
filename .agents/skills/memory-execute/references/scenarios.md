@@ -553,6 +553,8 @@ E01~E08은 환경 변화에 대한 문서 판단 경계다. 실제 runtime 변�
 | PD04 | 앞 Task에서 확인한 배포 전제가 같은 Phase의 pending Task 검증에 영향을 줌. 커밋 확인 뒤 영향 보고 전에 중단된 실행도 포함 | 완료 보고에 해당 Task, 영향과 권고를 적는다. 재개 시 Task done 전에 기록을 확인해 빠진 영향만 남긴다. pending Task의 계약에 반영할 때는 승인과 Revision 절차를 적용한다. |
 | PD05 | review-action에서 새 저장 형식이나 capability·배포 조건을 사용자 승인으로 정함 | 공용 Decision Entry에 승인과 적용 범위를 기록하고, Task Revision·Change Log·Decision ID와 DNN 링크를 갱신한다. 관련 리뷰·검증 근거를 다시 평가한다. |
 | PD06 | 제시한 선택지를 나중에 “1번”으로만 기록하려 함 | 선택지 원문과 확정 내용을 결정 항목에 기록한다. 후속 기록에는 원문 또는 그 항목의 링크를 사용한다. |
+| PD07 | Source의 한 링크에 두 DNN을 적거나 앵커를 빠뜨림 | registration에서 줄을 확인하고 실제 결정 항목별 링크로 나눈다. 번호 없는 일반 출처는 그대로 둔다. |
+| PD08 | 두 문서에 같은 D01이 있고 한쪽만 링크함 | 그 문서만 전달한다. 연결한 D01 절이 바뀌면 재개를 보류한다. 다른 절만 바뀌면 결정 지문은 같다. |
 
 ## Planning and Review Boundaries
 

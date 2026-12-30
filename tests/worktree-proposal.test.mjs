@@ -905,6 +905,116 @@ test('contract hash ignores execution state and tracks contract, decision sectio
   });
 });
 
+test('named decision links require one real numbered section in the named file', () => {
+  const project = fx.plain;
+  const id = '2026-01-01-alpha', other = '2026-01-02-beta';
+  const decision = name => path.join(project, '.memory', 'decisions', name + '.md');
+  const ref = (name, num, target = 'd01-첫-결정', doc = name) =>
+    `[${name} ${num}](../../../../decisions/${doc}.md${target === null ? '' : '#' + target})`;
+  const record = name => decisionsText().replace('# Decisions', '# Decisions\n\n- Decision ID: ' + name);
+  const spec = { folder: folders.A, key: A };
+  seed(project, [spec]);
+  const proposeLink = source => {
+    writeTask(project, { ...spec, sources: [source] });
+    return runPropose(project, [candidate(A)]);
+  };
+  const held = (source, reason, line = 9) => {
+    const out = proposeLink(source);
+    assert.deepEqual(heldOf(out), { [planX + '/P01-T01']: ['contract-unreadable'] }, source);
+    const values = evidenceOf(out)[planX + '/P01-T01']['contract-unreadable'].values;
+    if (reason) assert.deepEqual(values, ['decision:line-' + line + ':' + reason], source);
+    else assert.match(values[0], /^decision:/);
+  };
+  put(decision(id), record(id));
+  put(decision(other), record(other));
+  const valid = ref(id, 'D01');
+  const doc = '../../../../decisions/' + id + '.md';
+  const whole = '[' + id + '](' + doc + ')';
+  const short = '[D01](' + doc + '#d01-첫-결정)';
+  for (const tail of ['의 D01', '(D01)', ': D01', '：D01']) held(whole + tail, 'anchor');
+  for (const tail of ['~03을 따른다', '·02의 규칙', '~03.', ',02', ', D01~03을']) held(valid + tail, 'multiple');
+  for (const tail of ['~03의 선택', '–03', '-03', '/02']) held(ref(id, 'D01' + tail), 'multiple');
+  held('[D01](D:/repo/.memory/decisions/' + id + '.md#d01-첫-결정)', 'path');
+  held('[D01](' + pathToFileURL(decision(id)).href + '#d01-첫-결정)', 'path');
+  held(valid + '~03번', 'multiple');
+  held(ref(id, 'D01·02번'), 'multiple');
+  held('[D01](/.memory/decisions/' + id + '.md#d01-첫-결정)', 'path');
+  held('[필수](' + short + ')', 'target');
+  held('D01 ' + whole, 'anchor');
+  held('**' + whole + '**의 **D01**', 'anchor');
+  held('[필수](근거 ' + valid + ')', 'target');
+  held('[필수](근거 ' + short + ')', 'target');
+  held(short.replace('](', '](\n'), 'target');
+  for (const text of [valid + ' — 100개 이하', short + ' — 30일 보관', valid + ' · 2026.12.30 사용자 요청',
+    valid + '·92행', valid + ',38파일', valid + '·24바이트', valid + '·10사례', valid + '· 30번 실행',
+    '[D01](D:/other/docs/decisions/demo.md#d01-선택)', '[자료](file:///D:/other/.memory/decisions/old.md)',
+    short + '·100개', valid + ',373개', valid + '~30.5초', valid + '·2026.12.30', valid + '·30일', valid + '~31%',
+    '[D01](https://example.invalid/.memory/decisions/demo.md#d01-제목)', '[D01](../../../docs/decisions/demo.md#d01-제목)',
+    ref(id, 'D01 – D01의 보장'), valid + '~01', valid + ', 2026년 12월', valid + ', D01의 보장', valid + ' (D17 대체)', ref(id, 'D01 — 30초 제한'),
+    '[일반\n문서](../../../docs/decisions/item.md)']) {
+    assert.deepEqual(heldOf(proposeLink(text)), {}, text);
+  }
+  held(whole + ' D01', 'anchor');
+  held(valid + '·D02', 'multiple');
+  held(valid + '과 D02', 'multiple');
+  held(ref(id, 'D01~03'), 'multiple');
+  held(ref(id, 'D01·02'), 'multiple');
+  held('[`' + id + ' D01`](' + doc + ')', 'anchor');
+  held('[D01](../../../decisions/' + id + '.md#d01-첫-결정)', 'path');
+  held('[D02](./' + doc + '#d01-첫-결정)', 'path');
+  held(valid.replace(' D01]', '\nD01]'), 'target', 10);
+  held('[열림](잘못 ' + valid, 'target');
+  held(valid.replace('결정)', '결정 꼬리)'), 'target');
+  held(id + ' D01', 'target');
+  assert.deepEqual(heldOf(proposeLink('D01은 예시다.')), {});
+  assert.deepEqual(heldOf(proposeLink(valid.replace('D01]', '`D01`]'))), {});
+  held(ref(id, 'D01', null), 'anchor');
+  held(ref(id, 'D01·D02'));
+  held(ref(id, 'D02'));
+  held(ref(id, 'D01', 'd01-다른-제목'));
+  held(ref(id, 'D01', 'd01-첫-결정', other));
+  held(ref('2026-01-03-missing', 'D01'));
+  put(decision(id), record(other));
+  held(ref(id, 'D01'));
+  put(decision(id), record(id).replace('## D01.', '### D01.'));
+  held(ref(id, 'D01'));
+  put(decision(id), record(id) + '\n## D01. 중복\n');
+  held(ref(id, 'D01'));
+  put(decision(id), record(id));
+  const links = ref(id, 'D01', encodeURIComponent('d01-첫-결정')) + ' · ' + ref(other, 'D01');
+  const hash = () => {
+    const out = proposeLink(links);
+    assert.deepEqual(heldOf(out), {}, JSON.stringify(out.result));
+    return hashOfTask(out);
+  };
+  const initial = hash();
+  put(decision(id), record(id).replace('둘.', '무관.'));
+  assert.equal(hash(), initial);
+  put(decision(other), record(other).replace('하나.', '바꿈.'));
+  assert.notEqual(hash(), initial);
+  put(decision(other), record(other));
+  put(decision(id), record(id).replace('하나.', '바꿈.'));
+  assert.notEqual(hash(), initial);
+  assert.deepEqual(heldOf(proposeLink('[참고](../../../../decisions/not-written.md)')), {});
+  // 같은 문서의 무관한 절이나 예시 표기는 계약이 아니다.
+  put(decision(id), record(id) + '\n- Decision ID: 항목 안에서 인용한 문자열\n');
+  assert.equal(hash(), initial);
+  put(decision(id), record(id));
+  held('[D01](../../../../decisions/%2e%2e/wiki/example.md#d01-제목)');
+  const outside = path.join(project, '.memory', 'outside.md');
+  put(outside, record(id));
+  const file = decision(id);
+  fs.unlinkSync(file);
+  fs.linkSync(outside, file);
+  try { held(ref(id, 'D01')); }
+  finally { fs.unlinkSync(file); }
+  put(file, record(id));
+  const withoutSource = taskDoc(spec).replace('## Decision Summary\n', '## Decision Summary\n\n' +
+    '<!-- ' + ref(id, 'D01', null) + ' -->\n~~~\n' + ref(id, 'D01', null) + '\n~~~\n');
+  writeTask(project, { ...spec, text: withoutSource });
+  assert.deepEqual(heldOf(runPropose(project, [candidate(A)])), {});
+});
+
 test('a linked decision anchor or common validation row that cannot be found holds the task', () => {
   seed(fx.plain, [
     { folder: folders.A, key: A, sources: [decisionLink('d09-없는-결정')] },

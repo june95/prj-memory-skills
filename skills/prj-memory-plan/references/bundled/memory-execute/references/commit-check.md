@@ -66,8 +66,9 @@ node "<이 문서가 있는 디렉터리>/check-task-record.mjs" "<선택한 Tas
 ```
 
 - 실행 지점
-  - registration: [prj-memory-intake](../../memory-intake/guide.md#registration)·[prj-memory-plan](../../../../SKILL.md#artifacts)이 task.md를 쓴 뒤 실행한다. exit 0이 되기 전에는 등록·계획 완료로 보고하지 않는다.
-  - completion: 구조·근거만 따로 진단한다. registration의 오류 검사를 포함하고 등록 전용 경고는 내지 않는다. 이 결과 하나로 완료하지 않는다.
+  - registration: [prj-memory-intake](../../memory-intake/guide.md#registration)·[prj-memory-plan](../../../../SKILL.md#artifacts)이 task.md를 쓴 뒤 실행한다. 결정 참조는 task.md 안의 표기만 확인한다. 실제 결정 파일은 열지 않는다. exit 0과 등록 담당의 문서·제목 대조가 끝나야 등록·계획 완료로 보고한다.
+    - 문서 링크 뒤에 붙인 `의 D01`, `(D01)`은 항목 링크로 고친다. 다른 링크에 가려졌거나 대상 앞에서 줄이 끊긴 결정 링크는 한 줄로 분리한다. `D01·02`, `D01~03을`, `D01/02`처럼 두세 자리 번호가 구분자에 붙으면 조사나 마침표가 따라도 항목별로 나눈다. 같은 번호의 재언급과 날짜·소수는 허용한다. `·92행`, `,38파일`, `·24바이트`, `·10사례`는 수량이다. `~03번`처럼 붙인 ‘번’은 항목 번호로 본다. 횟수와 다른 단위 설명은 `· 30번 실행`처럼 구분자 뒤를 띄운다.
+  - completion: 구조·근거만 따로 진단한다. registration의 공통 오류 검사를 포함하되 새 등록 전용 결정 링크 오류와 선행 선언 경고는 내지 않는다. 이 결과 하나로 완료하지 않는다.
   - gate: [통합 완료 검사](#통합-완료-검사)로 ready 직전과 [완료 직후](#완료-직후-task-기록-재검사)에 확인한다.
 - 출력은 JSON 하나다: `{ status, mode, issues: [{ code, line, value? }], warnings: [{ code, line }] }`. `line`은 task.md의 줄 번호다. 근거 오류의 `value`에는 고정 사유나 단계 이름만 둔다. 인용한 경로·앵커·쿼리·원문은 옮기지 않는다.
   - exit 0(`passed`): 문제가 없다. warnings는 있을 수 있다.
@@ -86,6 +87,7 @@ node "<이 문서가 있는 디렉터리>/check-task-record.mjs" "<선택한 Tas
 | :--- | :--- | :--- |
 | registration | `missing-section` | 템플릿의 제목이 없다. 대상은 `# Task:`, `## Metadata`부터 `## Change Log`까지의 `##` 절, Constraints 아래 `### Must`·`### Must Not`이다. 값은 그 제목이고, 줄은 순서상 그다음에 있는 제목의 줄(없으면 마지막 줄)이다. 순서가 다르면 값 끝에 ` 순서`, 두 번 있으면 ` 중복`을 붙인다. `## Bug Investigation`·`### Ask First`는 있을 때만 순서와 중복을 본다. 템플릿에 없는 제목은 보지 않는다 |
 | registration | `invalid-metadata` | Metadata의 `Plan ID`·`Phase ID`·`Task ID`·`Type`·`Source`·`Blueprint Revision`·`Commit Policy` 줄이 없거나 두 번 있거나 값이 형식에 맞지 않는다(값: 키). 형식은 [Paths](conventions.md#paths)와 [Task Fields](conventions.md#task-fields)를 따른다. Plan ID는 `YYYY-MM-DD-{slug}`, Phase ID는 `P{2자리}-{slug}`, Task ID는 `P{2자리}-T{2자리}`, Revision은 1 이상의 정수, Commit Policy는 `auto / none / check_only`다. Type은 비지 않은 값이고, Source는 같은 줄의 값이나 바로 아래 들여쓴 목록이 있어야 한다 |
+| registration | `invalid-decision-link` | Source 또는 Decision Summary의 [결정 링크](conventions.md#decision-fields)가 불분명하다. 해당 줄에서 `label`은 문서 ID와 DNN을 표시하고, `multiple`은 항목별로 나누며, `path`는 해당 결정 파일의 표준 상대 경로로 고친다. 드라이브 경로나 `file:` 주소도 결정 항목을 지정하면 대상 파일을 열지 않고 보류한다. `anchor`는 실제 제목 앵커를 추가하고, `number`는 링크 글과 앵커의 DNN을 맞춘다. `target`은 링크 없는 ID·번호, 줄바꿈으로 끊긴 링크, 표기나 인코딩을 확인하고 한 줄짜리 항목 링크로 고친다. |
 | registration | `invalid-enum` | 상태 칸이 [Task Fields](conventions.md#task-fields)의 값 하나가 아니거나 그 칸이 없다(값: 칸 이름). `## Status:`, Workflow의 Applicability·Status 열, Progress의 `Commit Status`·`Resume Stage`를 본다. Resume Stage는 표준 단계, Workflow 표에 선언한 커스텀 단계, `없음` 중 하나다. `passed (…)`·`done(제한)`처럼 수식어나 괄호 설명을 붙인 값도 해당한다. Progress 필드가 두 번 있으면 둘째 줄에 값 끝 ` 중복`을 붙여 알린다 |
 | registration | `ac-id` | Acceptance Criteria의 최상위 목록 항목이 체크 상자(`- [ ] `·`- [x] `) 바로 뒤 `AC<번호>`로 시작하지 않거나, 같은 ID가 두 번 있거나, 항목이 하나도 없다(값: 중복 ID) |
 | registration | `ac-without-validation` | AC ID에 대응하는 Validation 표 행이 없다(값: AC ID). Criteria가 그 ID와 같거나 `AC4a`처럼 소문자 접미를 붙인 행이 대응한다. Criteria 열을 찾지 못하면 모든 AC가 해당한다. Criteria 표가 둘 이상이면 첫 표만 대조하고 둘째 표의 머리 행에 `표 중복`도 알린다 |

@@ -1104,6 +1104,93 @@ test('completion validates the cited report, section and baseline criterion with
   }
 });
 
+test('decision references at registration validate labels and anchors without opening a decision file', t => {
+  const root = fixture(t);
+  const checker = path.join(root, 'standalone', 'check-task-record.mjs');
+  write(checker, fs.readFileSync(sourceAt(root, 'memory-execute/references/check-task-record.mjs')));
+  const check = recordRunner(root, checker);
+  const task = registeredTask(root);
+  const id = '2026-12-01-demo';
+  const file = '../../../../decisions/' + id + '.md';
+  const title = 'd01-첫-결정';
+  const link = (name, to) => '[' + name + '](' + to + ')';
+  const name = id + ' D01';
+  const valid = link(name, file + '#' + title);
+  const source = text => swap(task, /^- Source: .*$/m, '- Source: ' + text);
+  const summary = text => swap(task, '## Decision Summary\n', '## Decision Summary\n\n- ' + text + '\n');
+  const good = [
+    source(link('D01', 'D:/notes/docs/decisions/example.md#d01-제목')),
+    source(link('참고', 'D:/repo/.memory/decisions/' + id + '.md')),
+    summary(link('참고', 'file:///D:/repo/.memory/decisions/' + id + '.md')),
+    source(link('D01', '//example.invalid/.memory/decisions/help.md#d01-제목')),
+    source(valid + '·92행'), source(valid + ',38파일'), summary(valid + '·24바이트'),
+    summary(valid + '·10사례'), summary(valid + '· 30번 실행'),
+    source(valid + '·100개'), summary(valid + ',373개'), source(valid + '~30.5초'),
+    source(valid + '·2026.12.30'), source(valid + '·30일'), source(valid + '~31%'),
+    source(link('D01', 'https://example.invalid/.memory/decisions/demo.md#d01-제목')),
+    source(link('D01', '../../../docs/decisions/demo.md#d01-제목')),
+    source(valid + ' — 100개 이하'), source(valid + ' · 2026.12.30 사용자 요청'),
+    source(valid + ', 2026년 12월'), source(valid + ', D01의 보장을 따른다'),
+    source(link(name + ' – D01의 보장', file + '#' + title)), source(valid + '~01'),
+    summary(link(name + ' — 30초 제한', file + '#' + title)), summary(valid + ' (D17 대체)'),
+    source(link(id + ' __D01__', file + '#' + title)), source(valid + '의 D01'),
+    summary('[일반\n문서](../../../docs/decisions/item.md)'),
+    summary(link(id + ' `D01`', file + '#' + title)), source(valid + ' · 2026-12-30 사용자 요청'),
+    source(link(id, file) + ' 참고. D01은 예시다.'), source(link(name, file + '#' + title + ' "설명"')),
+    source(valid), source('\n  - ' + valid), summary(valid), source(link(name, file + '#' + encodeURIComponent(title))),
+    summary(valid + ' · ' + link(id + ' D02', file + '#d02-다른-결정')), source(link('참고 자료', file)),
+    source(link('D01', '../wiki/demo.md#d01')), source(link('기사', 'https://example.invalid/decisions/demo.md#d01')),
+    summary('사용자 요청으로 충분하다. D01은 예시다.'),
+    summary('결정 문법\n~~~\n' + link(name, file) + '\n~~~\n<!-- ' + link(name, file) + ' -->'), summary('`' + link(name, file) + '`'),
+    // 파일을 열어야 구별할 수 있는 없는 제목은 등록 담당과 인계 단계가 확인한다.
+    source(link(name, file + '#d01-없는-제목'))];
+  for (const text of good) expectRecord(check(text, 'registration'), 0);
+  const invalid = [
+    ...['~03을 따른다', '·02의 규칙', '~03.', ',02', ', D01~03을'].map(tail => [valid + tail, 'multiple']),
+    ...['~03의 선택', '–03', '-03', '/02'].map(tail => [link(name + tail, file + '#' + title), 'multiple']),
+    [link('D01', 'D:/repo/.memory/decisions/' + id + '.md#' + title), 'path'],
+    [link('D01', 'D:/repo name/.memory/decisions/' + id + '.md#' + title), 'target'],
+    [link('D01', 'file:.memory/decisions/' + id + '.md#' + title), 'path'],
+    [link('D01', 'c:\\repo\\.memory\\decisions\\' + id + '.md#' + title), 'path'],
+    [link('D01', 'file:///D:/repo/.memory/decisions/' + id + '.md#' + title), 'path'],
+    [link('D01', 'FILE:///D:/repo%20name/.memory/decisions/' + id + '.md#' + title), 'path'],
+    [link('D01', '<D:/repo name/.memory/decisions/' + id + '.md#' + title + '>'), 'path'],
+    [valid + '~03번', 'multiple'], [valid + '·02번의 기준', 'multiple'],
+    [link(name + '·02번', file + '#' + title), 'multiple'],
+    [link('D01', '/.memory/decisions/' + id + '.md#' + title), 'path'],
+    ['[필수](' + link('D01', file + '#' + title) + ')', 'target'],
+    ['D01 ' + link(id, file), 'anchor'], [link(id, file) + '의 D01', 'anchor'], [link(id, file) + '(D01)', 'anchor'],
+    [link(id, file) + ': D01', 'anchor'], ['**' + link(id, file) + '**의 **D01**', 'anchor'],
+    ['[필수](근거 ' + valid + ')', 'target'], ['[필수](근거 ' + link('D01', file + '#' + title) + ')', 'target'],
+    [link(id, file) + ' `D01`', 'anchor'], [valid + '과 D02', 'multiple'],
+    [link(id, file) + ' D01', 'anchor'], [valid + '·D02', 'multiple'], [valid + '~03', 'multiple'],
+    [link(name + '~03', file + '#' + title), 'multiple'], [link(name + '·02', file + '#' + title), 'multiple'],
+    [link('`' + name + '`', file), 'anchor'], [link(name, file + '#' + title + ' 꼬리 글'), 'target'],
+    [link('D01', '../../../decisions/' + id + '.md#' + title), 'path'],
+    [link('D02', './' + file + '#' + title), 'path'], ['[열림](이전 ' + link('D01', file + '#' + title), 'target'],
+    [link(name, file), 'anchor'], [link(name, file + '#'), 'anchor'],
+    [link(name + '·D02', file + '#' + title), 'multiple'], [link('D01', file + '#' + title), 'label'],
+    [link('결정', file + '#' + title), 'label'], [link(id + ' D02', file + '#' + title), 'number'],
+    [link(name, file.replace('demo', 'other') + '#' + title), 'path'],
+    [link(name, '../../../../decisions/%2e%2e/wiki/demo.md#' + title), 'path'],
+    [link(name, file + '#d01-%E0%A4%A'), 'target'], [name, 'target'],
+  ];
+  for (const [ref, reason] of invalid) {
+    const text = summary(ref);
+    expectRecord(check(text, 'registration'), 1, [['invalid-decision-link', lineOf(text, '- ' + ref), reason]]);
+  }
+  for (const make of [source, summary]) {
+    const continued = make('[D01](\n' + file + '#' + title + ')');
+    expectRecord(check(continued, 'registration'), 1, [['invalid-decision-link', lineOf(continued, '[D01]('), 'target']]);
+    const split = make(link(id + '\nD01', file + '#' + title));
+    expectRecord(check(split, 'registration'), 1, [['invalid-decision-link', lineOf(split, 'D01]('), 'target']]);
+  }
+  const nested = source('\n  - ' + link(name, file));
+  expectRecord(check(nested, 'registration'), 1, [['invalid-decision-link', lineOf(nested, '  - ' + link(name, file)), 'anchor']]);
+  expectRecord(check(nested, 'completion'), 0);
+  assert.deepEqual(fs.readdirSync(path.dirname(checker)), ['check-task-record.mjs']);
+});
+
 /** 다른 보고서·모듈 없이 검사 파일 하나만 복사해 선행 선언을 대조한다. */
 test('standalone task record checker warns by line about dependency declarations only at registration', t => {
   const root = fixture(t);

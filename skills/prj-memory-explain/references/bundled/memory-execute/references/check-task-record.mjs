@@ -211,8 +211,11 @@ function withoutCode(text, replacement = '') {
       continue;
     }
     const closing = same.list[same.next];
-    result += text.slice(cursor, run.start + run.length - length) + replacement;
-    cursor = runs[closing].start + runs[closing].length;
+    const start = run.start + run.length - length;
+    const end = runs[closing].start + runs[closing].length;
+    // null은 원문과 같은 인덱스로 링크의 표시 이름을 읽어야 할 때만 쓴다.
+    result += text.slice(cursor, start) + (replacement === null ? '\x00'.repeat(end - start) : replacement);
+    cursor = end;
     index = closing + 1;
   }
   return result + text.slice(cursor);
@@ -523,6 +526,7 @@ function linkSpans(text, closingIndex = (line, start) => line.indexOf(')', start
     } else if (char === ']' && brackets.length) {
       const opener = brackets.pop();
       if (text[index + 1] !== '(' || (!opener.image && opener.index <= lastLinkStart)) continue;
+      const close = index;
       const start = index + 2;
       let link;
       if (text[start] === '<') {
@@ -537,7 +541,7 @@ function linkSpans(text, closingIndex = (line, start) => line.indexOf(')', start
         index = end;
       }
       if (link) {
-        links.push({ ...link, open: opener.index, after: index + 1 });
+        links.push({ ...link, open: opener.index, close, after: index + 1 });
         if (!opener.image) lastLinkStart = opener.index;
       }
     }
@@ -611,6 +615,137 @@ function warnDependencies(lines, headings, warnings) {
       if (dependencyId.test(outside) || orderLabel.test(outside) || orderHeading.test(outside) || orderAction.test(outside) || betweenLinks.test(outside)) {
         warnings.push({ code: 'dependency-declaration', line: number });
       }
+    }
+  }
+}
+
+// 경로·앵커를 추측하거나 파일을 열지 않는다. 실제 문서는 등록 담당과 worktrees가 확인한다.
+const decisionId = /\d{4}-\d{2}-\d{2}-[\p{L}\p{N}\p{M}_.-]+/gu;
+const decisionNumber = /(?<![a-z0-9])D\d{2,}(?![a-z0-9])/gi;
+// Task 폴더에서 올라가는 결정 경로를 찾는다. docs/decisions/ 같은 일반 자료는 제외한다.
+// 상위 이동 횟수와 실제 파일명은 decisionLink에서 따로 검증한다.
+// 드라이브 문자와 file:도 로컬 경로다. 해당 결정의 표기 오류만 알리고 그 경로는 열지 않는다.
+const externalDecision = file => /^(?:[a-z][a-z0-9+.-]+:|\/\/)/i.test(file) && !/^file:/i.test(file);
+function decisionPath(file) {
+  if (externalDecision(file)) return false;
+  const local = file.replace(/^(?:file|[a-z]):/i, '');
+  return /(?:^|(?:^|[/\\])(?:\.{1,2}|\.memory)[/\\])decisions[/\\]/i.test(local);
+}
+
+function decisionDestination(raw) {
+  let file = raw.split('#', 1)[0];
+  try { file = decodeURIComponent(file); } catch { /* 인코딩이 틀리면 원문으로 판정한다. */ }
+  return decisionPath(file);
+}
+
+// 닫히지 않은 링크와 줄이 나뉜 링크는 임의로 조합하지 않는다.
+function unresolvedDecision(text, nextLine = '') {
+  if (/(?<![\p{L}\p{N}\p{M}_.-])\d{4}-\d{2}-\d{2}-[\p{L}\p{N}\p{M}_.-]+[ \t]+D\d{2,}(?![a-z0-9_])/iu.test(text)) return true;
+  for (const [, raw] of text.matchAll(/\]\(\s*<?([^()\s<>\x00]+)/g)) {
+    if (decisionDestination(raw)) return true;
+  }
+  if (/\]\([ \t]*$/.test(text)) {
+    const continued = /^[ \t]*<?([^()\s<>\x00]+)/.exec(nextLine);
+    if (continued && decisionDestination(continued[1])) return true;
+  }
+  return false;
+}
+
+// D01~03, D01·02의, D01/02처럼 구분자에 붙인 번호다. 날짜·소수·단위는 설명에 남긴다.
+const shortRange = /^[·~–—,/-](\d{2,3})(?![0-9A-Za-z_%％]|[.-]\d|개월|시간|가지|이하|이상|파일|바이트|사례|[년월주일분초개건회명줄장자쪽행열])/u;
+
+// 문서 전체에 붙인 DNN도 링크 안에 적어야 한다. 항목 링크의 "(D17 대체)"는 설명이다.
+// 같은 번호를 되풀이하면 뒤에 다른 번호까지 붙어 있는지 계속 확인한다.
+function followingNumber(suffix, item) {
+  let tail = suffix.replace(/^[*_]+/, '');
+  if (!item) tail = tail.trimStart().replace(/^(?:의\s*)?(?:[:：(（]\s*)?/, '');
+  while (tail) {
+    const short = item && shortRange.exec(tail);
+    if (short) {
+      const number = 'd' + short[1];
+      if (number !== item) return number;
+      tail = tail.slice(short[0].length);
+      continue;
+    }
+    tail = tail.trimStart();
+    const next = /^(?:(?:[·,~–—/+&-]|과|와|및|또는)\s*)?[*_\x60]*(D\d{2,})(?![a-z0-9])/i.exec(tail);
+    if (!next) return;
+    const number = next[1].toLowerCase();
+    if (number !== item) return number;
+    tail = tail.slice(next[0].length);
+  }
+}
+
+const linkTitle = /^\s+(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\((?:[^()\\]|\\.)*\))$/;
+
+function decisionLink(label, raw, markup, { prefix, suffix, registration }) {
+  const ids = label.match(decisionId) ?? [];
+  const rest = label.replace(decisionId, ' ');
+  const numbers = new Set();
+  for (const match of rest.matchAll(decisionNumber)) {
+    numbers.add(match[0]);
+    const end = shortRange.exec(rest.slice(match.index + match[0].length));
+    if (end) numbers.add('D' + end[1]);
+    if (numbers.size > 1) break;
+  }
+  const [number] = numbers;
+  const named = ids.length > 0 && Boolean(number);
+  // 꺾쇠 대상은 angleDestination이 검사한다. 잘못된 바깥 링크에 가려진 결정도 보류한다.
+  const trailing = markup.slice(raw.length);
+  const malformed = !markup.startsWith('<') && trailing !== '' && !linkTitle.test(trailing);
+  if (malformed && (unresolvedDecision(markup) || (number && decisionDestination(markup)))) return { issue: 'target' };
+  if (raw.includes('](') && !externalDecision(raw) && unresolvedDecision(raw)) return { issue: 'target' };
+
+  const hash = raw.indexOf('#');
+  let file, anchor;
+  try {
+    file = decodeURIComponent(hash < 0 ? raw : raw.slice(0, hash));
+    anchor = hash < 0 ? '' : decodeURIComponent(raw.slice(hash + 1));
+  } catch {
+    return named || decisionDestination(raw) && number ? { issue: 'target' } : {};
+  }
+  const item = /^(d\d{2,})(?:-|$)/.exec(anchor)?.[1];
+  const adjacent = followingNumber(suffix, item);
+  const before = !anchor && ids.length && /(?:^|[^a-z0-9_])D\d{2,}\s*$/i.test(prefix);
+  if (!named && !(decisionPath(file) && (number || item || adjacent || before))) return {};
+  if (malformed) return { issue: 'target' };
+  if (ids.length > 1 || numbers.size > 1) return { issue: 'multiple' };
+  if (number && adjacent && adjacent !== number.toLowerCase()) return { issue: 'multiple' };
+  if (!anchor) return { issue: 'anchor' };
+  if (named && file !== '../../../../decisions/' + ids[0] + '.md') return { issue: 'path' };
+  if (!/^(?:\.\.\/){4}decisions\/[^/\\:\p{Cc}]+\.md$/u.test(file)) return { issue: 'path' };
+  if (registration && (!named || !number.startsWith('D'))) return { issue: 'label' };
+  if (!item || (number && number.toLowerCase() !== item) || (adjacent && adjacent !== item)) return { issue: 'number' };
+  return { item: item.toUpperCase() };
+}
+
+/** Source(들여쓴 목록 포함)와 Decision Summary에서 보이는 링크만 문서 순서대로 읽는다. */
+export function* decisionReferences(metadata, summary, registration = false) {
+  let source = false;
+  const sources = metadata.filter(({ text }) => {
+    if (!text.trim()) return false;
+    // 다음 메타데이터 항목 전에는 줄바꿈으로 끊긴 링크의 나머지도 확인한다.
+    if (/^(?:[-*+]|\d+[.)])[ \t]/.test(text)) source = text.startsWith('- Source:');
+    return source;
+  });
+  const lines = [...sources, ...summary];
+  for (const [index, { text, number }] of lines.entries()) {
+    // 인라인 코드 안의 예시는 가리되 링크 글에 서식으로 넣은 ID와 DNN은 원문에서 읽는다.
+    const visible = withoutCode(text, null);
+    let offset = 0;
+    for (const { open, close, after, target } of linkSpans(visible, dependencyLinkEnd)) {
+      const prefix = visible.slice(offset, open);
+      if (unresolvedDecision(prefix)) yield { number, issue: 'target' };
+      offset = after;
+      if (visible[open] === '!') continue;
+      const label = text.slice(open + 1, close);
+      const markup = visible.slice(close + 2, after - 1).trim();
+      const context = { prefix, suffix: text.slice(after), registration };
+      yield { number, raw: target, ...decisionLink(label, target, markup, context) };
+    }
+    const next = lines[index + 1];
+    if (unresolvedDecision(visible.slice(offset), next?.number === number + 1 ? next.text : '')) {
+      yield { number, issue: 'target' };
     }
   }
 }
@@ -1078,7 +1213,13 @@ function checkTaskRecord(file, mode, gate) {
   const taskStatus = statusHeading ? statusHeading.title.slice('Status:'.length).trim() : null;
   if (statusHeading && !taskStatuses.includes(taskStatus)) add('invalid-enum', statusHeading.number, 'Status');
 
-  if (mode === 'registration') warnDependencies(lines, headings, warnings);
+  if (mode === 'registration') {
+    warnDependencies(lines, headings, warnings);
+    const summary = section('Decision Summary');
+    for (const link of decisionReferences(metadata?.lines ?? [], summary?.lines ?? [], true)) {
+      if (link.issue) add('invalid-decision-link', link.number, link.issue);
+    }
+  }
 
   // Acceptance Criteria와 Validation 행
   const criteria = section('Acceptance Criteria');

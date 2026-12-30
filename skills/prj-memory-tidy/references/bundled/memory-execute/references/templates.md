@@ -35,7 +35,7 @@ Dependencies에는 실제 선행만 한 항목씩 쓴다. 예를 들어 `- [P01-
 
 ## Decision Summary
 
-- {확정 선택과 확인된 코드 사실을 구분하고 관련 결정 링크를 적는다.}
+- {확정 선택과 코드 사실을 구분한다. 적용한 결정은 Source 또는 여기에 Decision ID와 DNN을 표시한 항목별 링크로 적는다.}
 
 ## Bug Investigation
 
@@ -646,7 +646,7 @@ current에는 위 절만 두고 150줄 이하로 유지한다.
 - Supersedes: {대체되는 결정이 있을 때 해당 Decision ID·DNN 링크}
 ~~~
 
-실제 재검토 조건이 있을 때만 `Revisit When`을 쓴다. 대체하는 경우 옛 항목에는 새 Decision ID·DNN으로 연결하는 `Superseded by`를 추가한다. Task와 보고에서 결정 전체를 복사할 필요가 없으면 상대 링크의 표시 이름에 Decision ID·DNN을 쓰고 해당 항목 앵커로 연결한다. 예시는 `[2026-12-01-example D01](상대경로/2026-12-01-example.md#d01-결정-제목)`이다. 선택지 번호만 남기는 대신 선택지의 원문 또는 그 원문을 보존한 결정 항목의 실제 링크를 남긴다.
+실제 재검토 조건이 있을 때만 `Revisit When`을 쓴다. 대체하는 경우 옛 항목에는 새 Decision ID·DNN으로 연결하는 `Superseded by`를 추가한다. Task와 보고에서 결정 전체를 복사할 필요가 없으면 상대 링크의 표시 이름에 Decision ID·DNN을 쓰고 해당 항목 앵커로 연결한다. 예시는 `[2026-12-01-example D01](../../../../decisions/2026-12-01-example.md#d01-결정-제목)`이다. 선택지 번호만 남기는 대신 선택지의 원문 또는 그 원문을 보존한 결정 항목의 실제 링크를 남긴다.
 
 ## History Record
 

@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 // 같은 폴더에 함께 배포된다(scripts/build-skills.mjs의 checkerImports).
 import { planAppend, planAppendAll, readHistoryBody, parseHistoryBody } from './append-history.mjs';
 import { treeAttributes } from './working-files.mjs';
+import { decisionReferences } from './check-task-record.mjs';
 
 // 승인된 병렬 작업 공간의 신원을 읽기 전용으로 판별한다(worktrees.md의 Identity).
 // 사용법: node worktrees.mjs inspect <프로젝트 절대 경로>
@@ -1042,12 +1043,12 @@ function parseStrict(bytes, keys, numbers, optional) {
 }
 
 /** 링크가 아닌 일반 파일을 상한 안에서 읽는다. 없으면 null이다. 링크·일반 파일 아님·판독 실패는 bad()를 던진다. 판독 실패면 원래 오류가 cause에 있다. */
-function readPlain(file, limit, bad) {
+function readPlain(file, limit, bad, single = false) {
   let stat;
   try { stat = lstat(file, { bigint: true }); }
   catch (caught) { throw becauseOf(caught, bad()); }
   if (!stat) return null;
-  if (stat.isSymbolicLink() || !stat.isFile() || stat.size > BigInt(limit)) throw bad();
+  if (stat.isSymbolicLink() || !stat.isFile() || (single && stat.nlink !== 1n) || stat.size > BigInt(limit)) throw bad();
   try { return readHandle(file, stat, limit, 'unreadable-control'); }
   catch (caught) { throw becauseOf(caught, bad()); }
 }
@@ -2442,10 +2443,10 @@ function sourceText(bytes) {
 }
 
 /** 링크·별칭이 아닌 경로의 일반 파일을 읽는다. 없거나 읽을 수 없으면 null이다. */
-function readSourceBytes(file, limit) {
+function readSourceBytes(file, limit, single = false) {
   try {
     rejectLinks(path.dirname(file));
-    return readPlain(file, limit, () => fail('unreadable'));
+    return readPlain(file, limit, () => fail('unreadable'), single);
   } catch {
     return null;
   }
@@ -2713,7 +2714,7 @@ function parseTask(text) {
   const statuses = doc.headings.filter(heading => heading.level === 2 && /^Status:/.test(heading.title));
   if (!isTaskKey(key) || !/^[1-9]\d{0,8}$/.test(revision ?? '') || statuses.length !== 1) return null;
   const status = statuses[0].title.slice('Status:'.length).trim();
-  return { doc, key, revision: Number(revision), status, sourceLines: metaLines.filter(line => line.startsWith('- Source:')),
+  return { doc, key, revision: Number(revision), status,
     dependsOn: metaLines.filter(line => /^- depends on:/i.test(line)).map(line => line.replace(/^- depends on:/i, '')) };
 }
 
@@ -2868,9 +2869,10 @@ function headingAnchors(doc) {
   return anchors;
 }
 
-function sourceDoc(file, cache) {
+function sourceDoc(file, cache, single = false) {
   if (!cache.docs.has(file)) {
-    const text = readSource(file, sourceLimit);
+    const bytes = readSourceBytes(file, sourceLimit, single);
+    const text = bytes && sourceText(bytes);
     cache.docs.set(file, text === null ? null : markdownDoc(text));
   }
   return cache.docs.get(file);
@@ -2911,22 +2913,57 @@ function workflowLines(doc, heading) {
   return result;
 }
 
-/**
- * 계약 지문과 준비가 쓰는 결정 링크다. Metadata의 Source 줄과 Decision Summary 절에서 `decisions/` 아래 `.md`의 제목 앵커를 가리키는 링크만
- * 고른다. 풀 수 없는 링크 표기가 있으면 {missing}이다.
- */
-function decisionTargets(memory, task) {
-  const decisionsFolder = path.join(memory, 'decisions');
-  const heading = task.doc.headings.find(item => item.level === 2 && item.title === 'Decision Summary');
-  const lines = [...task.sourceLines, ...(heading ? sectionLines(task.doc, heading).slice(1) : [])];
-  const targets = [];
-  for (const target of linkTargets(lines, task.dir)) {
-    // 그 앞의 결정 링크도 함께 돌려준다. 계약 지문은 그 링크들을 먼저 확인해 링크 순서대로 첫 결함을 근거로 삼는다.
-    if (target.broken) return { targets, missing: `link:${shown(target.raw)}` };
-    if (target.anchor === null || !target.anchor || !target.file.endsWith('.md') || !insideFolder(decisionsFolder, target.file)) continue;
-    targets.push(target);
+// 같은 번호는 한 결정 문서 안에서만 유일하다. 옛 문서에 ID 필드가 없으면 파일명과 실제 제목을 사용한다.
+const decisionIndexes = new WeakMap();
+function matchesDecision(doc, heading, item, id) {
+  if (!decisionIndexes.has(doc)) {
+    const items = new Map();
+    const ids = [];
+    for (const h of doc.headings) {
+      if (h.level !== 2) continue;
+      const key = /^(D\d{2,})(?=[. \t]|$)/.exec(h.title)?.[1];
+      if (key) items.set(key, items.has(key) ? null : h);
+    }
+    const firstItem = doc.headings.find(h => h.level === 2 && /^D\d{2,}\b/.test(h.title));
+    for (const index of doc.plain) {
+      if (firstItem && index >= firstItem.index) break;
+      const field = doc.lines[index].match(/^- Decision ID:(.*)$/);
+      if (field) ids.push(field[1].trim());
+    }
+    decisionIndexes.set(doc, { items, ids });
   }
-  return { targets, missing: null };
+  const { items, ids } = decisionIndexes.get(doc);
+  return items.get(item) === heading && (ids.length === 0 || ids.length === 1 && ids[0] === id);
+}
+
+/** 제안·재개에서는 원본, 준비에서는 실제로 전달할 사본의 같은 항목을 확인한다. */
+function decisionTargets(memory, task, load) {
+  const folder = path.join(memory, 'decisions');
+  const { doc } = task;
+  const body = title => {
+    const heading = doc.headings.find(h => h.level === 2 && h.title === title);
+    if (!heading) return [];
+    return sectionLines(doc, heading).slice(1).map((line, offset) => {
+      const index = heading.index + 1 + offset;
+      return { number: index + 1, text: doc.plain.has(index) ? line : doc.tails.get(index) ?? '' };
+    });
+  };
+  const targets = new Map();
+  for (const link of decisionReferences(body('Metadata'), body('Decision Summary'))) {
+    if (link.issue) return { missing: `decision:line-${link.number}:${link.issue}` };
+    const target = linkTarget(link.raw, task.dir);
+    if (!target) continue;
+    if (target.broken) return { missing: `link:${shown(target.raw)}` };
+    if (!target.anchor || !target.file.endsWith('.md') || !insideFolder(folder, target.file)) continue;
+    const ref = path.relative(folder, target.file).split(path.sep).join('/') + '#' + target.anchor;
+    const source = load(target.file);
+    const heading = source && headingAnchors(source).get(target.anchor);
+    if (!heading || link.item && !matchesDecision(source, heading, link.item, path.basename(target.file, '.md'))) {
+      return { missing: `decision:${shown(ref)}` };
+    }
+    if (!targets.has(ref)) targets.set(ref, { source, heading });
+  }
+  return { targets };
 }
 
 /**
@@ -2955,18 +2992,10 @@ function contractHashOf(memory, task, after, cache) {
     return heading ? sectionLines(doc, heading).slice(1) : [];
   };
 
-  const decisionsFolder = path.join(memory, 'decisions');
-  const decisions = new Map();
-  const linked = decisionTargets(memory, task);
-  for (const target of linked.targets) {
-    const ref = path.relative(decisionsFolder, target.file).split(path.sep).join('/') + '#' + target.anchor;
-    if (decisions.has(ref)) continue;
-    const source = sourceDoc(target.file, cache);
-    const heading = source && headingAnchors(source).get(target.anchor);
-    if (!heading) return { missing: `decision:${shown(ref)}` };
-    decisions.set(ref, sectionLines(source, heading).join('\n'));
-  }
+  const linked = decisionTargets(memory, task, file => sourceDoc(file, cache, true));
   if (linked.missing) return { missing: linked.missing };
+  const decisions = new Map();
+  for (const [ref, { source, heading }] of linked.targets) decisions.set(ref, sectionLines(source, heading).join('\n'));
 
   const phases = path.join(memory, 'phases');
   const validation = new Map();
@@ -4631,17 +4660,23 @@ function buildSeed(env, batch, space) {
   const { memory, cache } = env;
   const bad = () => blocked('seed-unreadable');
   const copied = new Map();
-  const add = file => {
+  const add = (file, single = false) => {
     const relative = path.relative(memory, file).split(path.sep).join('/');
     if (!insideFolder(memory, file) || !seedTops.includes(relative.split('/')[0])) throw bad();
-    if (copied.has(relative)) return;
+    if (copied.has(relative)) return copied.get(relative);
     let bytes;
     try {
       rejectLinks(path.dirname(file));
-      bytes = readPlain(file, sourceLimit, bad);
+      bytes = readPlain(file, sourceLimit, bad, single);
     } catch { throw bad(); }
     if (!bytes || sourceText(bytes) === null || !isCanonical(file)) throw bad();
     copied.set(relative, bytes);
+    return bytes;
+  };
+  const copiedDecisions = new Map();
+  const decisionDoc = file => {
+    if (!copiedDecisions.has(file)) copiedDecisions.set(file, markdownDoc(sourceText(add(file, true))));
+    return copiedDecisions.get(file);
   };
   const folderMarkdown = dir => {
     let entries;
@@ -4680,9 +4715,7 @@ function buildSeed(env, batch, space) {
     folderMarkdown(task.dir);
     add(path.join(path.dirname(task.dir), 'phase.md'));
     add(planFile(task.key.planId));
-    const linked = decisionTargets(memory, task);
-    if (linked.missing) throw bad();
-    for (const target of linked.targets) add(target.file);
+    if (decisionTargets(memory, task, decisionDoc).missing) throw bad();
     for (const key of tasks[index].after) {
       if (tasks.some(other => sameTask(other.key, key))) continue;
       const found = locateTask(memory, key, cache);

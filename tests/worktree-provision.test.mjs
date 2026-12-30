@@ -993,6 +993,59 @@ test('the commit policy is auto without a line, and a repeated or unknown policy
   for (const space of spaces.filter(item => item !== a && item.role === 'worker')) assert.equal(fs.existsSync(space.path), false);
 });
 
+test('worker seed copies each required decision once, including nested Source, and skips whole-document sources', () => {
+  const project = newProject();
+  const id = '2026-01-01-demo', extra = '2026-01-02-extra';
+  const ref = (name, num, title) => `[${name} ${num}](../../../../decisions/${name}.md#${encodeURIComponent(title)})`;
+  const source = '- Source:\n  - ' + ref(extra, 'D01', 'd01-선택') + '\n  - [자료](../../../../decisions/unrelated.md)';
+  const file = path.join(taskFolder(project, 'A'), 'task.md');
+  const text = taskDoc(T.A).replace(/^- Source: .*$/m, source)
+    .replace(/^- \[D01\].*$/m, '- ' + ref(id, 'D01', 'd01-선택') + ' · ' + ref(id, 'D02', 'd02-다른-선택'));
+  assert(text.includes(source) && text.includes(id + ' D02'));
+  put(file, text);
+  const more = 'decisions/' + extra + '.md';
+  const doc = '# Decisions\n\n- Decision ID: ' + extra + '\n\n## D01. 선택\n\n- 계약.\n\n## D02. 무관\n\n- 사본에는 포함된다.\n';
+  put(path.join(project, '.memory', more), doc);
+  const batch = reserved(project, ['A', 'B']);
+  expectPrepared(runProvision(project, batch.request));
+  const a = batchOf(project, batch.batchId).spaces.find(space => space.tasks[0].key.taskId === 'P01-T01');
+  assert.deepEqual(seededFiles(a.path).filter(name => name.startsWith('decisions/')), [decisionFile, more]);
+  assert.equal(fs.readFileSync(path.join(a.path, '.memory', more), 'utf8'), doc);
+});
+
+test('a missing decision heading after reservation holds only its worker before copying', () => {
+  const project = newProject();
+  const batch = reserved(project, ['A', 'B']);
+  const file = path.join(project, '.memory', decisionFile);
+  const original = fs.readFileSync(file, 'utf8');
+  put(file, original.replace('## D01. 선택', '## D01. 다른 제목'));
+  const out = runProvision(project, batch.request);
+  expectBlocked(out, 'space-blocked');
+  const spaces = batchOf(project, batch.batchId).spaces;
+  const index = spaces.findIndex(space => space.tasks[0]?.key.taskId === 'P01-T01');
+  assert.deepEqual([out.result.spaces[index].state, out.result.spaces[index].reason], ['reserved', 'seed-unreadable']);
+  assert.equal(fs.existsSync(spaces[index].path), false);
+  assert.equal(out.result.spaces[1 - index].state, 'prepared');
+  put(file, original);
+  const workerTask = path.join(taskFolder(project, 'A'), 'task.md');
+  const valid = fs.readFileSync(workerTask, 'utf8');
+  const link = '[D01](../../../../decisions/2026-01-01-demo.md#d01-선택)';
+  for (const bad of [link.replace('D01', '2026-01-01-demo\nD01'), '[열림](앞 ' + link,
+    '[D01](D:/repo/.memory/' + decisionFile + '#d01-선택)', '[D01](' + pathToFileURL(file).href + '#d01-선택)',
+    '[필수](근거 ' + link + ')', link.replace('](', '](\n'), '[2026-01-01-demo](../../../../' + decisionFile + ')의 D01',
+    link + '~02를', '[필수](' + link + ')', '[D01](/.memory/' + decisionFile + '#d01-선택)']) {
+    const next = valid.replace(link, bad);
+    assert.notEqual(next, valid);
+    put(workerTask, next);
+    const held = runProvision(project, batch.request);
+    expectBlocked(held, 'space-blocked');
+    assert.equal(held.result.spaces[index].reason, 'seed-unreadable');
+    assert.equal(fs.existsSync(spaces[index].path), false);
+  }
+  put(workerTask, valid);
+  expectPrepared(runProvision(project, batch.request));
+});
+
 test('links in the decision summary that leave the decisions folder are not copied', () => {
   const project = newProject();
   // 결정 폴더 밖의 문서, 인코딩한 상위 이동으로 결정 폴더를 벗어나는 문서, `.memory` 밖의 문서다.

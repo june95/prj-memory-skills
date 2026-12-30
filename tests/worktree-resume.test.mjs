@@ -525,6 +525,49 @@ test('contract comparison covers predecessor declarations, newly linked records 
   expectResult(judge(abc, 'C'), 'blocked', ['contract-unreadable'], ['C']);
   copy(newDecision);
   expectResult(judge(abc, 'C'), 'ready', []);
+  // 새 Task가 이름과 번호를 함께 명시한 경우도 사본과 루트의 실제 절만 비교한다.
+  const named = '- [2026-01-02-new D05](../../../../decisions/2026-01-02-new.md#' + encodeURIComponent('d05-새-결정') + ')';
+  const document = path.join(project, '.memory', newDecision);
+  const baseline = fs.readFileSync(document, 'utf8').replace('# Decisions', '# Decisions\n\n- Decision ID: 2026-01-02-new') + '\n## D06. 기타\n\n- 원본.\n';
+  put(document, baseline);
+  writeTask(project, 'C', { decisionLink: named });
+  copy(cFile);
+  copy(newDecision);
+  expectResult(judge(abc, 'C'), 'ready', []);
+  put(document, baseline.replace('원본.', '바뀜.'));
+  expectResult(judge(abc, 'C'), 'ready', []);
+  put(document, baseline.replace('새로 정한다.', '내용 변경.'));
+  expectResult(judge(abc, 'C'), 'stale', ['decision-changed'], ['C']);
+  put(document, baseline.replace('## D05. 새 결정', '## D05. 다른 제목'));
+  expectResult(judge(abc, 'C'), 'blocked', ['contract-unreadable'], ['C']);
+  // 제목이 잘못된 상태로 두면 링크 표기와 무관하게 계속 blocked가 된다.
+  put(document, baseline);
+  expectResult(judge(abc, 'C'), 'ready', []);
+  const short = named.replace('2026-01-02-new D05]', 'D05]').slice(2);
+  for (const decisionLink of [
+    named + '~06을 따른다', '- [필수](' + short + ')',
+    '- [D05](/.memory/' + newDecision + '#d05-새-결정)',
+    named + '·D06', '- [열림](앞 ' + short, '- [필수](근거 ' + short + ')',
+    '- ' + short.replace('](', '](\n'), named.replace(' D05]', '\nD05]'), '- 2026-01-02-new D05',
+    '- [2026-01-02-new](../../../../decisions/2026-01-02-new.md)의 D05',
+  ]) {
+    writeTask(project, 'C', { decisionLink });
+    expectResult(judge(abc, 'C'), 'blocked', ['contract-unreadable'], ['C']);
+  }
+  writeTask(project, 'C', { decisionLink: named.replace(' D05]', ' D06]') });
+  expectResult(judge(abc, 'C'), 'blocked', ['contract-unreadable'], ['C']);
+  writeTask(project, 'C', { decisionLink: named.split('#')[0] + ')' });
+  expectResult(judge(abc, 'C'), 'blocked', ['contract-unreadable'], ['C']);
+  // 루트와 사본에 같은 잘못된 절대 경로가 있어도 지문 일치로 통과시키지 않는다.
+  for (const target of ['D:/repo/.memory/' + newDecision, pathToFileURL(document).href]) {
+    writeTask(project, 'C', { decisionLink: '- [D05](' + target + '#d05-새-결정)' });
+    expectResult(judge(abc, 'C'), 'blocked', ['contract-unreadable'], ['C']);
+    copy(cFile);
+    expectResult(judge(abc, 'C'), 'blocked', ['contract-unreadable'], ['C']);
+  }
+  writeTask(project, 'C', { decisionLink: named });
+  copy(cFile);
+  expectResult(judge(abc, 'C'), 'ready', []);
 });
 
 test('the command prints one JSON line with the documented keys and exit codes', () => {
