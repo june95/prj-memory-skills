@@ -195,6 +195,17 @@ Dependencies에는 실제 선행만 한 항목씩 쓴다. 예를 들어 `- [P01-
 
 실제 메시지는 첫 줄 커밋 제목을 72자 이하로 쓰고 [Commit Intent](commit-check.md#commit-intent)의 마지막 metadata trailer 형식/파싱을 적용한다. 커밋 없는 Task에는 이유만 기록하고 가상 메시지/빈 커밋을 만들지 않는다. 공통 완료 의미는 [Evidence and Completion](conventions.md#evidence-and-completion)을 따르며 과거 문서를 새 형식으로 재작성하지 않는다.
 
+### 구현 작업자 점유
+
+[구현을 나눌 때](implementation.md#implementation-delegation)만 실행 담당이 첫 호출 전에 Task `## Progress`에 작업자마다 다음과 같은 한 줄을 넣는다. 아래 두 줄은 서로 다른 변경을 맡기는 예다. 일반 템플릿에 빈 칸을 만들지 않는다.
+
+~~~text
+- Implementation Worker: w81 · 쓰기 src/a.js · 입력 spec/a · 출력 tmp/a · 조회 호스트 예약 w81의 호출 이력과 기준 지문
+- Implementation Worker: w82 · 쓰기 src/b.js · 입력 spec/b · 출력 tmp/b · 조회 호스트 예약 w82의 호출 이력과 기준 지문
+~~~
+
+실제 사전 식별자와 담당 경로, 점유 입력·출력과 자원, 중단 뒤에도 같은 호출의 상태와 기준을 확인할 방법을 적는다. 민감한 값은 노출하지 않는다. `- Implementation Worker:`로 시작하는 줄은 값과 관계없이 점유 중이다. [종료와 보고 대조](resume.md#구현-작업자-재개) 뒤 해당 줄을 없앤다.
+
 ### Waiting for User Action
 
 실제 사용자 행동이 단계의 선행 조건일 때 Task Progress의 Blocker에 다음 한 줄을 사용한다. 해당 행동이 완료됐다는 근거를 확인해 실제 Resume Stage를 재개한다.

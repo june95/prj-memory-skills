@@ -1068,6 +1068,13 @@ function judgmentIn(cell) {
   return chosen;
 }
 
+// 일반 필드와 여러 번 쓸 수 있는 작업자 표시가 같은 목록·인용 규칙을 쓴다.
+function hasFieldLabel(text, key) {
+  const bullet = text.match(/^ {0,3}(?:>[ \t]*)+(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?/) ??
+    text.match(/^ {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+/);
+  return Boolean(bullet) && text.startsWith(key + ':', bullet[0].length);
+}
+
 // `- 키: 값` 목록 항목을 찾는다. 같은 줄이 비었으면 바로 아래 들여쓴 줄이 있는지도 알린다.
 // 순서 목록·인용·다른 글머리표·1~3칸 들여쓴 변형도 세어, 두 번째 줄 번호를 duplicate에 둔다.
 // 하나뿐인 줄이 그런 변형이면 값을 읽지 않는다(value null).
@@ -1076,9 +1083,7 @@ function fieldIn(lines, key) {
   let found = null;
   for (let index = 0; index < lines.length; index++) {
     const { text, number } = lines[index];
-    const bullet = text.match(/^ {0,3}(?:>[ \t]*)+(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?/) ??
-      text.match(/^ {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+/);
-    if (!bullet || !text.startsWith(key + ':', bullet[0].length)) continue;
+    if (!hasFieldLabel(text, key)) continue;
     if (found) {
       found.duplicate = number;
       break;
@@ -1325,6 +1330,10 @@ function checkTaskRecord(file, mode, gate) {
   }
 
   if (mode === 'completion' || gate) {
+    // 종료·보고를 확인한 줄은 실행 담당이 지운다. 남은 줄의 값은 판정하거나 출력하지 않는다.
+    for (const { text, number } of progress?.lines ?? []) {
+      if (hasFieldLabel(text, 'Implementation Worker')) add('unresolved-worker', number, 'Implementation Worker');
+    }
     const completion = section('Completion Check');
     const verdict = completion && fieldIn(completion.lines, 'Verdict');
     let verdictValue = null;

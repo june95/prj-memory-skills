@@ -369,7 +369,7 @@ test('without a control folder, with bad arguments or outside the assignment not
   assert.equal(fs.existsSync(path.join(a, '.memory', 'worktrees', 'writer.lock')), false);
 });
 
-test('result holds invalid validation maps and review records even when the task claims done', () => {
+test('result holds worker markers, invalid validation maps and review records even when the task claims done', () => {
   const { spaceOf } = setup();
   const space = spaceOf('A').path;
   const { dir } = complete(space, 'A');
@@ -377,7 +377,10 @@ test('result holds invalid validation maps and review records even when the task
   const valid = fs.readFileSync(file, 'utf8');
   const row = valid.split('\n').find(line => line.includes('검증: AC2 · 결과: pass'));
   assert(row);
+  const worker = '- Implementation Worker: w82 · 쓰기 src/b.js · 입력 spec/b · 출력 tmp/b · 조회 호스트 예약 w82';
   for (const bad of [
+    swap(valid, '## Progress', '## Progress\n\n' + worker + '\n- Implementation Worker: w81 · 쓰기 src/a.js · 입력 spec/a · 출력 tmp/a · 조회 호스트 예약 w81'),
+    swap(valid, '## Progress', '## Progress\n\n' + worker),
     swap(valid, row, ''),
     swap(valid, row, row + '\n' + row),
     swap(valid, row, row.replace('결과: pass', '결과: fail')),

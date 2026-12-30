@@ -55,7 +55,7 @@ Workflow에서 운영 반영용 `deploy`를 선언했으면 [반영 Task](refere
 
 ## Task Mode
 
-[한 Task 안의 병렬 실행](references/conventions.md#한-task-안의-병렬-실행)을 기본으로 한다. 독립된 일은 함께 시작하고 필요한 결과만 기다린다. 시작·재개 때 [경량 실행](references/conventions.md#경량-실행) 조건을 보고 실제 변경과 대조한다. 단순한 저위험 작업은 별도 요청 없이 [반복 설명을 줄인다](references/templates.md#경량-보고).
+[한 Task 안의 병렬 실행](references/conventions.md#한-task-안의-병렬-실행)을 기본으로 한다. 독립된 일은 함께 시작하고 필요한 결과만 기다린다. [구현 분담](references/implementation.md#implementation-delegation) 전에는 맡길 경로를 모두 표시하고 중단 시 [작업자별 종료와 변경](references/resume.md#구현-작업자-재개)을 확인한다. 시작·재개 때 [경량 실행](references/conventions.md#경량-실행) 조건을 보고 실제 변경과 대조한다. 단순한 저위험 작업은 별도 요청 없이 [반복 설명을 줄인다](references/templates.md#경량-보고).
 
 1. **다음 단계 선택.** 새 단계·staging·commit 전에 [의도와 실제 결과](references/resume.md#resume-order)를 확인한다. 재개와 test 준비 시 [검증 근거 재사용](references/conventions.md#검증-근거-재사용)을 적용한다. Criteria별 판단·원 근거·최소 재검사는 [기존 보고](references/templates.md#검증-근거-재사용-기록)에 둔다.
 2. **실행.** 첫 미완료 단계의 선행 근거와 승인을 확인하고 running으로 기록한다. 해당 지침만 읽고 실제 작업·결과·Revision·입력 지문·관련 환경을 남긴다. 관리 공간은 단계마다 먼저 [재개 판정](references/worktrees.md#readiness)이 `ready`여야 한다.

@@ -785,6 +785,40 @@ function gateFixture(root, match) {
   return { done, first, second };
 }
 
+test('implementation worker markers hold completion until every owner is accounted for', t => {
+  const { root, skill } = installedExecute(t);
+  const check = recordRunner(root, path.join(skill, 'references/check-task-record.mjs'));
+  const { done } = gateFixture(root, '- Review Snapshot Match: 대조 3개 · 불일치 없음 · 리뷰 밖 없음 · 예외 없음');
+  const markers = read(path.join(skill, 'references/templates.md')).match(/^- Implementation Worker: .+$/gm);
+  assert.equal(markers?.length, 2);
+  assert(!done.includes('Implementation Worker:'));
+  const progress = lines => swap(done, '## Progress\n', '## Progress\n\n' + lines.join('\n') + '\n');
+  const both = progress(markers);
+  const one = progress([markers[1]]);
+  const issues = text => linesOf(text, 'Implementation Worker:').map(line => ['unresolved-worker', line, 'Implementation Worker']);
+
+  // 등록은 구조만 본다. 한 작업자만 남거나 값이 비어 있어도 완료·인계 단계에서는 점유 중이다.
+  expectRecord(check(both, 'registration'), 0);
+  for (const text of [both, one, progress(['- Implementation Worker:', '  * Implementation Worker: 종료',
+    '> 1. Implementation Worker: PRIVATE-MARKER', '+ Implementation Worker: 없음'])]) {
+    const result = expectRecord(check(text, 'gate', doneFiles()), 1, issues(text));
+    assert.equal(result.taskSHA256, hash(Buffer.from(text)));
+    assert(!JSON.stringify(result).includes('PRIVATE-MARKER'));
+  }
+  const cleared = swap(one, markers[1] + '\n', '');
+  expectRecord(check(cleared, 'gate', doneFiles()), 0);
+  // 진행 설명과 다른 절의 과거 기록, 주석과 예제는 점유 표시가 아니다.
+  const notes = progress(['- Next: `- Implementation Worker: 예제`', '<!--', ...markers, '-->',
+    '~~~text', ...markers, '~~~']) + '\n' + markers[0] + '\n';
+  expectRecord(check(notes, 'gate', doneFiles()), 0);
+
+  const single = path.join(root, 'alone', 'check-task-record.mjs');
+  write(single, read(path.join(skill, 'references/check-task-record.mjs')));
+  const standalone = recordRunner(path.dirname(single), single);
+  expectRecord(standalone(both, 'completion', doneFiles()), 1, issues(both));
+  expectRecord(standalone(done, 'completion', doneFiles()), 0);
+});
+
 test('installed gate uses one task version for completion, evidence and the validation map', t => {
   const { root, skill } = installedExecute(t);
   const checker = path.join(skill, 'references/check-task-record.mjs');
@@ -867,6 +901,11 @@ test('installed gate uses one task version for completion, evidence and the vali
   const standalone = (dir, mode) => spawnSync(process.execPath,
     [checker, path.join(dir, 'task.md'), '--mode', mode, '--unstaged'], { cwd: root, encoding: 'utf8' });
   assert.equal(standalone(only, 'gate').status, 0);
+  const occupied = swap(unstaged, '## Progress', '## Progress\n\n- Implementation Worker: w81');
+  refusal(swap(before, '## Progress', '## Progress\n\n- Implementation Worker: w81'), 'unresolved-worker');
+  const held = standalone(gate(occupied).folder, 'gate');
+  assert.equal(held.status, 1);
+  assert.deepEqual(JSON.parse(held.stdout).issues.map(item => item.code), ['unresolved-worker']);
   assert.equal(standalone(success.folder, 'gate').status, 1);
   assert.equal(standalone(only, 'completion').status, 2);
   refusal(swap(before, '| test | 필수 | 완료 조건 검증 | passed |',

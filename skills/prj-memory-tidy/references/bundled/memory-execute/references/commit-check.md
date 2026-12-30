@@ -12,6 +12,7 @@
    - [리뷰 snapshot 대조](#리뷰-snapshot-대조)의 생성물·승인 예외로 넘긴 경로는 그 예외 근거가 이 확인을 대신한다.
    - 제어 폴더가 있는 공간에서도 ready·done은 그 공간의 후보와 근거로만 판정한다. 통합 후보의 검증과 통합 보류는 이 판정의 조건이나 근거가 아니며, 완료 뒤 [통합](worktrees.md#integration)이 따로 다룬다. 반대로 ready·done과 `auto` 커밋 정책은 Task 커밋까지의 근거이고 기준 브랜치를 옮기는 승인이 아니다. 기준 브랜치는 [반영](worktrees.md#promotion)의 전체 검증과 별도 승인으로만 옮긴다.
 3. [증거·환경](conventions.md#evidence-and-completion)의 현재 Revision/snapshot·변경 영향을 대조한다. 파일 존재만으로 유효하다고 보지 않고 실패·stale를 생략으로 덮지 않는다.
+   - [구현 작업자 점유](templates.md#구현-작업자-점유)나 소유가 미확인인 변경이 있으면 staging과 완료를 보류하고 [재개 절차](resume.md#구현-작업자-재개)를 따른다. 표시가 없다고 해서 작업자의 종료나 성공이 입증되는 것은 아니다.
    - [경량 보고](templates.md#경량-보고)에서 설명을 링크로 대신했다면 표준으로 전환한 뒤에도 연결한 절을 직접 열어 대상·범위·기대 결과가 현재 판정과 맞는지 대조한다. 기록 검사는 보고 안의 링크까지 확인하지 않는다. 필수 근거를 확인할 수 없거나 완료 조건을 막는 실패·차단이 남았다면 ready로 두지 않는다.
    - Completion Check에 [Validation Map](templates.md#validation-map)을 기록한다. 판정에 사용한 대상과 실제 exit를 남기고 입력을 수정하면 그 영향을 다시 확인한다.
    - Expected Result에 기준선 비교를 선언한 행의 `pass`는 test 보고의 [Baseline Comparison](templates.md#baseline-comparison) 절에서 같은 환경의 유효한 비교와 새 실패 0건을 확인한다.
@@ -96,6 +97,7 @@ node "<이 문서가 있는 디렉터리>/check-task-record.mjs" "<선택한 Tas
 | registration | `workflow-row` | Workflow 표가 없거나 열이 `Stage \| Applicability \| Reason / Trigger \| Status \| Evidence`가 아니다. 표준 단계 행이 없거나 두 번 있거나 순서가 다르다. 커스텀 단계 이름이 표준 단계와 겹치지 않는 소문자 kebab-case가 아니다. skipped 행의 Reason / Trigger가 비었다(`없음`·`-`·`—`도 빈 것으로 본다). 값은 단계 이름이고, 순서가 다르거나 두 번 있으면 끝에 ` 순서`·` 중복`을 붙인다. 표가 없으면 `표`, 열이 다르면 `열`, Workflow 절에 표가 둘 이상이면 둘째 표의 머리 행 줄에 `표 중복`이다 |
 | registration(경고) | `dependency-declaration` | `## Dependencies`에 실행 순서 설명이나 링크 밖 Task 번호가 있다. [선행 선언 경고](#선행-선언-경고)에 따라 대조·수정한 뒤 다시 검사한다 |
 | completion | `invalid-enum` | 위에 더해 Completion Check의 `Verdict`가 `pending / ready / blocked` 하나가 아니거나 없다. 두 번 있으면 둘째 줄에 `Verdict 중복`을 알린다 |
+| completion | `unresolved-worker` | Progress에 `Implementation Worker:` 표시가 남아 있다. 아래의 필드 줄과 같은 글머리표·인용 변형도 센다. 값이 비거나 종료라고 적혀 있어도 줄마다 보류한다. `gate`와 `--unstaged`에도 적용한다. [종료와 보고](resume.md#구현-작업자-재개)를 확인한다 |
 | completion | `incomplete-at-done` | `## Status: done`인데 Verdict가 ready가 아니거나, Commit Status가 committed·skipped가 아니거나, 필수 단계가 passed가 아니거나, 다른 단계가 passed·skipped가 아니다(값: `Verdict`·`Commit Status`·단계 이름) |
 | completion | `missing-evidence` | Workflow의 passed 행 또는 Validation Map의 pass 줄에서 [완료 근거](#완료-근거)를 찾지 못했다. 원래 줄과 사유를 확인하고 실제 보고서를 보완한 뒤 다시 검사한다 |
 | completion | `missing-review-line` | review 행이 passed인데 그 행에 형식이 맞는 [판정 줄](review.md#review-applicability)이 없거나(값: `판정 줄`), 같은 폴더에 review.md가 없거나(값: `review.md`), review.md의 [1단계 요청 줄](review.md#request-and-result)이 없거나(값: `1단계 요청`) 둘 이상이거나(값: `review.md:<둘째 줄> 중복`) 형식이 틀리다(값: `review.md:<줄>`). 요청 시각이 `미확인(…)`이고 판정 줄 끝에 ` · 시점: 첫 리뷰 뒤`가 없으면 review.md의 인라인 코드 밖에 이유가 빈 칸이 아닌 `순서 미확인(<이유>)` 기록이 있어야 한다(값: `순서 미확인`) |

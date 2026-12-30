@@ -45,7 +45,7 @@ Codex에서는 `$prj-memory-explain`, Claude Code에서는 `/prj-memory-explain`
 
 등록된 Task를 실행할 때는 `prj-memory-execute`의 구현 단계가 변경 범위에 맞는 지침을 고릅니다. 화면과 API가 함께 바뀌면 두 지침을 적용하고 결과를 하나의 `implementation.md`에 남깁니다. `prj-memory-execute`를 단독 설치해도 두 지침을 번들 문서로 읽을 수 있습니다.
 
-구현 위임을 선택하면 실행 담당이 위임 범위와 보호할 기록·Git 상태를 먼저 확인합니다. 작업자가 제품·테스트 범위에서 반환한 결과는 실제 변경과 보호 상태를 대조한 뒤 받아들입니다. [구현 위임](.agents/skills/memory-execute/references/implementation.md#implementation-delegation)
+[구현을 나눌 때](.agents/skills/memory-execute/references/implementation.md#implementation-delegation)는 첫 호출 전에 각 작업자가 맡은 경로와 상태 확인 방법을 Task에 남깁니다. 중단되면 [종료와 실제 변경을 확인](.agents/skills/memory-execute/references/resume.md#구현-작업자-재개)할 때까지 같은 일을 다시 맡기지 않습니다. 보고를 마치고 점유 표시를 모두 지워야 완료하거나 인계할 수 있습니다.
 
 각 지침을 작성할 때 참고한 원문과 UI 검증 중 사용하는 선택 도구는 [참고 출처](#참고-출처)에서 확인할 수 있습니다.
 
