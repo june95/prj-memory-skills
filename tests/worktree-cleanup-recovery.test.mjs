@@ -5,7 +5,7 @@ import path from 'node:path';
 import { cleanupFixture } from './helpers/worktree-lifecycle.mjs';
 
 const {
-  read, put, json, git, cli, control, promoted, rowOf, stateOf, listed, alive, gone, ask, remove,
+  read, put, json, git, cli, control, promoted, query, rowOf, stateOf, listed, alive, gone, ask, remove,
   states, during, crash, historyOf,
 } = cleanupFixture();
 
@@ -14,8 +14,9 @@ test('a failed first write leaves the root ready for the next request', () => {
   const out = during(ctx, ask(ctx, ['worker']), 'journal-preparing', "throw Object.assign(new Error('mock'), { code: 'ENOSPC', syscall: 'write' });");
   assert.notEqual(out.result.status, 'removed');
   assert.equal(historyOf(ctx).length, 0);
-  assert.equal(rowOf(ctx, 'worker').eligible, true);
-  remove(ctx, ask(ctx, ['worker']), 'removed');
+  const table = query(ctx);
+  assert.equal(rowOf(ctx, 'worker', table).eligible, true);
+  remove(ctx, ask(ctx, ['worker'], undefined, table), 'removed');
 });
 
 test('a history file with mixed line endings is still closed', () => {
@@ -61,10 +62,10 @@ for (const [label, first, status] of [['after closing', 'closed', 'removed'], ['
     const out = during(ctx, file, 'none', '');
     assert.equal(out.result.status, status, JSON.stringify(out));
     assert.deepEqual([left(), out.git], [[], []]);
-    cli(['preview', ctx.root], 'listed');
+    const table = query(ctx);
     assert.equal(historyOf(ctx).length, status === 'removed' ? 1 : 0);
     // 다시 승인받으면 정상으로 정리한다.
-    if (status === 'held') remove(ctx, ask(ctx, ['worker', 'integration']), 'removed');
+    if (status === 'held') remove(ctx, ask(ctx, ['worker', 'integration'], undefined, table), 'removed');
   });
 }
 
@@ -73,7 +74,7 @@ for (const [name, make] of [
     ['worktree', (ctx, branch) => { git(ctx.root, 'worktree', 'add', '-q', ctx.worker, branch); put(path.join(ctx.worker, 'mine.txt'), 'mine'); }],
 ]) {
   test('something that reappears at the path is never removed: ' + name, () => {
-    const ctx = promoted(), { branch } = rowOf(ctx, 'worker'), file = ask(ctx, ['worker', 'integration']);
+    const ctx = promoted(), table = query(ctx), { branch } = rowOf(ctx, 'worker', table), file = ask(ctx, ['worker', 'integration'], undefined, table);
     assert.equal(during(ctx, file, 'git-done', crash).crashed, true);
     make(ctx, branch);
     const out = during(ctx, file, 'none', '');

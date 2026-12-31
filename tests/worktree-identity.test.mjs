@@ -8,6 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { buildSkills } from '../scripts/build-skills.mjs';
 import { ownedTemp } from './helpers/owned-temp.mjs';
+import { consoleEnv } from './helpers/worktree-lifecycle.mjs';
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const helperSource = path.join(repository, '.agents/skills/memory-execute/references/worktrees.mjs');
@@ -80,12 +81,13 @@ before(() => {
   const base = fs.realpathSync.native(ownedTemp(path.join(parent, prefix)));
   const globalConfig = path.join(base, 'global.gitconfig');
   write(globalConfig, '');
-  const env = isolatedEnv(globalConfig);
+  const env = consoleEnv(isolatedEnv(globalConfig), base);
   const git = makeGit(env);
   const root = path.join(base, 'repo');
   const spaces = path.join(base, 'repo.worktrees');
   fs.mkdirSync(root);
-  git(root, 'init', '-q');
+  // 판별마다 전후로 모든 파일을 읽어 비교한다. Git이 저장소마다 복사하는, 쓰지 않는 훅 예제는 만들지 않는다.
+  git(root, 'init', '-q', '--template=');
   write(path.join(root, '.gitignore'), '/.memory/\n');
   write(path.join(root, 'README.md'), 'fixture\n');
   git(root, 'add', '.gitignore', 'README.md');
@@ -118,7 +120,7 @@ before(() => {
   // 다른 저장소: 같은 루트를 가리키는 identity를 갖지만 루트의 Git 작업 목록에는 없다.
   const other = path.join(base, 'other');
   fs.mkdirSync(other);
-  git(other, 'init', '-q');
+  git(other, 'init', '-q', '--template=');
   write(path.join(other, '.gitignore'), '/.memory/\n');
   git(other, 'add', '.gitignore');
   git(other, 'commit', '-q', '-m', 'init');

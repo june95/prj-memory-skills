@@ -14,12 +14,12 @@ const {
 
 test('without approval the root is only described; with approval it returns to the base branch and leaves the batch', () => {
   const ctx = ready(), before = untouched(ctx), tip = git(ctx.root, 'rev-parse', 'main'), head = git(ctx.root, 'rev-parse', 'HEAD');
-  const { release: shown, reasons } = query(ctx);
+  const table = query(ctx), { release: shown, reasons } = table;
   assert.deepEqual(untouched(ctx), before);
   assert.deepEqual(reasons, []);
   assert.deepEqual({ ...shown, tasks: shown.tasks.map(({ key: mine, commitOid }) => [mine, commitOid]), fingerprint: shown.fingerprint.length },
     { batchId: ctx.batchId, path: ctx.root, branch: rootBranch(ctx), head, base: 'main', baseOid: tip, tasks: [[rootKey, head]], fingerprint: 64 });
-  const file = ask(ctx), refs = git(ctx.root, 'for-each-ref'), out = release(ctx, file, 'released');
+  const file = ask(ctx, {}, table), refs = git(ctx.root, 'for-each-ref'), out = release(ctx, file, 'released');
   assert.equal(branchOf(ctx.root), 'main');
   assert.equal(git(ctx.root, 'status', '--porcelain'), '');
   assert.equal(git(ctx.root, 'for-each-ref'), refs);
@@ -51,8 +51,8 @@ test('a released root runs new Tasks while the rest of the batch goes on to the 
   assert.equal(readiness(ctx.root, next).status, 'ready');
   git(ctx.root, 'switch', '-q', 'main');
   // 루트의 완료와 통합은 그대로 센다.
-  const row = () => cli(['progress', ctx.root, planId], 'listed').tasks.find(task => task.key.taskId === 'P01-T02');
-  assert.deepEqual([row().status ?? row().state, row().integration.state], ['done', 'integrated']);
+  const row = cli(['progress', ctx.root, planId], 'listed').tasks.find(task => task.key.taskId === 'P01-T02');
+  assert.deepEqual([row.status ?? row.state, row.integration.state], ['done', 'integrated']);
   assert.deepEqual(cli(['collect', ctx.root, ...Object.values(rootKey)], 'duplicate').results[0].reasons, ['released']);
   assert.equal(readiness(ctx.worker, key).status, 'ready');
   complete(ctx, 'worker');
@@ -116,12 +116,12 @@ test('the root waits for its own Tasks only', () => {
 
 test('only an approval of the shown result counts', () => {
   const ctx = ready(), before = untouched(ctx);
-  const batchEvidence = registry(ctx).batches[0].approval.evidence;
+  const batchEvidence = registry(ctx).batches[0].approval.evidence, shown = query(ctx);
   for (const change of [{ fingerprint: '0'.repeat(64) }, { evidence: batchEvidence }, { evidence: '시험용 반영 승인' }, { evidence: '시험용 일회용 공간 정리에 별도 동의' }, { checkedAt: '2026-12-18T09:00:00+09:00' }]) {
-    assert.deepEqual(codes(release(ctx, ask(ctx, change), 'held')), ['approval-mismatch'], JSON.stringify(change));
+    assert.deepEqual(codes(release(ctx, ask(ctx, change, shown), 'held')), ['approval-mismatch'], JSON.stringify(change));
   }
   // 승인한 뒤 기준 브랜치가 움직였으면 돌아갈 파일이 달라진다. 새 확인표로 다시 승인받는다.
-  const file = ask(ctx);
+  const file = ask(ctx, {}, shown);
   assert.deepEqual(untouched(ctx), before);
   addToBase(ctx, 'late.txt', 'late');
   assert.deepEqual(codes(release(ctx, file, 'held')), ['approval-mismatch']);
@@ -242,7 +242,6 @@ test('a submodule folder that the base branch drops or replaces is never deleted
     const gone = codes(query(ctx, 'held'));
     assert.deepEqual([gone.includes('root-dirty'), gone.includes('submodule-files')], [true, false], gone.join());
     fs.mkdirSync(sub);
-    query(ctx, 'ready');
     const late = during(ctx, ask(ctx), 'begun', 'fs.writeFileSync(' + JSON.stringify(path.join(sub, 'secret.txt')) + ", 'again');");
     assert.deepEqual([late.result.status, codes(late.result), late.git, read(path.join(sub, 'secret.txt'))], ['held', ['submodule-files'], [], 'again']);
     fs.unlinkSync(path.join(sub, 'secret.txt'));

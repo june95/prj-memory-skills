@@ -54,11 +54,51 @@ function taskText(commit, policy = 'auto') {
   return commit ? text.replace('- Commit Hash: 없음', '- Commit Hash: ' + commit) : text;
 }
 
+/**
+ * Windows는 창을 숨겨 시작한 콘솔 프로그램마다 새 콘솔을 띄운다. 이 프로세스가 부르는 Git·PowerShell·Node가 이 프로세스의 콘솔을 함께 쓰게 해 그 시간을 뺀다.
+ * 부르는 프로그램과 인자, 환경, 입력, 시간 제한, 결과는 그대로다. 글자로 바꿔서도 쓰므로 이 함수 밖의 이름은 쓸 수 없다.
+ */
+export function shareConsole() {
+  const childProcess = process.getBuiltinModule('node:child_process'), { spawnSync } = childProcess;
+  childProcess.spawnSync = (file, args, options) => spawnSync(file, args, { ...options, windowsHide: false });
+  process.getBuiltinModule('node:module').syncBuiltinESMExports();
+}
+
+/** 이 환경으로 시작하는 Node(도우미와 중단용 자식)마다 shareConsole을 먼저 실행한다. Windows에서만 바꾼다. */
+export function consoleEnv(env, base) {
+  if (process.platform !== 'win32') return env;
+  const file = path.join(base, 'share-console.cjs');
+  put(file, '(' + shareConsole + ')();\n');
+  // Windows의 환경 변수 이름은 대소문자를 가리지 않는다. 다르게 적힌 이름이 있으면 거기에 덧붙인다.
+  const name = Object.keys(env).find(key => /^node_options$/i.test(key)) ?? 'NODE_OPTIONS';
+  return { ...env, [name]: [env[name], '--require ' + JSON.stringify(file.replaceAll('\\', '/'))].filter(Boolean).join(' ') };
+}
+
+/** 처음 만든 저장소를 따로 떠 두고, 다음부터는 같은 경로에 처음 상태로 되돌리는 함수를 준다. 기록과 지문에 절대 경로가 들어 있어 자리를 바꿀 수 없다. */
+export function restorer(base) {
+  const kept = new Map();
+  return (name, make) => {
+    if (!kept.has(name)) {
+      const ctx = make(), saved = fs.mkdtempSync(path.join(base, 'saved-' + name + '-')); // 뜨다가 실패한 사본과 섞이지 않게 매번 새 폴더에 뜬다.
+      fs.cpSync(ctx.root, path.join(saved, 'root'), { recursive: true });
+      fs.cpSync(ctx.root + '.worktrees', path.join(saved, 'worktrees'), { recursive: true });
+      kept.set(name, { ctx, saved });
+      return ctx; // 처음에는 방금 만든 상태를 그대로 쓴다.
+    }
+    const { ctx, saved } = kept.get(name);
+    for (const [from, to] of [['root', ctx.root], ['worktrees', ctx.root + '.worktrees']]) {
+      assert(to.startsWith(base + path.sep));
+      fs.rmSync(to, { recursive: true, force: true, maxRetries: 3 });
+      fs.cpSync(path.join(saved, from), to, { recursive: true });
+    }
+    return ctx;
+  };
+}
 
 // 시험 파일마다 전용 임시 폴더와 Git 설정, 복원용 사본을 만든다. 파일 사이에는 변경 가능한 상태를 공유하지 않는다.
 function workspace(kind) {
   const base = ownedTemp(path.join(temp, 'grill-wt-' + kind + '-'));
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)));
+  const env = consoleEnv(Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key))), base);
   env.GIT_CONFIG_NOSYSTEM = '1';
   env.GIT_CONFIG_GLOBAL = path.join(base, 'global.gitconfig');
   put(env.GIT_CONFIG_GLOBAL, '[init]\n\tdefaultBranch = main\n[user]\n\tname = fixture\n\temail = fixture@example.invalid\n');
@@ -156,26 +196,8 @@ function workspace(kind) {
     send('promote', { ...apply, approval: { evidence: '시험용 반영 승인', checkedAt: verifiedAt, fingerprint } }, 'promoted');
   }
 
-  // 반영까지 마친 저장소를 한 번 만들고, 검사마다 같은 경로에 처음 상태로 되돌린다. 제거는 되돌릴 수 없기 때문이다.
-  const kept = new Map();
-  function restored(name, make) {
-    if (!kept.has(name)) {
-      const ctx = make(), saved = path.join(base, 'saved-' + name);
-      fs.cpSync(ctx.root, path.join(saved, 'root'), { recursive: true });
-      fs.cpSync(ctx.root + '.worktrees', path.join(saved, 'worktrees'), { recursive: true });
-      kept.set(name, { ctx, saved });
-      return ctx; // 처음에는 방금 만든 상태를 그대로 쓴다.
-    }
-    const { ctx, saved } = kept.get(name);
-    for (const [from, to] of [['root', ctx.root], ['worktrees', ctx.root + '.worktrees']]) {
-      assert(to.startsWith(base + path.sep));
-      fs.rmSync(to, { recursive: true, force: true, maxRetries: 3 });
-      fs.cpSync(path.join(saved, from), to, { recursive: true });
-    }
-    return ctx;
-  }
-
-  return { base, env, run, git, cli, setup, proof, promote, restored };
+  // 반영까지 마친 저장소를 한 번 만들고, 검사마다 처음 상태로 되돌린다. 제거는 되돌릴 수 없기 때문이다.
+  return { base, env, run, git, cli, setup, proof, promote, restored: restorer(base) };
 }
 
 export function cleanupFixture() {
@@ -240,7 +262,7 @@ export function cleanupFixture() {
   const evidence = '시험용 정리 표에서 사용자가 고름';
   const approval = { evidence, checkedAt: '2026-12-18T11:00:00+09:00' };
   const query = ctx => cli(['preview', ctx.root], 'listed');
-  const rowOf = (ctx, role) => query(ctx).rows.find(row => row.role === role);
+  const rowOf = (ctx, role, table = query(ctx)) => table.rows.find(row => row.role === role);
   const registry = ctx => json(path.join(control(ctx.root), 'registry.json'));
   const stateOf = (ctx, role) => registry(ctx).batches[0].spaces.find(space => space.role === role).state;
   const listed = (ctx, dir) => git(ctx.root, 'worktree', 'list', '--porcelain').replaceAll('\\', '/').includes('worktree ' + dir.replaceAll('\\', '/'));
@@ -248,9 +270,9 @@ export function cleanupFixture() {
   const gone = (ctx, dir) => !fs.existsSync(dir) && !listed(ctx, dir);
   const branchOid = (ctx, name) => git(ctx.root, 'rev-parse', 'refs/heads/' + name);
 
-  /** 지금 표에서 고른 공간의 요청 파일이다. change는 항목을 바꿔 잘못된 승인을 만든다. */
-  function ask(ctx, roles, change = item => item) {
-    const { rootId, rows } = query(ctx), file = path.join(base, id() + '.json');
+  /** 지금 표에서 고른 공간의 요청 파일이다. change는 항목을 바꿔 잘못된 승인을 만든다. 그 사이 바뀐 것이 없으면 이미 읽은 표(table)를 준다. */
+  function ask(ctx, roles, change = item => item, table = query(ctx)) {
+    const { rootId, rows } = table, file = path.join(base, id() + '.json');
     const items = roles.map(role => rows.find(row => row.role === role))
       .map(({ batchId, workspaceId, path: at, snapshotHash }, index) => change({ batchId, workspaceId, path: at, snapshotHash, approval }, roles[index]));
     put(file, JSON.stringify({ version: 1, operationId: id(), rootId, items }));
@@ -369,9 +391,9 @@ export function releaseFixture() {
   const query = (ctx, expect = 'ready') => ctx.send('release', { operationId: id(), rootId: registry(ctx).rootId, batchId: ctx.batchId, approval: null }, expect);
   const codes = out => out.reasons.map(({ code }) => code);
 
-  /** 지금 확인 결과를 승인한 요청 파일이다. */
-  function ask(ctx, change = {}) {
-    const { release: { fingerprint } } = query(ctx), file = path.join(base, id() + '.json');
+  /** 지금 확인 결과를 승인한 요청 파일이다. 그 사이 바뀐 것이 없으면 이미 읽은 결과(shown)를 준다. */
+  function ask(ctx, change = {}, shown = query(ctx)) {
+    const { release: { fingerprint } } = shown, file = path.join(base, id() + '.json');
     put(file, JSON.stringify({ version: 1, operationId: id(), rootId: registry(ctx).rootId, batchId: ctx.batchId,
       approval: { evidence, fingerprint, checkedAt: '2026-12-18T11:00:00+09:00', ...change } }));
     return file;

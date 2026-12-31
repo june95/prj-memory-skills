@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ownedTemp } from './helpers/owned-temp.mjs';
+import { consoleEnv } from './helpers/worktree-lifecycle.mjs';
 
 // 검증된 커밋의 통합(worktrees.md의 Integration) 회귀. 모든 자료는 OS 임시 폴더의 격리 저장소에서만 만든다.
 // 시나리오마다 저장소가 따로라 동시에 실행한다. 그래서 git과 도우미는 모두 기다리지 않는 호출로 부른다.
@@ -626,7 +627,7 @@ describe('integrate', { concurrency }, () => {
     put(nameless, '[init]\n\tdefaultBranch = main\n[user]\n\tuseConfigOnly = true\n');
     const runner = path.join(base, 'runner.mjs');
     put(runner, runnerSource);
-    fx = { base, env: isolatedEnv(globalConfig), nameless: isolatedEnv(nameless), requests: path.join(base, 'requests'), runner, counter: 0 };
+    fx = { base, plain: isolatedEnv(globalConfig), env: consoleEnv(isolatedEnv(globalConfig), base), nameless: consoleEnv(isolatedEnv(nameless), base), requests: path.join(base, 'requests'), runner, counter: 0 };
     fs.mkdirSync(fx.requests);
   });
 
@@ -3194,8 +3195,9 @@ describe('integrate', { concurrency }, () => {
     const k = await complete(ctx, 'K');
 
     // 요청 한 번에 D는 시간 제한으로, K는 읽을 수 없는 커밋으로 멈추고 독립 결과 F는 후보가 된다. 끝난 뒤 잠금과 Git이 남지 않는다.
+    // 제한에 걸린 Git이 실제로 끝나는지 보므로 제품이 원래 부르는 방식(plain)으로 실행한다.
     const restore = await hideTree(project, k);
-    const limited = await integrateWith(ctx, startRequest(), { mergeLimit: 3000 });
+    const limited = await integrateWith(ctx, startRequest(), { mergeLimit: 3000, env: fx.plain });
     restore();
     const first = candidateOf(limited, 'F');
     assert.deepEqual([stateOf(limited, 'D'), stateOf(limited, 'K'), reasonOf(limited, 'K').values], [['held', 'merge-timeout'], ['queued', 'git-error'], [k]],

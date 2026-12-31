@@ -7,7 +7,7 @@ import { cleanupFixture } from './helpers/worktree-lifecycle.mjs';
 
 const {
   read, put, json, hash, id, helper, key, planId, phaseId, taskId, taskDir, control, taskText,
-  base, git, cli, setup, integrate, finished, promoted, twice, approval, rowOf, registry, stateOf,
+  base, git, cli, setup, integrate, finished, promoted, twice, approval, query, rowOf, registry, stateOf,
   alive, gone, branchOid, ask, remove, tasksOf, states, during, crash, historyOf,
 } = cleanupFixture();
 
@@ -106,7 +106,7 @@ test('a request rebuilt in another order is the same request', () => {
 });
 
 test('a later branch change is told when a removal cannot be confirmed', () => {
-  const ctx = promoted(), file = ask(ctx, ['worker']), { branch } = rowOf(ctx, 'worker');
+  const ctx = promoted(), table = query(ctx), file = ask(ctx, ['worker'], undefined, table), { branch } = rowOf(ctx, 'worker', table);
   during(ctx, file, 'git-done', "run(root, 'branch', '-D', " + JSON.stringify(branch) + ');');
   assert.deepEqual(states(remove(ctx, file, 'partial')), [['worker', 'unknown', ['unconfirmed', 'branch-changed']]]);
 });
@@ -228,8 +228,8 @@ test('an integration space that is needed again is made again from its branch', 
 
 test('a no-code task still counts as finished after its workspace is gone', () => {
   const ctx = finished({ code: false });
-  const before = cli(['progress', ctx.root, planId], 'listed'), { branch } = rowOf(ctx, 'worker');
-  remove(ctx, ask(ctx, ['worker'], item => ({ ...item, approval: null })), 'removed');
+  const before = cli(['progress', ctx.root, planId], 'listed'), table = query(ctx), { branch } = rowOf(ctx, 'worker', table);
+  remove(ctx, ask(ctx, ['worker'], item => ({ ...item, approval: null }), table), 'removed');
   const after = cli(['progress', ctx.root, planId], 'listed');
   assert.deepEqual([after.plan, tasksOf(after)], [before.plan, tasksOf(before)]);
   // 남겨 둔 브랜치를 사용자가 나중에 지워도 끝난 작업이다.

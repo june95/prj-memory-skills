@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ownedTemp } from './helpers/owned-temp.mjs';
+import { consoleEnv, restorer, shareConsole } from './helpers/worktree-lifecycle.mjs';
 
 // 완료 결과 기록(worktrees.md의 Result) 회귀. 모든 자료는 OS 임시 폴더의 격리 저장소에서만 만든다.
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -139,11 +140,12 @@ before(() => {
   const base = fs.realpathSync.native(ownedTemp(path.join(parent, 'grill-worktree-completion-')));
   const globalConfig = path.join(base, 'global.gitconfig');
   put(globalConfig, '');
-  const env = isolatedEnv(globalConfig);
+  const env = consoleEnv(isolatedEnv(globalConfig), base);
+  if (process.platform === 'win32') shareConsole();
   // 같은 프로세스에서 부르는 도우미도 사용자 Git 설정을 읽지 않게 한다(이 테스트 프로세스 전용).
   for (const name of Object.keys(process.env)) if (/^GIT_/i.test(name)) delete process.env[name];
   Object.assign(process.env, { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: globalConfig });
-  fx = { base, env, git: makeGit(env), requests: path.join(base, 'requests'), counter: 0 };
+  fx = { base, env, git: makeGit(env), requests: path.join(base, 'requests'), counter: 0, restored: restorer(base) };
   fs.mkdirSync(fx.requests);
 });
 
@@ -179,8 +181,11 @@ function newProject(baseTask = null) {
   return dir;
 }
 
-/** 제안 → 승인한 배정 → 준비까지 한다. root면 첫 공간을 루트가 맡는다. prepare는 제안 전에 루트 기록을 바꾼다. */
-function setup({ root = false, baseTask = null, prepare } = {}) {
+/** 제안 → 승인한 배정 → 준비까지 한 저장소다. 입력을 바꾸지 않은 준비는 한 번만 하고, 검사마다 그 처음 상태로 되돌린다. */
+const setup = options => options ? prepared(options) : fx.restored('default', () => prepared({}));
+
+/** 새 저장소에서 제안 → 승인한 배정 → 준비까지 한다. root면 첫 공간을 루트가 맡는다. prepare는 제안 전에 루트 기록을 바꾼다. */
+function prepared({ root = false, baseTask = null, prepare }) {
   const project = newProject(baseTask);
   prepare?.(project);
   const batchId = id();
@@ -202,12 +207,12 @@ function setup({ root = false, baseTask = null, prepare } = {}) {
   const approved = { ...request, approval: { evidence: '사용자: 전체 표와 지문을 보고 승인함', fingerprint: checked.result.fingerprint,
     checkedAt: '2026-12-18T09:00:00+09:00' } };
   assert.equal(assign(['assign', project, requestFile(approved)]).result.status, 'reserved');
-  const prepared = provision(['provision', project, requestFile({ version: 1, operationId: id(), batchId, fingerprint: checked.result.fingerprint })]);
-  assert.equal(prepared.result.status, 'prepared', JSON.stringify(prepared.result));
+  const provided = provision(['provision', project, requestFile({ version: 1, operationId: id(), batchId, fingerprint: checked.result.fingerprint })]);
+  assert.equal(provided.result.status, 'prepared', JSON.stringify(provided.result));
   const registry = JSON.parse(fs.readFileSync(path.join(project, '.memory', 'worktrees', 'registry.json'), 'utf8'));
   const stored = registry.batches.find(batch => batch.batchId === batchId);
   const spaceOf = name => stored.spaces.find(space => space.tasks.some(task => sameKey(task.key, T[name].key)));
-  return { project, batchId, rootId, spaceOf, integration: stored.spaces.at(-1).path };
+  return { root: project, project, batchId, rootId, spaceOf, integration: stored.spaces.at(-1).path };
 }
 
 const sameKey = (a, b) => a.planId === b.planId && a.phaseId === b.phaseId && a.taskId === b.taskId;
