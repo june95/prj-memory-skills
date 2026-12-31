@@ -1159,17 +1159,17 @@ export function checkGitCases({ commitCheckText, resumeText } = {}) {
   return out;
 }
 
-/** 전체 검사가 실행하는 회귀다. tests/의 다른 시험 파일은 manualSuites에 이유와 함께 있어야 한다. */
+/** 전체 검사가 실행하는 회귀다. 묶음마다 적힌 순서대로 시작한다. tests/의 다른 시험 파일은 manualSuites에 이유와 함께 있어야 한다. */
 export const regressionSuites = ['validate-skills', 'build-skills', 'repository-skills', 'skills-install', 'skill-routing',
   // 시험이 만든 임시 폴더의 기록과 정리다.
   'owned-temp',
   // 스킬 검사기의 오프라인 회귀(가짜 원격·OS 응답)다.
   'skill-audit-core', 'skill-audit-rules', 'skill-audit-github', 'skill-audit-installed', 'skill-audit-windows', 'skill-audit-delivery',
   // 병렬 작업의 단계별 회귀와 전체 흐름이다. 임시 저장소에서만 워크트리를 만든다.
-  'worktree-identity', 'worktree-writes', 'worktree-proposal', 'worktree-assignment', 'worktree-provision', 'worktree-resume',
-  'worktree-completion', 'worktree-sync', 'worktree-integration', 'worktree-promotion', 'worktree-progress', 'worktree-preview',
-  'worktree-cleanup', 'worktree-cleanup-recovery', 'worktree-cleanup-records',
-  'worktree-release', 'worktree-release-recovery', 'worktree-flow'];
+  // 긴 시험이 마지막에 혼자 남지 않도록 오래 걸리는 것부터 적는다(2026-12-31 상한 8 실측). 자리가 틀려도 시작 순서만 달라진다.
+  'worktree-integration', 'worktree-completion', 'worktree-provision', 'worktree-sync', 'worktree-identity', 'worktree-release-recovery',
+  'worktree-cleanup-records', 'worktree-cleanup', 'worktree-assignment', 'worktree-release', 'worktree-cleanup-recovery', 'worktree-preview',
+  'worktree-promotion', 'worktree-progress', 'worktree-resume', 'worktree-flow', 'worktree-writes', 'worktree-proposal'];
 /**
  * 따로 실행하는 시험이다. behavior-eval은 요청할 때만 쓰는 행동 평가 도구의 하네스이고,
  * release-tester-manual은 비공개 저장소의 수동 검증 예시만 확인한다. 둘 다 모델과 네트워크를 쓰지 않는다.
@@ -1218,24 +1218,64 @@ function availableResources() {
 /** 파일마다 별도 Git·Node 프로세스와 임시 폴더를 쓴다. 자원 정보가 불충분하면 한 파일씩 실행한다. */
 function concurrency(probe) {
   try {
-    const { cpus, idle, memory, storage } = probe();
-    if (!Number.isInteger(cpus) || cpus < 1 || !Number.isFinite(idle) || idle <= 0.25 || idle > 1 ||
-        !Number.isFinite(memory) || !Number.isFinite(storage)) return 1;
-    // CPU는 절반까지만, 메모리와 임시 공간은 각각 1 GiB를 남기고 파일당 512 MiB를 잡는다.
-    const slots = Math.floor(Math.min(memory, storage) / (512 * 1024 ** 2)) - 2;
+    // 잠깐 튄 값 하나가 긴 묶음 전체의 실행 수를 정하지 않도록 다섯 번 읽는다.
+    const readings = Array.from({ length: 5 }, () => probe());
+    if (readings.some(({ cpus, memory, storage }) =>
+      !Number.isInteger(cpus) || cpus < 1 || !Number.isFinite(memory) || !Number.isFinite(storage))) return 1;
+    // CPU 유휴는 중앙값이다. 0~1을 벗어난 값은 여유가 없는 것으로 센다.
+    const idle = readings.map(({ idle }) => idle >= 0 && idle <= 1 ? idle : 0).sort((a, b) => a - b)[2];
+    if (idle <= 0.25) return 1;
+    // 나머지는 가장 적은 값이다. CPU는 절반까지만, 메모리와 임시 공간은 각각 1 GiB를 남기고 파일당 512 MiB를 잡는다.
+    const lowest = key => Math.min(...readings.map(reading => reading[key]));
+    const cpus = lowest('cpus'), slots = Math.floor(Math.min(lowest('memory'), lowest('storage')) / (512 * 1024 ** 2)) - 2;
     return Math.max(1, Math.min(8, Math.floor(cpus / 2), Math.floor(cpus * idle), slots));
   } catch {
     return 1;
   }
 }
 
-/** 실제 설치와 워크트리 시험은 별도 묶음이다. probe와 launch는 회귀 시험에서만 교체한다. */
-export function runGroup(group, { probe = availableResources, launch = spawnSync } = {}) {
+/** 묶음의 시험이 모두 통과했을 때의 종료 코드다. node는 아무것도 실행하지 못해도 0으로 끝날 수 있어 0은 성공으로 보지 않는다. */
+export const allPassed = 100;
+
+/**
+ * 묶음의 시험 파일을 실행하는 자식 프로세스의 코드다. runGroup이 표준 입력으로 넘긴다.
+ * node --test는 넘긴 경로를 글롭으로 읽어 경로순으로 시작하고, 찾지 못한 파일을 알리지 않는다.
+ * run은 목록을 그대로 받아 적힌 순서대로 시작하고, 없는 파일을 실패로 남긴다. 글자로 바꿔 넘기므로 이 함수 밖의 이름은 쓸 수 없다.
+ */
+function runFiles({ allPassed, root, nodeOptions }) {
+  const [fs, { run }, { spec: Spec, tap }] = ['node:fs', 'node:test', 'node:test/reporters'].map(name => process.getBuiltinModule(name));
+  const [limit, ...files] = process.argv.slice(2);
+  process.exitCode = 1;
+  // Windows는 작업 폴더 이름 끝의 점과 공백을 지운다. 그러면 시험이 이름이 비슷한 다른 폴더에서 읽고 쓴다.
+  const [here, there] = ['.', root].map(folder => fs.statSync(folder, { bigint: true }));
+  if (here.dev !== there.dev || here.ino !== there.ino) return console.error('저장소를 작업 폴더로 쓸 수 없어 시험을 실행하지 않습니다: ' + root);
+  if (nodeOptions !== undefined) process.env.NODE_OPTIONS = nodeOptions;
+  // 시간 초과나 중단 신호를 받으면 실행 중인 시험 파일도 멈춘다. run은 신호를 스스로 처리하지 않아 시험 파일이 남는다.
+  const stop = new AbortController();
+  for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => { stop.abort(); process.exit(1); });
+  // 합계(file이 없는 요약)가 성공이고, 끝난 시험과 describe, 파일 가운데 통과하지 못한 것이 없어야 성공이다. 건너뛴 것과 todo는 뺀다.
+  // Node 22와 24의 합계에는 describe 자체의 실패가 빠진다. todo 시험이 실패한 파일의 비정상 종료는 모든 버전의 합계와 test:fail에 빠진다.
+  let failed = false;
+  run({ files, concurrency: Number(limit), signal: stop.signal })
+    .on('test:complete', ({ details, skip, todo }) => { failed ||= !details.passed && skip === undefined && todo === undefined; })
+    .on('test:summary', ({ file, success }) => { if (!file) process.exitCode = success && !failed ? allPassed : 1; })
+    // node --test의 기본 형식이다. Node 22에서 터미널이 아닐 때만 tap이다.
+    .compose(process.stdout.isTTY || Number(process.versions.node.split('.')[0]) > 22 ? new Spec() : tap)
+    .pipe(process.stdout);
+}
+
+/** 실제 설치와 워크트리 시험은 별도 묶음이다. 모두 통과하면 status가 allPassed다. probe와 launch, root는 회귀 시험에서만 교체한다. */
+export function runGroup(group, { probe = availableResources, launch = spawnSync, root = projectRoot } = {}) {
   if (!group.length) throw new Error('빈 시험 묶음은 실행할 수 없습니다.');
+  const repeated = group.filter((name, index) => group.indexOf(name) !== index);
+  if (repeated.length) throw new Error('묶음에 두 번 적힌 시험이 있습니다: ' + repeated.join(', '));
   const limit = Math.min(group.length, concurrency(probe));
-  return launch(process.execPath, ['--test', '--test-concurrency=' + limit,
-    ...group.map(name => path.join(projectRoot, 'tests', name + '.test.mjs'))],
-    { cwd: projectRoot, stdio: ['ignore', 'inherit', 'inherit'], timeout: suiteTimeout });
+  return launch(process.execPath, ['-', String(limit), ...group.map(name => path.join(root, 'tests', name + '.test.mjs'))],
+    // 다른 시험 안에서 실행하면 Node가 넣은 NODE_TEST_CONTEXT 때문에 run이 파일을 하나도 실행하지 않고 성공한다.
+    // NODE_OPTIONS의 이름 거르기도 파일을 통째로 건너뛰게 한다. 그래서 이 프로세스에서는 빼고 시험 파일에만 넘긴다.
+    { cwd: root, env: { ...process.env, NODE_TEST_CONTEXT: undefined, NODE_OPTIONS: undefined },
+      input: '(' + runFiles + ')(' + JSON.stringify({ allPassed, root, nodeOptions: process.env.NODE_OPTIONS }) + ')',
+      stdio: ['pipe', 'inherit', 'inherit'], timeout: suiteTimeout });
 }
 
 /** 앞 묶음이 실패해도 뒤 묶음을 실행해 모든 실패를 한 번에 보여 준다. 시간 초과와 신호 종료도 실패다. 모두 성공했을 때만 true다. */
@@ -1254,7 +1294,7 @@ export function runSuites(groups = suiteGroups, run = runGroup) {
   for (const group of groups) {
     try {
       const suite = run(group);
-      if (suite.status === 0 && !suite.error && !suite.signal) continue;
+      if (suite.status === allPassed && !suite.error && !suite.signal) continue;
       console.error(suite.error?.message || '회귀 검사 실패');
     } catch (error) {
       console.error(error?.message || '회귀 검사 시작 실패');

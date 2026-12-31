@@ -5,11 +5,12 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { stripVTControlCharacters } from 'node:util';
 import {
   collectDocuments, readFences, checkLinks, checkTaskMessages, checkExamples, checkSkillFrontmatter, checkHtmlIds,
   identifyMessage, decodeIgnoreOutput, cleanupGitDirectory, createGitFixture, checkGitCases, extractSecretScanCommand, runSecretScanCheck,
   extractMarkdownAnchors, extractTaskTemplateContract, checkMemoryExamples, checkOfflineHtmlResources,
-  main, manualSuites, regressionSuites, runGroup, runSuites, suiteGroups, suiteListIssues
+  allPassed, main, manualSuites, regressionSuites, runGroup, runSuites, suiteGroups, suiteListIssues
 } from '../scripts/validate-skills.mjs';
 import { listFolder, ownedTemp } from './helpers/owned-temp.mjs';
 import './helpers/record-temps.mjs';
@@ -1100,6 +1101,8 @@ test('the worktree commands in the guide select all and only the requested suite
   }
 });
 
+const suiteFiles = group => group.map(name => path.join(import.meta.dirname, name + '.test.mjs'));
+
 test('the two regression groups run each file once even with one slot and reject invalid schedules', t => {
   t.mock.method(console, 'error', () => {});
   const [general, worktrees] = suiteGroups;
@@ -1113,23 +1116,26 @@ test('the two regression groups run each file once even with one slot and reject
     [general, []],
   ]) {
     let calls = 0;
-    assert.equal(runSuites(groups, () => { calls++; return { status: 0 }; }), false);
+    assert.equal(runSuites(groups, () => { calls++; return { status: allPassed }; }), false);
     assert.equal(calls, 0);
   }
   assert.throws(() => runGroup([]), /빈 시험 묶음/);
+  const never = () => assert.fail('거절할 묶음을 시작했다.');
+  assert.throws(() => runGroup([...worktrees, worktrees[1]], { probe: never, launch: never }), new RegExp('두 번 적힌 시험이 있습니다: ' + worktrees[1] + '$'));
   const seen = [];
   let probes = 0;
   const probe = () => { probes++; throw new Error('statfs unavailable'); };
   const launch = (executable, args, options) => {
     assert.equal(executable, process.execPath);
-    assert.deepEqual(args.slice(0, 2), ['--test', '--test-concurrency=1']);
+    assert.deepEqual(args.slice(0, 2), ['-', '1']);
+    assert.equal(options.cwd, path.dirname(import.meta.dirname));
     assert.equal(options.timeout, 4 * 60 * 60 * 1000);
     seen.push(args.slice(2));
-    return { status: 0 };
+    return { status: allPassed };
   };
   assert.equal(runSuites(suiteGroups, group => runGroup(group, { probe, launch })), true);
   assert.equal(probes, 2);
-  assert.deepEqual(seen, suiteGroups.map(group => group.map(name => path.join(import.meta.dirname, name + '.test.mjs'))));
+  assert.deepEqual(seen, suiteGroups.map(suiteFiles));
 });
 
 test('group concurrency respects CPU load, memory, temporary space and the number of files', () => {
@@ -1137,24 +1143,201 @@ test('group concurrency respects CPU load, memory, temporary space and the numbe
   const available = { cpus: 16, idle: 1, memory: 8 * GiB, storage: 20 * GiB };
   const slots = (changes, group = suiteGroups[1]) => runGroup(group, {
     probe: () => ({ ...available, ...changes }),
-    launch: (_, args) => args[1],
+    launch: (_, args) => {
+      assert.deepEqual(args.slice(2), suiteFiles(group));
+      return Number(args[1]);
+    },
   });
   for (const [change, limit] of [
     [{}, 8], [{ cpus: 128 }, 8], [{ cpus: 6 }, 3], [{ cpus: 1 }, 1],
     [{ memory: 2 * GiB }, 2], [{ storage: 3 * GiB }, 4], [{ idle: 0.1 }, 1],
     [{ memory: 0 }, 1], [{ idle: 0.25 }, 1], [{ idle: 1.1 }, 1], [{ idle: 0.4 }, 6], [{ storage: 0 }, 1], [{ idle: NaN }, 1],
     ...Object.keys(available).map(key => [{ [key]: undefined }, 1]),
-  ]) assert.equal(slots(change), '--test-concurrency=' + limit);
-  assert.equal(slots({}, ['worktree-resume']), '--test-concurrency=1');
+  ]) assert.equal(slots(change), limit);
+  assert.equal(slots({}, ['worktree-resume']), 1);
+});
+
+test('a brief wrong resource reading does not decide the concurrency of a whole group', () => {
+  const GiB = 1024 ** 3;
+  const slots = readings => {
+    let index = 0;
+    return runGroup(suiteGroups[1], {
+      probe: () => {
+        const change = readings[index++];
+        if (change instanceof Error) throw change;
+        return { cpus: 16, idle: 0.9, memory: 8 * GiB, storage: 20 * GiB, ...change };
+      },
+      launch: (_, args) => Number(args[1]),
+    });
+  };
+  for (const idle of [0, 0.1, -0.2, 1.5, NaN, undefined]) {
+    const bad = { idle };
+    assert.equal(slots([bad]), 8);
+    assert.equal(slots([{}, bad, {}, bad]), 8);
+    // 절반을 넘으면 실제로 바쁘거나 판단할 수 없는 상태다.
+    assert.equal(slots([bad, {}, bad, {}, bad]), 1);
+    assert.equal(slots([bad, bad, {}, bad, {}]), 1);
+  }
+  // 메모리, 임시 공간, CPU 수는 한 번이라도 모자라면 그 값을 따르고, 하나라도 알 수 없는 값이면 한 파일씩 실행한다.
+  for (const key of ['memory', 'storage']) {
+    assert.equal(slots([{}, {}, { [key]: 2.5 * GiB }]), 3);
+    for (const unknown of [NaN, Infinity, undefined]) assert.equal(slots([{}, {}, {}, { [key]: unknown }]), 1);
+  }
+  assert.equal(slots([{}, { cpus: 6 }]), 3);
+  for (const unknown of [NaN, Infinity, undefined, 16.5, 0]) assert.equal(slots([{}, { cpus: unknown }]), 1);
+  assert.equal(slots([{}, {}, {}, {}, new Error('statfs unavailable')]), 1);
+});
+
+const oneAtATime = () => { throw new Error('one at a time'); };
+/**
+ * 가짜 시험을 실제로 실행한다. 출력만 붙잡고, 멈추면 60초 뒤에 끝낸다.
+ * 실행하는 사람의 NODE_OPTIONS는 빼고 nodeOptions만 넘긴다. 그대로 두면 그 안의 이름 거르기가 가짜 시험도 건너뛴다.
+ * 그 밖에 준 값은 자식 프로세스의 실행 옵션을 덮어쓴다.
+ */
+function realRun(group, root, { nodeOptions, probe = oneAtATime, ...change } = {}) {
+  const own = process.env.NODE_OPTIONS;
+  const use = value => { if (value === undefined) delete process.env.NODE_OPTIONS; else process.env.NODE_OPTIONS = value; };
+  use(nodeOptions);
+  try {
+    return runGroup(group, { root, probe, launch: (command, args, options) => spawnSync(command, args,
+      { ...options, stdio: [options.stdio[0], 'pipe', 'pipe'], encoding: 'utf8', timeout: 60000, ...change }) });
+  } finally { use(own); }
+}
+const suiteHead = 'import test from "node:test";\nimport fs from "node:fs";\nimport path from "node:path";\n';
+
+test('a real run starts each listed file once in the listed order and fails when one is missing or fails', t => {
+  // 이름순과 다른 순서다.
+  const group = ['worktree-sync', 'worktree-flow', 'worktree-proposal', 'worktree-integration'];
+  // 시험은 저장소 루트에서 실행된다.
+  const suite = suiteHead + 'test("one", () => { if (fs.realpathSync.native(".") !== fs.realpathSync.native(path.dirname(import.meta.dirname))) throw new Error("cwd"); });\n' +
+    'fs.appendFileSync(path.join(import.meta.dirname, "started.txt"), path.basename(import.meta.filename, ".test.mjs") + "\\n");\n';
+  // 다른 시험 안에서 실행한 상태다. 실행기가 이 값을 그대로 넘기면 파일을 하나도 실행하지 않고 성공한다.
+  const context = process.env.NODE_TEST_CONTEXT;
+  process.env.NODE_TEST_CONTEXT = 'child-v8';
+  t.after(() => { if (context === undefined) delete process.env.NODE_TEST_CONTEXT; else process.env.NODE_TEST_CONTEXT = context; });
+  // 글롭으로 읽으면 [work]는 옆 폴더 w의 파일이, w*는 두 폴더의 파일이 맞는다. Windows 폴더 이름에는 *를 쓸 수 없다.
+  for (const folder of process.platform === 'win32' ? ['plain', '[work]'] : ['plain', '[work]', 'w*']) {
+    const parent = path.resolve(fixture(t, Object.fromEntries([folder, 'w'].flatMap(name =>
+      group.map(file => [name + '/tests/' + file + '.test.mjs', suite])))));
+    const root = path.join(parent, folder), log = path.join(root, 'tests/started.txt'), file = path.join(root, 'tests', group[1] + '.test.mjs');
+    const run = () => {
+      fs.rmSync(log, { force: true });
+      const { status, stdout, stderr } = realRun(group, root);
+      return { status, stdout: stripVTControlCharacters(stdout), output: stdout + stderr, started: fs.readFileSync(log, 'utf8').trim().split('\n') };
+    };
+    const passed = run();
+    assert.equal(passed.status, allPassed, passed.output);
+    assert.deepEqual(passed.started, group);
+    // 터미널이 아닌 곳의 기본 출력 형식이다. 결과는 표준 출력으로 나온다. Node 22는 tap, 그 뒤 버전은 spec이다.
+    assert.match(passed.stdout, Number(process.versions.node.split('.')[0]) > 22 ? /^ℹ tests 4$/m : /^# tests 4$/m);
+
+    fs.appendFileSync(file, 'test("two", () => { throw new Error("broken"); });\n');
+    const failed = run();
+    assert.equal(failed.status, 1, failed.output);
+    assert.deepEqual(failed.started, group);
+
+    fs.rmSync(file);
+    const missing = run();
+    assert.equal(missing.status, 1, missing.output);
+    assert.deepEqual(missing.started, group.toSpliced(1, 1));
+    assert(!fs.existsSync(path.join(parent, 'w/tests/started.txt')), '옆 폴더의 시험을 실행하면 안 된다.');
+  }
+});
+
+test('a real run starts no suite when its working folder is not the repository', t => {
+  const suite = suiteHead + 'test("one", () => {});\nfs.writeFileSync("ran.txt", "");\n', windows = process.platform === 'win32';
+  const parent = path.resolve(fixture(t, { 'w/tests/worktree-flow.test.mjs': suite, 'w./tests/worktree-flow.test.mjs': suite }));
+  const run = (name, change) => realRun(['worktree-flow'], path.join(parent, name), change);
+  // Windows는 작업 폴더 이름 끝의 점을 지운다. 저장소가 w.이면 옆 폴더 w에서 시작한다.
+  for (const [refused, { status, stdout, stderr }] of [[true, run('w', { cwd: parent })], [windows, run('w.')]]) {
+    assert.equal(status, refused ? 1 : allPassed, stdout + stderr);
+    assert.equal(/저장소를 작업 폴더로 쓸 수 없어/.test(stderr), refused, stderr);
+  }
+  assert.deepEqual(['.', 'w', 'w.'].map(name => fs.existsSync(path.join(parent, name, 'ran.txt'))), [false, false, !windows]);
+});
+
+test('a real run fails when anything but a skipped or todo test did not pass, whatever the total says', t => {
+  const hook = 'test.after(() => { throw new Error("cleanup"); });\ntest("one", () => {});\n';
+  const todo = 'test("later", { todo: true }, () => { throw new Error("later"); });\ntest("skipped", t => { t.skip(); throw new Error("skipped"); });\n';
+  for (const [suite, expected] of [[todo, allPassed], [hook, 1], ['test.describe("suite", () => {\n' + hook + '});\n', 1], [todo + 'test("one", () => { process.exitCode = 3; });\n', 1]]) {
+    const root = path.resolve(fixture(t, { 'tests/worktree-flow.test.mjs': suiteHead + suite, 'tests/worktree-sync.test.mjs': suiteHead + 'test("one", () => {});\n' }));
+    const { status, stdout } = realRun(['worktree-flow', 'worktree-sync'], root);
+    assert.equal(status, expected, stdout);
+  }
+});
+
+test('NODE_OPTIONS reaches the suite files and cannot make the runner skip them', t => {
+  // 실행기가 읽으면 표준 입력의 코드를 먼저 비우는 모듈과, 파일을 통째로 건너뛰게 하는 이름 거르기다.
+  // package.json이 없으면 Node 26은 네트워크 경로의 상위 폴더를 뒤지다 오류를 내고 모듈을 읽지 못한다.
+  const root = path.resolve(fixture(t, {
+    'package.json': '{}\n',
+    'drain.cjs': 'if (!process.env.NODE_TEST_CONTEXT) require("fs").readFileSync(0);\n',
+    'tests/worktree-flow.test.mjs': suiteHead + 'for (const name of ["broken", "fine"]) test(name, () => {\n' +
+      '  fs.appendFileSync(path.join(import.meta.dirname, "ran.txt"), name + "\\n");\n  if (name === "broken") throw new Error(name);\n});\n' }));
+  const { status, stdout, stderr } = realRun(['worktree-flow'], root, { nodeOptions: '--test-name-pattern=broken --require=./drain.cjs' });
+  assert.equal(status, 1, stdout + stderr);
+  assert.equal(fs.readFileSync(path.join(root, 'tests/ran.txt'), 'utf8'), 'broken\n');
+});
+
+test('a real run keeps exactly the chosen number of files running at once', t => {
+  const group = ['worktree-sync', 'worktree-flow', 'worktree-proposal'];
+  // +는 시작, -는 끝이다. 둘씩 실행하면 하나가 끝난 뒤에야 세 번째가 시작한다.
+  for (const [limit, orders] of [[1, ['+-+-+-']], [2, ['++-+--', '++--+-']], [3, ['+++---']]]) {
+    // limit개가 시작할 때까지 기다린 뒤 0.5초 더 실행한다.
+    // 시작과 끝은 다음 번호의 파일을 새로 만들어 남긴다. 여럿이 한 파일에 덧붙이면 네트워크 드라이브에서는 글자가 사라진다.
+    const suite = suiteHead + `const step = number => path.join(import.meta.dirname, 'step' + number), wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+function mark(kind) {
+  for (let number = 1; ; number++) {
+    try { return fs.writeFileSync(step(number), kind + path.basename(import.meta.filename), { flag: 'wx' }); }
+    catch (error) { if (error.code !== 'EEXIST') throw error; }
+  }
+}
+mark('+');
+test('one', async () => {
+  for (let i = 0; i < 200 && !fs.existsSync(step(${limit})); i++) await wait(100);
+  await wait(500);
+  mark('-');
+});
+`;
+    const root = path.resolve(fixture(t, Object.fromEntries(group.map(file => ['tests/' + file + '.test.mjs', suite]))));
+    const { status, stdout } = realRun(group, root, { probe: () => ({ cpus: 2 * limit, idle: 1, memory: 8 * 1024 ** 3, storage: 20 * 1024 ** 3 }) });
+    assert.equal(status, allPassed, stdout);
+    const steps = fs.readdirSync(path.join(root, 'tests')).filter(name => name.startsWith('step')).sort()
+      .map(name => fs.readFileSync(path.join(root, 'tests', name), 'utf8'));
+    assert(orders.includes(steps.map(step => step[0]).join('')), limit + ': ' + steps.join(' '));
+    // 세 파일은 한 번씩만 실행한다.
+    assert.equal(new Set(steps).size, 6, steps.join(' '));
+  }
+});
+
+test('stopping a real run fails it and also stops the suite that is still running', t => {
+  const size = file => fs.statSync(file).size;
+  for (const signal of ['SIGTERM', 'SIGINT']) {
+    // 자기를 실행한 프로세스에 신호를 보낸 뒤 30초 동안 계속 쓰는 시험이다. 시간 초과 때도 실행기는 SIGTERM을 받는다.
+    const root = path.resolve(fixture(t, { 'tests/worktree-flow.test.mjs': suiteHead + 'test("long", async () => {\n' +
+      '  for (let i = 0; i < 300; i++) {\n    fs.appendFileSync(path.join(import.meta.dirname, "alive.txt"), ".");\n' +
+      '    if (i === 0) process.kill(process.ppid, "' + signal + '");\n    await new Promise(resolve => setTimeout(resolve, 100));\n  }\n});\n' }));
+    const { status, stderr } = realRun(['worktree-flow'], root);
+    assert.equal(status, 1, stderr);
+    const alive = path.join(root, 'tests/alive.txt'), until = Date.now() + 10000;
+    let before;
+    do {
+      before = size(alive);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
+    } while (size(alive) !== before && Date.now() < until);
+    assert.equal(size(alive), before, '시험 파일이 계속 실행되고 있다.');
+  }
 });
 
 test('one failed suite group fails the whole validation and never skips the other group', t => {
-  const messages = t.mock.method(console, 'error', () => {}).mock, ok = { status: 0 };
+  const messages = t.mock.method(console, 'error', () => {}).mock, ok = { status: allPassed };
   const outcomes = [
     [[ok, ok], true], [[{ status: 1 }, ok], false], [[ok, { status: 1 }], false],
+    // 코드를 받지 못해 아무것도 실행하지 않은 node는 0으로 끝난다.
+    [[{ status: 0 }, ok], false], [[ok, { status: 0 }], false],
     // 신호로 끝나면 status가 null이고, 시간 초과나 시작 실패는 error가 있다.
     [[{ status: null, signal: 'SIGTERM' }, ok], false], [[{ status: null, error: new Error('timed out') }, ok], false],
-    [[{ status: 0, signal: 'SIGTERM' }, ok], false],
+    [[{ status: allPassed, signal: 'SIGTERM' }, ok], false],
   ];
   for (const [results, expected] of outcomes) {
     const ran = [], before = messages.callCount();

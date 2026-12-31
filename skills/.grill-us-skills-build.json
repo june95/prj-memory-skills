@@ -493,6 +493,6 @@
     "prj-skill-audit/references/audit-github.mjs": "1dbbd3e9a03740c8ef5f53a668d6192f38e9333ecc54badbab238a5b7efbb4f3",
     "prj-skill-audit/references/audit-installed.mjs": "8d7dd948e2e756f0fd931ecf1d661c3e4878bd161dcab790d2aaa71cfa907117",
     "prj-skill-audit/references/audit-windows.mjs": "f28ceeb426ecc065651d7d7160941456bb00b0ac3bd41115276318f454e712b8",
-    "build.json": "8442647848db5ed060d0f61ef01fd82020b6b52d5d982a4651d8e244232a8095"
+    "build.json": "286ed8b020d2f20b20062c59a33cf886f3e454e8a88feaf9ed5f1ac9875f53ec"
   }
 }
