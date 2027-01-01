@@ -4,31 +4,55 @@
 
 ## Command and Targets
 
-저장소 root에서 `node scripts/validate-skills.mjs`를 실행한다. 전체 검사는 Node.js 22.20.0 이상과 Git·네트워크가 필요하다. 실제 설치 시험이 Git에서 제외된 `dist/grill-us-skills`를 읽으므로 먼저 `node scripts/build-skills.mjs`로 지금 원본의 로컬 배포본을 만든다. `validate-skills`, `build-skills`, `repository-skills`, `skills-install`, `skill-routing` 다섯 suite와 시험이 만든 임시 폴더의 정리를 확인하는 `owned-temp`, 스킬 검사 suite 여섯 개(`skill-audit-core`, `skill-audit-rules`, `skill-audit-github`, `skill-audit-installed`, `skill-audit-windows`, `skill-audit-delivery`), 병렬 작업 suite(`tests/worktree-*.test.mjs`)를 실행하며 격리 npx 환경에 skills CLI1.7.4를 내려받아 실제 검색·설치·제거를 확인한다. 스킬 검사 suite는 네트워크와 실제 Windows 흔적 조회 없이 실행된다. 병렬 작업 suite는 OS 임시 폴더의 Git 저장소에서만 작업 공간을 만들고, 사용자 승인과 세션을 요청 파일과 별도 프로세스로 대신한다. 실행 전에 `tests/`의 시험 파일과 실행 목록을 대조해 빠지거나 두 번 적힌 파일이 있으면 실패한다. 따로 실행하는 `behavior-eval`과 `release-tester-manual`도 목록에 적는다. CI 설치는 요구하지 않는다. Native 모델 호출은 이 명령에 포함하지 않고 별도로 검증한다.
+저장소 root에서 `node scripts/validate-skills.mjs`를 실행한다. 전체 검사는 Node.js 22.20.0 이상과 Git·네트워크가 필요하다. 실제 설치 시험이 Git에서 제외된 `dist/grill-us-skills`를 읽으므로 먼저 `node scripts/build-skills.mjs`로 지금 원본의 로컬 배포본을 만든다. `validate-skills`, `build-skills`, `repository-skills`, `skills-install`, `skill-routing` 다섯 suite와 시험이 만든 임시 폴더의 정리를 확인하는 `owned-temp`, 스킬 검사 suite 여섯 개(`skill-audit-core`, `skill-audit-rules`, `skill-audit-github`, `skill-audit-installed`, `skill-audit-windows`, `skill-audit-delivery`), 병렬 작업 suite(`tests/worktree-*.test.mjs`)를 실행하며 격리 npx 환경에 skills CLI1.7.4를 내려받아 실제 검색·설치·제거를 확인한다. 스킬 검사 suite는 네트워크와 실제 Windows 흔적 조회 없이 실행된다. 병렬 작업 suite는 OS 임시 폴더의 Git 저장소에서만 작업 공간을 만들고, 사용자 승인과 세션을 요청 파일과 별도 프로세스로 대신한다. 실행 전에 `tests/`의 시험 파일과 실행 목록을 대조해 빠지거나 두 번 적힌 파일이 있으면 실패한다. 시험 이름이 폴더나 링크를 가리키거나 `tests/`를 읽을 수 없으면 시험을 시작하지 않는다. 따로 실행하는 `behavior-eval`과 `release-tester-manual`도 목록에 적는다. CI 설치는 요구하지 않는다. Native 모델 호출은 이 명령에 포함하지 않고 별도로 검증한다.
 
-정적 검증기 단위 회귀만은 `node --test tests/validate-skills.test.mjs`, 앞의 다섯 suite만은 `node --test tests/validate-skills.test.mjs tests/build-skills.test.mjs tests/repository-skills.test.mjs tests/skills-install.test.mjs tests/skill-routing.test.mjs`, 스킬 검사 suite만은 `node --test "tests/skill-audit-*.test.mjs"`, 병렬 작업 suite만은 `node --test "tests/worktree-*.test.mjs"`다. 공개 CLI에 옵션은 없고 export된 `main({root, runRegressionTests, suites})`의 root·suites 인자는 저장소 소유 테스트 fixture용이다. 설치 대상 사용자 프로젝트에 이 개발 검증 명령이나 도구 설치를 요구하지 않는다.
+일부 시험만 확인할 때는 [선별 실행](#선별-실행)을 따른다. 공개 CLI에 옵션은 없고 export된 `main({root, runRegressionTests, suites})`의 root·suites 인자는 저장소 소유 테스트 fixture용이다. 설치 대상 사용자 프로젝트에 이 개발 검증 명령이나 도구 설치를 요구하지 않는다.
 
 탐색 대상은 root AGENTS.md/README.md, examples·docs·packaging·.agents/skills·skills의 Markdown이다. `.memory`, `.codeburn`, node_modules, .git은 탐색하지 않는다. symlink를 따라 저장소 밖을 읽지 않으며 임시 Git·설치 실험은 검증기 소유 OS 임시 경로에서만 수행한다. 검사 자체는 원본 문서·사용자 index·설정을 수정하지 않는다. 배포 freshness와 소유권·변조·빈 디렉터리·링크 보호, source/public 일치와 LF/consumer checkout도 회귀로 확인한다.
 
+### 선별 실행
+
+시험을 일부만 확인할 때는 저장소 루트에서 이름을 골라 실행한다. 여러 개면 배열에 이어 적는다.
+
+~~~sh
+node --input-type=module -e "import { runSelected } from './scripts/validate-skills.mjs'; process.exitCode = runSelected(['worktree-resume'])"
+~~~
+
+| 확인할 범위 | 이름 |
+| --- | --- |
+| 정적 검증기의 단위 회귀 | `validate-skills` |
+| 기본 suite 다섯 개 | `validate-skills`, `build-skills`, `repository-skills`, `skills-install`, `skill-routing` |
+| 스킬 검사 | `skill-audit-*` |
+| 병렬 작업 | [워크트리 시험 선택](#워크트리-시험-선택)의 표 |
+
+- 이름: 전체 검사의 실행 목록이나 따로 실행하는 시험 목록에 적힌 이름이다. `tests/`와 `.test.mjs`는 빼고 적는다. 여러 파일을 고르는 이름은 `skill-audit-*`, `worktree-cleanup*`, `worktree-release*`, `worktree-*` 네 개뿐이다.
+- 시작 전 확인: 고른 이름이 없거나, 목록에 없거나, 겹치면 아무것도 실행하지 않는다. 두 목록과 `tests/`의 파일이 다르거나, 시험 이름이 폴더나 링크를 가리키거나, `tests/`를 읽을 수 없을 때도 같다. 원인을 출력하고 종료 코드 1로 끝나며 전체 검사로 넘어가지 않는다. 목록에 없는 이름은 적은 값을 출력하지 않고 몇 번째인지만 알린다.
+- 실행과 판정: 동시 실행 수, 실행 안내, 묶음 판정, 4시간 제한은 [전체 검사](#워크트리-시험-선택)와 같다. 일반 시험과 워크트리 시험을 함께 고르면 두 묶음으로 나눠 차례로 실행한다.
+- 결과: 고른 범위에만 적용하고 전체 검사 결과에 더하지 않는다.
+
+`node --test`로 직접 실행하면 위의 확인, 동시 실행 수 제한, 묶음 판정이 적용되지 않는다. Node는 `*`가 든 경로에 맞는 파일이 없으면 0건, 시험이 없는 파일이면 통과 1건으로 세고 종료 코드 0으로 끝난다. 그래서 출력의 시험 이름과 `tests`·`pass`·`skipped` 건수를 대상 파일과 대조한다. 동시에 실행할 파일 수는 `node --test --test-concurrency=2 <경로>`처럼 지정한다. 지정하지 않으면 쓸 수 있는 CPU 수보다 하나 적게 실행한다.
+
 ### 워크트리 시험 선택
 
-바꾼 동작과 직접 영향을 받는 경로를 먼저 확인한다. 아래 명령은 저장소 루트에서 해당 범위만 빠르게 확인할 때 쓴다.
+바꾼 동작과 직접 영향을 받는 경로를 먼저 확인한다. 해당 범위만 빠르게 확인할 때는 아래 이름을 [선별 실행](#선별-실행)에 넣는다. 직접 명령은 사례 하나만 볼 때처럼 Node 옵션을 붙여야 할 때 쓴다.
 
-| 변경 범위 | 명령 |
-| --- | --- |
-| 배정 | `node --test tests/worktree-assignment.test.mjs` |
-| 재개 | `node --test tests/worktree-resume.test.mjs` |
-| 정리 | `node --test "tests/worktree-cleanup*.test.mjs"` |
-| 루트 참여 종료 | `node --test "tests/worktree-release*.test.mjs"` |
-| 여러 단계가 사용하는 기록·도우미 또는 영향이 불명확한 워크트리 변경 | `node --test "tests/worktree-*.test.mjs"` |
+| 변경 범위 | 이름 | 직접 명령 |
+| --- | --- | --- |
+| 배정 | `worktree-assignment` | `node --test tests/worktree-assignment.test.mjs` |
+| 재개 | `worktree-resume` | `node --test tests/worktree-resume.test.mjs` |
+| 정리 | `worktree-cleanup*` | `node --test "tests/worktree-cleanup*.test.mjs"` |
+| 루트 참여 종료 | `worktree-release*` | `node --test "tests/worktree-release*.test.mjs"` |
+| 여러 단계가 사용하는 기록·도우미 또는 영향이 불명확한 워크트리 변경 | `worktree-*` | `node --test "tests/worktree-*.test.mjs"` |
 
-두 동작에만 영향이 있으면 같은 `node --test`에 두 경로를 한 번씩 넣는다. 검증 실행기·시험 목록·공통 임시 폴더 처리·배포 입력을 바꾸거나 워크트리 밖의 영향이 불명확할 때는 로컬 배포본을 다시 만들고 옵션 없는 전체 검사를 실행한다. 선별 결과는 실행한 범위에만 적용한다. 태스크에서 전체 검사를 요구하면 그대로 수행한다.
+두 동작에만 영향이 있으면 두 이름을 함께 넣는다. 정리 후보 조회(`worktree-preview`), 제거, 루트 참여 종료는 남길 이유를 같은 코드로 판정한다. 이 판정을 바꾸면 정리만 고르지 말고 `worktree-*`를 실행한다. 검증 실행기·시험 목록·공통 임시 폴더 처리·배포 입력을 바꾸거나 워크트리 밖의 영향이 불명확할 때는 로컬 배포본을 다시 만들고 옵션 없는 전체 검사를 실행한다. 태스크에서 전체 검사를 요구하면 그대로 수행한다.
 
 전체 명령은 설치를 포함한 일반 시험을 끝낸 뒤 워크트리 시험을 실행한다. 실행 목록의 시험 파일은 두 묶음 중 한 곳에서 한 번만 실행한다. 임시 저장소와 작업 폴더는 각 시험이 소유하고 정리한다. 앞 묶음의 실패나 시간 초과도 실패로 남기며 다음 묶음과 문서 검사를 계속한다.
 
-- 묶음 판정: Node의 합계가 실패거나, 실행할 때 목록의 파일이 없거나, 시험이나 describe가 하나라도 실패로 보고되거나, 파일이 오류로 끝나면 실패다. 하나씩 셀 때 건너뛴 시험과 todo로 표시한 시험은 뺀다. 시험을 하나도 등록하지 않거나 결과를 내기 전에 종료 코드 0으로 끝난 파일은 실패로 보고된 것이 없으면 성공으로 본다.
-- 동시 실행 수: 묶음마다 실행 직전에 CPU 수와 여유, 가용 메모리, 실제 OS 임시 폴더의 여유 공간을 다섯 번 읽고 최대 8개 안에서 정한다. CPU 여유는 잠깐 튄 값에 좌우되지 않도록 중앙값을 쓴다. 이때 없거나 0~100%를 벗어난 값은 0%로 센다. 나머지는 가장 적은 값을 쓴다.
-- 직렬 대체: 조회가 한 번이라도 실패하거나 CPU 수, 메모리, 임시 공간 중 하나라도 알 수 없으면 한 파일씩 실행한다. CPU 여유의 중앙값이 25% 이하일 때도 같다. 메모리나 임시 공간이 모자라면 한 파일까지 줄인다. 실행할 파일은 줄이지 않는다.
+- 실행 안내: 묶음을 시작하기 직전에 `[워크트리] 파일 18개, 동시 실행 8개, 근거: 최대 8개`처럼 한 줄을 출력한다. 맨 앞은 `설치·일반`, `워크트리`, `선별` 중 하나다. 동시 실행 수는 실제로 넘긴 값이고, 근거는 그 수를 정한 제한이다. 근거는 `파일 수`, `최대 8개`, `CPU 수`, `CPU 부하`, `메모리`, `임시 공간`, `측정 불가` 중 하나이며, 여러 제한이 같은 수면 이 순서에서 앞의 것을 적는다. 측정값과 경로는 출력하지 않는다.
+- 묶음 판정: Node의 합계나 파일별 요약이 실패거나, 합계가 없거나 파일별 건수의 합과 다르거나, 실행할 때 목록의 파일이 없거나, 시험이나 describe가 하나라도 실패로 보고되거나, 파일이 오류로 끝나면 실패다. 하나씩 셀 때 건너뛴 시험과 todo로 표시한 시험은 뺀다.
+- 0건 판정: 시험이 0건이거나, 시험을 등록하지 않았거나 도중에 끝나 집계가 없는 파일이 하나라도 있으면 그 묶음은 실패다. 집계가 두 번 왔거나 건수가 빠지거나 올바른 수가 아닌 파일도 집계가 없는 것으로 센다. 건너뛴 시험과 todo만 있는 파일은 이름을 알려 주고, 묶음의 모든 파일이 그러면 실패다.
+- 동시 실행 수: 묶음마다 실행 직전에 CPU 수와 여유, 가용 메모리, 실제 OS 임시 폴더의 여유 공간을 다섯 번 읽고 최대 8개 안에서 정한다. CPU 여유는 잠깐 튄 값에 좌우되지 않도록 중앙값을 쓴다. 이때 없거나 0~100%를 벗어난 값은 가장 낮은 값으로 센다. 나머지는 가장 적은 값을 쓴다.
+- 직렬 대체: 조회가 한 번이라도 실패하거나 CPU 수, 메모리, 임시 공간 중 하나라도 알 수 없으면 한 파일씩 실행한다. CPU 여유의 중앙값이 25% 이하거나 읽을 수 없는 값일 때도 같다. 메모리나 임시 공간이 모자라면 한 파일까지 줄인다. 실행할 파일은 줄이지 않는다. Windows에서 워크트리 묶음을 한 파일씩 실행했을 때 2시간 34분이 걸렸다. 컴퓨터가 훨씬 느리면 묶음 제한 4시간을 넘어 실패할 수 있다. 이때는 제한을 늘리지 않고 CPU, 메모리, 임시 공간에 여유가 있을 때 다시 실행한다.
 - 시작 순서: 각 묶음은 실행 목록에 적힌 순서대로 시작한다. 워크트리 시험은 오래 걸리는 것부터 적어 긴 시험이 마지막에 혼자 남는 시간을 줄인다. 순서는 실행 대상과 성공 판정을 바꾸지 않는다.
 
 ## Result Categories

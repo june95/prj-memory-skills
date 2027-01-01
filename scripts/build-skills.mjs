@@ -3,7 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { checkLinks, checkSkillFrontmatter, readFences, rewriteMarkdownLinks } from './validate-skills.mjs';
+import { checkLinks, checkSkillFrontmatter, readFences, rewriteMarkdownLinks, startedDirectly } from './validate-skills.mjs';
 // 공개 교체 판정은 이 도구 옆의 개발 원본 검사기만 쓴다. repoRoot나 staging의 파일은 실행하지 않는다.
 import { collectLocal } from '../.agents/skills/skill-audit/references/audit-core.mjs';
 import { evaluate } from '../.agents/skills/skill-audit/references/audit-rules.mjs';
@@ -504,7 +504,7 @@ function commandLine(args) {
   return approvals.length && mode !== '--publish' ? null : { mode, approvals };
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === scriptPath) {
+if (startedDirectly(import.meta)) {
   try {
     const options = commandLine(process.argv.slice(2));
     if (!options) throw new Error('사용법: node scripts/build-skills.mjs [--publish [--approve-audit <id>]... | --check-published]');

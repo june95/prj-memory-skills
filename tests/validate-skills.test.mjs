@@ -4,13 +4,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
 import {
   collectDocuments, readFences, checkLinks, checkTaskMessages, checkExamples, checkSkillFrontmatter, checkHtmlIds,
   identifyMessage, decodeIgnoreOutput, cleanupGitDirectory, createGitFixture, checkGitCases, extractSecretScanCommand, runSecretScanCheck,
   extractMarkdownAnchors, extractTaskTemplateContract, checkMemoryExamples, checkOfflineHtmlResources,
-  allPassed, main, manualSuites, regressionSuites, runGroup, runSuites, suiteGroups, suiteListIssues
+  allPassed, main, manualSuites, regressionSuites, runGroup, runSelected, runSuites, suiteFamilies, suiteGroups, suiteListIssues
 } from '../scripts/validate-skills.mjs';
 import { listFolder, ownedTemp } from './helpers/owned-temp.mjs';
 import './helpers/record-temps.mjs';
@@ -20,6 +20,8 @@ const moduleURL = new URL('../scripts/validate-skills.mjs', import.meta.url).hre
 const recording = ['--import', new URL('./helpers/record-temps.mjs', import.meta.url).href];
 const errors = out => out.diagnostics.filter(d => d.severity === 'error');
 const ticks = '`'.repeat(3);
+const readProject = file => fs.readFileSync(path.join(path.dirname(import.meta.dirname), file), 'utf8');
+const guideFile = '.agents/skills/memory-execute/references/validation-scope.md';
 
 test('offline HTML allows source links and rejects runtime script and stylesheet loads', t => {
   const html = [
@@ -559,6 +561,76 @@ test('public CLI rejects test-only root options before running checks', t => {
   assert.equal(run.stdout, '');
 });
 
+// 실제 작업이 시작되지 않도록 사용법 오류로 끝나는 인자만 쓴다.
+for (const [script, status, ...args] of [
+  ['scripts/validate-skills.mjs', 1, '--no-such-option'],
+  ['scripts/build-skills.mjs', 1, '--no-such-option'],
+  ['scripts/eval-skill-behavior.mjs', 1, '--no-such-option'],
+  ['scripts/measure-skill-routing.mjs', 1, '--no-such-option'],
+  ['scripts/prepare-skills-cutover.mjs', 1, '--no-such-option'],
+  ['.agents/skills/memory-execute/references/working-files.mjs', 2],
+  // 판별 함수는 두 파일에만 있다. 나머지 네 파일은 validate-skills.mjs의 함수를 쓴다.
+]) for (const old of /validate-skills|working-files/.test(script) ? [false, true] : [false]) test('a linked path runs the same command and an import runs nothing: ' + path.basename(script) + (old ? ' without import.meta.main' : ''), t => {
+  const project = path.dirname(import.meta.dirname), audit = '.agents/skills/skill-audit/references/audit-';
+  const modules = ['scripts', 'tests/helpers'].flatMap(folder => fs.readdirSync(path.join(project, folder)).map(name => folder + '/' + name));
+  const parent = fs.realpathSync(fixture(t, Object.fromEntries([script, audit + 'core.mjs', audit + 'rules.mjs', ...modules]
+    .map(file => ['copy/' + file, fs.readFileSync(path.join(project, file))]))));
+  const copy = path.join(parent, 'copy'), real = path.join(copy, script), linked = path.join(parent, 'linked'), file = path.join(parent, '-');
+  const url = pathToFileURL(real).href, linkedURL = pathToFileURL(path.join(linked, script)).href;
+  const load = 'import(' + JSON.stringify(url) + ')', source = 'await ' + load;
+  const worker = (...call) => 'new (require("node:worker_threads").Worker)(' + call.map(value => JSON.stringify(value)).join(', ') + ').on("exit", code => { process.exitCode = code; })';
+  fs.writeFileSync(path.join(parent, 'app.js'), load);
+  // 시험을 부른 쪽의 Node 설정은 물려주지 않는다. 링크를 다루는 옵션이 섞이면 시작 파일의 주소가 달라진다.
+  const clean = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^NODE_/i.test(name)));
+  const run = (cwd, ...argv) => {
+    const env = typeof argv[0] === 'object' ? { ...clean, ...argv.shift() } : clean;
+    const { status, stdout, stderr } = spawnSync(process.execPath, argv, { cwd, env, input: source, encoding: 'utf8', timeout: 30000 });
+    return { status, stdout, stderr };
+  };
+  const plain = run(parent, real, ...args), text = fs.readFileSync(real, 'utf8'), call = 'startedDirectly(import.meta)';
+  assert.equal(plain.status, status, plain.stderr);
+  assert.notEqual(plain.stdout + plain.stderr, '');
+  // 이제 사본은 시작할 때 자기 주소를 먼저 출력한다. 나머지는 고치기 전과 같아야 한다.
+  // Node 22.18보다 낮은 버전과 23, 24.0~24.1에는 import.meta.main이 없다. 로더가 시작 파일의 주소 뒤에 ?를 붙여도 실행한다.
+  assert.equal(text.split(call).length, 2);
+  fs.writeFileSync(real, text.replace(call, () => (old ? 'startedDirectly({ url: import.meta.url + "?old" })' : call) + ' && !console.log(import.meta.url)'));
+  // 정확히 한 번, Node가 시작 파일로 연 모듈만 시작해야 한다.
+  const from = address => ({ ...plain, stdout: address + '\n' + plain.stdout }), direct = from(url), silent = { status: 0, stdout: '', stderr: '' };
+  // 링크는 저장소 폴더, 스크립트가 든 폴더, 스크립트 파일에 건다. Windows에서는 파일 링크를 만들 권한이 따로 필요하다.
+  const links = [[copy, linked], [path.dirname(real), path.join(parent, 'folder')], ...process.platform === 'win32' ? [] : [[real, file], [real, path.join(parent, 'file.mjs')]]];
+  const inner = links.slice(1).map(([target, link]) => target === real ? link : path.join(link, path.basename(script)));
+  const cases = [
+    [direct, parent, real, ...args],
+    [direct, parent, path.join(linked, script), ...args],
+    [direct, linked, script, ...args],
+    ...inner.map(start => [direct, parent, start, ...args]),
+    // 시작 파일을 같은 주소로 미리 불러오면 Node는 그 파일을 다시 실행하지 않는다. 그래서 미리 불러올 때 실행한다.
+    [direct, parent, '--import', url, real, ...args],
+    // 다른 모듈을 먼저 불러오거나 링크를 그대로 두는 옵션을 써도 시작한다. --preserve-symlinks-main은 여러 곳에 적을 수 있고 뒤집을 수도 있다. 저장소 폴더의 링크에서는 옆 파일을 찾으므로 안내까지 같다.
+    ...[[url, '--import', 'data:text/javascript,'], [url, '--preserve-symlinks'], [linkedURL, '--preserve-symlinks-main'], [linkedURL, '--preserve_symlinks_main'], [linkedURL, { NODE_PRESERVE_SYMLINKS_MAIN: '1' }], [linkedURL, { NODE_OPTIONS: '--no-warnings --preserve-symlinks-main' }],
+      [linkedURL, { NODE_OPTIONS: '"--preserve-symlinks-main"' }], [url, { NODE_OPTIONS: '--preserve-symlinks-main' }, '--no-preserve-symlinks-main']]
+      .map(([address, ...option]) => [from(address), parent, ...option, path.join(linked, script), ...args]),
+    // 작업자 스레드는 부모의 -e를 물려받는다.
+    ...[[url, real], [url, path.join(linked, script)], [linkedURL, path.join(linked, script), '--preserve-symlinks-main']]
+      .map(([address, start, ...option]) => [from(address), parent, ...option, '-e', worker(start, { argv: args })]),
+    // 불러오기만 하면 조용하다. 이때 argv[1]은 없거나, -e 뒤의 첫 인자거나, 표준 입력을 뜻하는 -거나, 확장자를 뺀 시작 파일이다. 이름이 -인 파일 링크가 있어도 같다.
+    ...[[], ['-e', source], ['-e', source, real, ...args], ['-', ...args]].map(argv => [silent, parent, '--input-type=module', ...argv]),
+    [silent, parent, 'app'], [silent, parent, '--import', url, 'app'], [silent, parent, '-e', worker(load, { eval: true })],
+  ];
+  let results, kept;
+  // 링크는 임시 사본만 가리킨다. 사본을 지우기 전에 링크를 먼저 지운다.
+  try {
+    for (const [target, link] of links) fs.symlinkSync(target, link, 'junction');
+    results = cases.map(([, ...call]) => run(...call));
+    kept = inner.map(start => run(parent, '--preserve-symlinks-main', start, ...args));
+  } finally {
+    for (const [, link] of links) if (fs.lstatSync(link, { throwIfNoEntry: false })) fs.unlinkSync(link);
+  }
+  assert.deepEqual(results, cases.map(([expected]) => expected));
+  // --preserve-symlinks-main을 쓰면 Node는 옆 파일을 링크가 놓인 자리에서 찾는다. 옆 파일이 없어 오류로 끝나더라도, 아무 일 없이 성공하면 안 된다.
+  for (const { status, stdout, stderr } of kept) assert.ok(status > 0 && stdout + stderr, 'exit ' + status);
+});
+
 test('isolated Git checks discard inherited repository/config/index environment', t => {
   const root = fixture(t);
   const index = path.join(root, 'must-not-be-created');
@@ -1088,20 +1160,31 @@ test('every suite file is listed once, and a missing, unknown or repeated entry 
 });
 
 test('the worktree commands in the guide select all and only the requested suites', () => {
-  const root = path.dirname(import.meta.dirname);
-  const guide = fs.readFileSync(path.join(root, '.agents/skills/memory-execute/references/validation-scope.md'), 'utf8');
+  const root = path.dirname(import.meta.dirname), guide = readProject(guideFile);
   for (const name of ['worktree-assignment', 'worktree-resume', 'worktree-cleanup', 'worktree-release', 'worktree']) {
     const family = name === 'worktree' || name === 'worktree-cleanup' || name === 'worktree-release';
     const pattern = 'tests/' + name + (name === 'worktree' ? '-*' : family ? '*' : '') + '.test.mjs';
-    assert(guide.includes('node --test ' + (family ? '"' + pattern + '"' : pattern)), pattern);
+    const choice = path.basename(pattern, '.test.mjs');
+    assert(guide.includes('| `' + choice + '` | `node --test ' + (family ? '"' + pattern + '"' : pattern) + '` |'), pattern);
     const selected = fs.globSync(pattern, { cwd: root }).map(file => path.basename(file, '.test.mjs'));
     const expected = regressionSuites.filter(file => file === name || file.startsWith(name + '-'));
     assert(expected.length > 0);
     assert.deepEqual(selected.sort(), expected.sort());
+    let chosen;
+    assert.equal(runSelected([choice], group => { chosen = group; return { status: allPassed }; }), 0);
+    assert.deepEqual(chosen.sort(), expected);
   }
+  // 여러 파일을 고르는 이름은 안내에 적은 것과 실제로 받는 것이 같다.
+  assert.deepEqual([...new Set(guide.match(/(?<=`)(?:skill|worktree)-[a-z-]*\*(?=`)/g))].sort(), suiteFamilies.toSorted());
 });
 
 const suiteFiles = group => group.map(name => path.join(import.meta.dirname, name + '.test.mjs'));
+/** 시작 안내를 붙잡고 묶음을 실행한다. 가짜 실행의 안내가 전체 검사의 기록에 섞이면 실제로 시작한 묶음을 알아볼 수 없다. */
+const quietGroup = (...call) => {
+  const { log } = console;
+  console.log = () => {};
+  try { return runGroup(...call); } finally { console.log = log; }
+};
 
 test('the two regression groups run each file once even with one slot and reject invalid schedules', t => {
   t.mock.method(console, 'error', () => {});
@@ -1133,7 +1216,7 @@ test('the two regression groups run each file once even with one slot and reject
     seen.push(args.slice(2));
     return { status: allPassed };
   };
-  assert.equal(runSuites(suiteGroups, group => runGroup(group, { probe, launch })), true);
+  assert.equal(runSuites(suiteGroups, group => quietGroup(group, { probe, launch })), true);
   assert.equal(probes, 2);
   assert.deepEqual(seen, suiteGroups.map(suiteFiles));
 });
@@ -1141,7 +1224,7 @@ test('the two regression groups run each file once even with one slot and reject
 test('group concurrency respects CPU load, memory, temporary space and the number of files', () => {
   const GiB = 1024 ** 3;
   const available = { cpus: 16, idle: 1, memory: 8 * GiB, storage: 20 * GiB };
-  const slots = (changes, group = suiteGroups[1]) => runGroup(group, {
+  const slots = (changes, group = suiteGroups[1]) => quietGroup(group, {
     probe: () => ({ ...available, ...changes }),
     launch: (_, args) => {
       assert.deepEqual(args.slice(2), suiteFiles(group));
@@ -1161,7 +1244,7 @@ test('a brief wrong resource reading does not decide the concurrency of a whole 
   const GiB = 1024 ** 3;
   const slots = readings => {
     let index = 0;
-    return runGroup(suiteGroups[1], {
+    return quietGroup(suiteGroups[1], {
       probe: () => {
         const change = readings[index++];
         if (change instanceof Error) throw change;
@@ -1188,18 +1271,46 @@ test('a brief wrong resource reading does not decide the concurrency of a whole 
   assert.equal(slots([{}, {}, {}, {}, new Error('statfs unavailable')]), 1);
 });
 
+test('each launch is announced in one line with the limit it passes and what decided that limit', t => {
+  const lines = t.mock.method(console, 'log', () => {}).mock, GiB = 1024 ** 3, [general, worktrees] = suiteGroups;
+  const start = (group, change = {}, options = {}) => {
+    const before = lines.callCount();
+    const limit = runGroup(group, { ...options,
+      probe: () => { if (change instanceof Error) throw change; return { cpus: 16, idle: 1, memory: 8 * GiB, storage: 20 * GiB, ...change }; },
+      launch: (_, args) => { assert.equal(lines.callCount(), before + 1, '시작하기 직전에 알려야 한다.'); return args[1]; } });
+    assert.equal(lines.callCount(), before + 1);
+    return [limit, ...lines.calls.at(-1).arguments];
+  };
+  for (const [change, limit, reason] of [
+    [{}, 8, '최대 8개'], [{ cpus: 6 }, 3, 'CPU 수'], [{ cpus: 1 }, 1, 'CPU 수'], [{ idle: 0.4 }, 6, 'CPU 부하'], [{ idle: 0.25 }, 1, 'CPU 부하'],
+    [{ memory: 2 * GiB }, 2, '메모리'], [{ memory: 0 }, 1, '메모리'], [{ storage: 3 * GiB }, 4, '임시 공간'],
+    // 같은 수를 정한 제한이 여럿이면 앞의 것이다.
+    [{ memory: 2 * GiB, storage: 2 * GiB }, 2, '메모리'], [{ cpus: 6, idle: 0.5 }, 3, 'CPU 수'],
+    [{ cpus: undefined }, 1, '측정 불가'], [{ storage: NaN }, 1, '측정 불가'], [{ idle: NaN }, 1, '측정 불가'], [{ idle: 1.1 }, 1, '측정 불가'],
+    // 오류 원문은 출력하지 않는다.
+    [new Error('/home/someone SECRET=value'), 1, '측정 불가'],
+  ]) assert.deepEqual(start(worktrees, change), [String(limit), '[선별] 파일 ' + worktrees.length + '개, 동시 실행 ' + limit + '개, 근거: ' + reason]);
+  assert.deepEqual(start(worktrees.slice(0, 2)), ['2', '[선별] 파일 2개, 동시 실행 2개, 근거: 파일 수']);
+  const reasons = new Set(lines.calls.map(call => call.arguments[0].split('근거: ')[1]));
+  assert.deepEqual(/근거는 ((?:`[^`]+`(?:, )?)+) 중 하나/.exec(readProject(guideFile))[1].split(', ').sort(), [...reasons].map(reason => '`' + reason + '`').sort());
+  assert.deepEqual(start(worktrees.slice(0, 1), new Error('unknown')), ['1', '[선별] 파일 1개, 동시 실행 1개, 근거: 파일 수']);
+  const seen = [];
+  assert.equal(runSuites(suiteGroups, (group, options) => { seen.push(start(group, {}, options)[1]); return { status: allPassed }; }), true);
+  assert.deepEqual(seen, ['[설치·일반] 파일 ' + general.length, '[워크트리] 파일 ' + worktrees.length].map(head => head + '개, 동시 실행 8개, 근거: 최대 8개'));
+});
+
 const oneAtATime = () => { throw new Error('one at a time'); };
 /**
  * 가짜 시험을 실제로 실행한다. 출력만 붙잡고, 멈추면 60초 뒤에 끝낸다.
  * 실행하는 사람의 NODE_OPTIONS는 빼고 nodeOptions만 넘긴다. 그대로 두면 그 안의 이름 거르기가 가짜 시험도 건너뛴다.
- * 그 밖에 준 값은 자식 프로세스의 실행 옵션을 덮어쓴다.
+ * preload는 실행기보다 먼저 읽을 모듈의 옵션이다. 그 밖에 준 값은 자식 프로세스의 실행 옵션을 덮어쓴다.
  */
-function realRun(group, root, { nodeOptions, probe = oneAtATime, ...change } = {}) {
+function realRun(group, root, { nodeOptions, probe = oneAtATime, preload = [], ...change } = {}) {
   const own = process.env.NODE_OPTIONS;
   const use = value => { if (value === undefined) delete process.env.NODE_OPTIONS; else process.env.NODE_OPTIONS = value; };
   use(nodeOptions);
   try {
-    return runGroup(group, { root, probe, launch: (command, args, options) => spawnSync(command, args,
+    return quietGroup(group, { root, probe, launch: (command, args, options) => spawnSync(command, [...preload, ...args],
       { ...options, stdio: [options.stdio[0], 'pipe', 'pipe'], encoding: 'utf8', timeout: 60000, ...change }) });
   } finally { use(own); }
 }
@@ -1266,6 +1377,60 @@ test('a real run fails when anything but a skipped or todo test did not pass, wh
   }
 });
 
+const uncounted = '집계를 확인할 수 없는 파일(시험을 등록하지 않았거나 도중에 끝남): worktree-flow';
+
+test('a real run fails for a file without tests or counts, and when every test was skipped', t => {
+  const one = suiteHead + 'test("one", () => {});\n', skipped = suiteHead + 'test("one", { skip: "here" }, () => {});\n', todo = suiteHead + 'test("one", { todo: true }, () => {});\n';
+  const empty = '시험이 0건인 파일: worktree-flow', idle = '건너뛴 시험과 todo만 있는 파일: worktree-flow';
+  for (const [first, second, status, cause, nodeOptions] of [
+    // Node는 이 세 파일을 통과한 시험 1건으로 센다.
+    ['', one, 1, uncounted], [suiteHead, one, 1, uncounted], [one + 'test("two", () => process.exit(0));\n', one, 1, uncounted],
+    [suiteHead + 'test.describe("suite", () => {});\n', one, 1, empty], [one, one, 1, empty + ', worktree-sync', '--test-name-pattern=absent'],
+    [skipped, one, allPassed, idle], [skipped, todo, 1, idle + ', worktree-sync'], [one, one, allPassed, ''],
+    // 시험이 통과해도 파일이 오류로 끝나면 실패다. Node는 그 파일을 합계에 한 건 더 센다.
+    [one + 'process.exitCode = 3;\n', one, 1, ''],
+    // 취소된 시험은 건너뛴 것이 아니라 실패다.
+    [suiteHead + 'test("one", { signal: AbortSignal.abort() }, () => {});\n', one, 1, ''],
+  ]) {
+    const root = path.resolve(fixture(t, { 'tests/worktree-flow.test.mjs': first, 'tests/worktree-sync.test.mjs': second }));
+    const run = realRun(['worktree-flow', 'worktree-sync'], root, { nodeOptions });
+    assert.deepEqual([run.status, run.stderr.trim()], [status, cause], run.stdout);
+  }
+});
+
+test('a repeated, missing or incomplete summary never counts as a pass', t => {
+  // Node 대신 정해 둔 요약만 보내는 run이다. 시험 파일은 실행하지 않는다.
+  const root = path.resolve(fixture(t, { 'run.cjs': `const { EventEmitter } = require('node:events');
+  require('node:test').run = () => {
+    const stream = new EventEmitter();
+    stream.compose = () => stream;
+    stream.pipe = () => {
+      for (const summary of JSON.parse(require('node:fs').readFileSync('summaries.json', 'utf8'))) stream.emit('test:summary', summary);
+      stream.emit('end');
+    };
+    return stream;
+  };` }));
+  const summary = (tests, skipped = 0, todo = 0) => ({ success: true, counts: { tests, skipped, todo } }), total = summary(2), unknown = 'Node의 합계를 확인할 수 없습니다.';
+  const [flow, sync] = ['worktree-flow', 'worktree-sync'].map(name => ({ ...summary(1), file: path.join(root, 'tests', name + '.test.mjs') }));
+  for (const [summaries, status, cause] of [
+    [[flow, sync, total], allPassed, ''], [[flow, flow, sync, total], 1, uncounted], [[sync, total], 1, uncounted],
+    [[{ ...flow, counts: undefined }, sync, total], 1, uncounted], [[{ ...flow, counts: {} }, sync, total], 1, uncounted],
+    [[{ ...flow, counts: { tests: 1 } }, sync, total], 1, uncounted],
+    // 건수는 0 이상의 정수다. 건너뛴 시험과 todo도 시험으로 센다.
+    ...[[null], ['1'], [0.5], [-1, -1], [1, null], [1, 0, null], [1, 1, 1]].map(counts => [[{ ...flow, ...summary(...counts) }, sync, total], 1, uncounted]),
+    // 합계는 파일별 건수의 합과 같다. 파일의 실패를 성공한 합계로 덮지 않는다.
+    ...[[0], [1], [3], [2, 1], [2, 0, 1], [null]].map(counts => [[flow, sync, summary(...counts)], 1, unknown]),
+    [[{ ...flow, success: false }, sync, total], 1, ''],
+    // 합계도 한 번만 와야 한다. 먼저 온 합계의 실패를 뒤에 온 성공으로 덮지 않는다.
+    [[flow, sync], 1, unknown], [[flow, sync, { success: true }], 1, unknown], [[flow, sync, { ...total, success: false }, total], 1, unknown],
+    [[flow, sync, { ...total, success: false }], 1, ''], [[], 1, unknown + '\n' + uncounted + ', worktree-sync'],
+  ]) {
+    fs.writeFileSync(path.join(root, 'summaries.json'), JSON.stringify(summaries));
+    const run = realRun(['worktree-flow', 'worktree-sync'], root, { preload: ['--require', path.join(root, 'run.cjs')] });
+    assert.deepEqual([run.status, run.stdout, run.stderr.trim()], [status, '', cause]);
+  }
+});
+
 test('NODE_OPTIONS reaches the suite files and cannot make the runner skip them', t => {
   // 실행기가 읽으면 표준 입력의 코드를 먼저 비우는 모듈과, 파일을 통째로 건너뛰게 하는 이름 거르기다.
   // package.json이 없으면 Node 26은 네트워크 경로의 상위 폴더를 뒤지다 오류를 내고 모듈을 읽지 못한다.
@@ -1327,6 +1492,102 @@ test('stopping a real run fails it and also stops the suite that is still runnin
     } while (size(alive) !== before && Date.now() < until);
     assert.equal(size(alive), before, '시험 파일이 계속 실행되고 있다.');
   }
+});
+
+test('a selection runs registered suites in up to two groups and starts nothing when any choice is wrong', t => {
+  const messages = t.mock.method(console, 'error', () => {}).mock;
+  const select = (choices, first = { status: allPassed }) => {
+    const before = messages.callCount(), started = [];
+    const status = runSelected(choices, group => {
+      if (started.push(group) > 1) return { status: allPassed };
+      if (first instanceof Error) throw first;
+      return first;
+    });
+    return { status, started, errors: messages.calls.slice(before).map(call => call.arguments[0]) };
+  };
+  const [general, worktrees] = suiteGroups, cleanup = worktrees.filter(name => name.startsWith('worktree-cleanup'));
+  for (const [choices, started] of [
+    ['worktree-resume', [['worktree-resume']]], [['worktree-cleanup*'], [cleanup]], [['worktree-*'], [worktrees]],
+    [['skill-audit-*'], [general.filter(name => name.startsWith('skill-audit-'))]], [manualSuites, [manualSuites]],
+    // 적은 순서와 관계없이 일반 시험을 먼저, 실행 목록의 순서대로 시작한다.
+    [['worktree-flow', manualSuites[0], 'worktree-cleanup*', 'validate-skills'], [['validate-skills', manualSuites[0]], [...cleanup, 'worktree-flow']]],
+  ]) assert.deepEqual(select(choices), { status: 0, started, errors: [] });
+
+  const unknown = place => 'FAIL: ' + place + '번째 이름이 실행 목록에 없습니다(폴더와 .test.mjs는 빼고 적는다).', twice = 'FAIL: 겹치게 고른 이름: worktree-flow';
+  for (const [choices, ...errors] of [
+    [undefined, 'FAIL: 고른 시험이 없습니다.'], [[], 'FAIL: 고른 시험이 없습니다.'],
+    [['worktree-resume', 'worktree-resum'], unknown(2)], [[''], unknown(1)], [[null], unknown(1)],
+    [['worktree-flow', 'worktree-flow'], twice], [['worktree-*', 'worktree-flow'], twice],
+    // 안내에 없는 묶음과 경로는 받지 않는다. 적은 값에는 사용자 경로나 비밀값이 들어 있을 수 있어 출력하지 않는다.
+    [['*'], unknown(1)], [['worktree-c*'], unknown(1)], [['tests/worktree-flow.test.mjs'], unknown(1)],
+    [['C:\\Users\\someone\\a', '/home/someone/b', '../worktree-flow'], unknown(1), unknown(2), unknown(3)],
+    [['C:\\Users\\someone', 'worktree-flow', '../worktree-flow', 'TOKEN=value'], unknown(1), unknown(3), unknown(4)],
+  ]) assert.deepEqual(select(choices), { status: 1, started: [], errors });
+
+  const timedOut = Object.assign(new Error('spawnSync /home/someone/node ETIMEDOUT'), { code: 'ETIMEDOUT' });
+  for (const [result, cause] of [
+    [{ status: 1 }, ''], [{ status: 0 }, ''], [{ status: null, signal: 'SIGTERM' }, ': SIGTERM'], [{ status: null, signal: 'SIGTERM', error: timedOut }, ': ETIMEDOUT'],
+    // 시작하다 난 오류도 원문 대신 코드만 적는다. 이 파일이 직접 낸 오류는 코드가 없다.
+    [timedOut, ': ETIMEDOUT'], [new Error('start failed'), ': start failed'],
+  ]) assert.deepEqual(select(['validate-skills', 'worktree-flow'], result), { status: 1, started: [['validate-skills'], ['worktree-flow']], errors: ['회귀 검사 실패' + cause] });
+});
+
+test('the documented selection command runs each chosen file once and fails without tests or a matching list', t => {
+  const [line, source] = /^node --input-type=module -e "(.+)"$/m.exec(readProject(guideFile));
+  assert(readProject('README.md').split('\n').includes(line));
+  // 같은 파일을 두 번 실행하면 두 번째는 표시를 만들지 못해 실패한다.
+  const suite = suiteHead + 'test("one", () => {});\nfs.writeFileSync("ran-" + path.basename(import.meta.filename, ".test.mjs"), "", { flag: "wx" });\n';
+  const file = name => 'tests/' + name + '.test.mjs';
+  // 전체 명령의 문서 검사가 읽는 파일이다.
+  const documents = ['commit-check.md', 'resume.md'].map(name => '.agents/skills/memory-execute/references/' + name);
+  const root = path.resolve(fixture(t, { ...Object.fromEntries(['scripts/validate-skills.mjs', ...documents].map(name => [name, readProject(name)])),
+    ...Object.fromEntries([...regressionSuites, ...manualSuites].map(name => [file(name), suite])) }));
+  const run = (...choices) => {
+    const code = source.replace("'worktree-resume'", choices.map(name => "'" + name + "'").join(', '));
+    const { status, stdout, stderr } = spawnSync(process.execPath, ['--input-type=module', '-e', code],
+      { cwd: root, encoding: 'utf8', timeout: 60000, env: { ...process.env, NODE_OPTIONS: undefined } });
+    const ran = fs.readdirSync(root).filter(name => name.startsWith('ran-')).map(name => name.slice('ran-'.length));
+    for (const name of ran) fs.rmSync(path.join(root, 'ran-' + name));
+    return { status, ran, notices: stdout.split('\n').filter(line => line.startsWith('[')), stderr: stderr.trim() };
+  };
+  const notice = '[선별] 파일 1개, 동시 실행 1개, 근거: 파일 수';
+  assert.deepEqual(run('worktree-resume'), { status: 0, ran: ['worktree-resume'], notices: [notice], stderr: '' });
+  const { notices, ...mixed } = run('worktree-cleanup*', 'build-skills');
+  assert.deepEqual(mixed, { status: 0, ran: ['build-skills', 'worktree-cleanup', 'worktree-cleanup-records', 'worktree-cleanup-recovery'], stderr: '' });
+  assert.equal(notices[0], notice);
+  assert.match(notices.slice(1).join('\n'), /^\[선별\] 파일 3개, 동시 실행 [1-3]개, 근거: [^\n]+$/);
+
+  fs.writeFileSync(path.join(root, file('worktree-resume')), '');
+  assert.deepEqual(run('worktree-resume'), { status: 1, ran: [], notices: [notice],
+    stderr: '집계를 확인할 수 없는 파일(시험을 등록하지 않았거나 도중에 끝남): worktree-resume\n회귀 검사 실패' });
+
+  // 실행 목록과 파일이 다르면 고른 시험이나 먼저 시작할 묶음이 멀쩡해도 시작하지 않는다.
+  const [flow, other, absent] = ['worktree-flow', 'worktree-new'].map(name => path.join(root, file(name))).concat(path.join(root, 'absent'));
+  // 전체 검사는 목록만 다르면 두 묶음을 실행하고 실패로 끝난다. 시험 파일을 쓸 수 없으면 시작하지 않는다.
+  const documentRoot = fixture(t), whole = () => {
+    const code = "import { main } from './scripts/validate-skills.mjs'; process.exitCode = main({ root: " + JSON.stringify(documentRoot) + ", suites: () => { console.log('두 묶음 실행'); return true; } });";
+    const { status, stdout, stderr } = spawnSync(process.execPath, ['--input-type=module', '-e', code], { cwd: root, encoding: 'utf8', timeout: 60000 });
+    return { status, starts: stdout.includes('두 묶음 실행'), stderr: stderr.trim() };
+  };
+  assert.deepEqual(whole(), { status: 0, starts: true, stderr: '' });
+  const refuses = (starts, ...issues) => {
+    const stderr = issues.map(issue => 'FAIL: ' + issue).join('\n');
+    for (const choices of [['build-skills'], ['build-skills', 'worktree-flow']]) assert.deepEqual(run(...choices), { status: 1, ran: [], notices: [], stderr });
+    assert.deepEqual(whole(), { status: 1, starts, stderr });
+  };
+  fs.renameSync(flow, other);
+  refuses(true, '목록에 없는 시험 파일: worktree-new', '시험 파일이 없는 이름: worktree-flow');
+  fs.rmSync(other);
+  fs.mkdirSync(flow);
+  refuses(false, '폴더나 링크인 시험: worktree-flow');
+  fs.rmdirSync(flow);
+  // 링크는 임시 사본 안만 가리킨다. 하나는 끊긴 링크다. Windows에서는 파일 링크를 만들 권한이 따로 필요하다.
+  for (const target of [absent, ...process.platform === 'win32' ? [] : [path.join(root, file('worktree-sync'))]]) {
+    fs.symlinkSync(target, flow, 'junction');
+    try { refuses(false, '폴더나 링크인 시험: worktree-flow'); } finally { fs.unlinkSync(flow); }
+  }
+  fs.renameSync(path.join(root, 'tests'), absent);
+  refuses(false, 'tests 폴더를 읽을 수 없습니다: ENOENT');
 });
 
 test('one failed suite group fails the whole validation and never skips the other group', t => {

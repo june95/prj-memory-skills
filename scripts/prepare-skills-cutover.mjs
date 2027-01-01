@@ -4,10 +4,9 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { buildSkills, checkPublishedSkills, readSkillInputs } from './build-skills.mjs';
-import { checkSkillFrontmatter, rewriteMarkdownLinks } from './validate-skills.mjs';
+import { checkSkillFrontmatter, rewriteMarkdownLinks, startedDirectly } from './validate-skills.mjs';
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const scriptPath = fileURLToPath(import.meta.url);
 const fixtureMarker = '.grill-us-skills-fixture.json';
 const candidateMarker = '.grill-us-cutover-candidate.json';
 const purpose = 'grill-us cutover preparation';
@@ -200,7 +199,7 @@ export function checkSkillsCutover(candidateRoot) {
   return { root, id: marker.id, status: 'verified-preparation-only', publicNames: marker.publicNames, files: Object.keys(actual.files).length, publicBuildSHA256: sha(regular(path.join(root, 'skills/build.json'))) };
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === scriptPath) {
+if (startedDirectly(import.meta)) {
   try {
     const args = process.argv.slice(2);
     if (args.length === 0) console.log(JSON.stringify(prepareSkillsCutover()));

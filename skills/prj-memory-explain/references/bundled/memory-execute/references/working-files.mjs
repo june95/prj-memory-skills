@@ -2,8 +2,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
+import Module from 'node:module';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isMainThread } from 'node:worker_threads';
 
 const actions = new Set(['create', 'cleanup-plan', 'cleanup-apply']);
 const ownerFile = '.prj-memory-owner.json';
@@ -553,6 +555,20 @@ function main(args) {
   return code;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// 이 파일을 node로 직접 실행했는지 import.meta로 알려 준다. Node는 시작 파일의 링크를 풀어 열지만 argv[1]에는 부른 경로(설치 링크 등)를 그대로 둔다.
+// 이 파일을 본 실행보다 먼저 불러오거나, 주소를 바꾸는 로더나 --entry-url을 쓰는 실행까지 맞추지는 않는다.
+function startedDirectly({ main, url }) {
+  // main은 Node 22.18보다 낮은 버전과 23, 24.0~24.1에 없고, --import로 먼저 불러온 시작 파일에서는 false다. 그때는 경로를 견준다.
+  if (main) return true;
+  // 표준 입력(-)이나 -e, -p로 실행하면 argv[1]은 시작 파일이 아니다. 작업자 스레드는 부모의 -e를 물려받지만 argv[1]은 자기 시작 파일이다.
+  const called = process.argv[1];
+  if (!called || called === '-' || (isMainThread && process.execArgv.some(arg => /^(?:-e|-p|-pe|--eval|--print)(?:=|$)/.test(arg)))) return false;
+  // 링크를 풀지는 옵션마다 달라서, Node가 시작 파일을 찾을 때 쓰는 함수에 맡긴다. 문서에는 없지만 main이 없는 버전에는 모두 있다.
+  const start = Module._findPath?.(path.resolve(called), null, true);
+  // 주소 뒤의 ?는 로더가 붙이기도 해서 보지 않는다.
+  return Boolean(start) && pathToFileURL(start).href === url.split(/[?#]/)[0];
+}
+
+if (startedDirectly(import.meta)) {
   process.exitCode = main(process.argv.slice(2));
 }

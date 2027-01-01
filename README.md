@@ -355,7 +355,15 @@ node scripts/build-skills.mjs
 node scripts/validate-skills.mjs
 ~~~
 
-검증기는 설치를 포함한 일반 시험과 워크트리 시험을 차례로 실행합니다. 동시에 실행할 파일 수는 각 묶음을 시작할 때 CPU 부하, 가용 메모리와 OS 임시 공간을 보고 정합니다. 재개 동작만 확인할 때는 `node --test tests/worktree-resume.test.mjs`, 정리만 확인할 때는 `node --test "tests/worktree-cleanup*.test.mjs"`를 사용합니다. 공통 동작을 바꿨다면 [검증 범위를 넓히는 기준](.agents/skills/memory-execute/references/validation-scope.md#워크트리-시험-선택)을 확인합니다.
+검증기는 설치를 포함한 일반 시험과 워크트리 시험을 차례로 실행합니다. 각 묶음을 시작할 때 CPU 부하, 가용 메모리와 OS 임시 공간을 보고 동시에 실행할 파일 수를 정하며, 그 수와 근거를 한 줄로 알려 줍니다.
+
+일부 시험만 확인할 때는 저장소 root에서 이름을 골라 실행합니다. 다음은 재개 동작만 확인하는 명령입니다. 정리만 확인할 때는 이름을 `worktree-cleanup*`로 바꿉니다.
+
+~~~powershell
+node --input-type=module -e "import { runSelected } from './scripts/validate-skills.mjs'; process.exitCode = runSelected(['worktree-resume'])"
+~~~
+
+고른 이름이 잘못됐으면 아무것도 실행하지 않고, 실행한 시험이 없으면 실패로 끝납니다. 쓸 수 있는 이름과 `node --test`로 직접 실행할 때 주의할 점은 [선별 실행](.agents/skills/memory-execute/references/validation-scope.md#선별-실행)에 있습니다. 공통 동작을 바꿨다면 [검증 범위를 넓히는 기준](.agents/skills/memory-execute/references/validation-scope.md#워크트리-시험-선택)을 확인합니다.
 
 성공은 exit 0, 검사 실패·도구 오류는 exit 1입니다. 다른 디렉터리에서는 스크립트의 절대 경로를 지정하면 됩니다. CLI 옵션은 없습니다. 검사 결과에는 종류별 검사 수·제외 진단 수·오류 수와 제외/실패의 파일·행·사유가 표시됩니다. fence 안 링크 여러 개는 하나의 제외 진단에 개수를 함께 표시합니다.
 
@@ -373,7 +381,7 @@ node scripts/validate-skills.mjs
 - **Git:** OS 임시 저장소에서 ignore 부정 패턴·부모 제외·NUL 출력·tracked 경로·오류와 표준/과거 메시지 식별을 확인합니다. commit-check 문서의 secret 검사 명령을 정확히 하나 추출해 shell 없이 실행하고, 가짜 값을 stage하면 파일명만 나오고 값은 나오지 않는지, 저장소에 설정된 textconv 변환기를 실행하지 않는지, 깨끗하면 stdout·stderr가 모두 비는지 확인합니다. 임시 저장소의 명시 파일만 staging하고 소유 경로를 확인한 뒤 정리합니다. 실제 프로젝트의 index·config·current를 변경하지 않습니다.
 - **스킬 발동 경계:** `evals/routing`의 영어 trigger case로 공개 스킬의 발동 순위, negative의 owner, description 쌍 유사도(0.75 이상 실패), 트리거 문구를 단어 겹침 근사로 검사합니다. 한국어 요청과 실제 모델의 발동은 판단하지 않습니다([Skill Routing](.agents/skills/memory-execute/references/validation-scope.md#skill-routing)).
 
-회귀 검사만 실행하려면 `node --test tests/validate-skills.test.mjs tests/build-skills.test.mjs tests/repository-skills.test.mjs tests/skills-install.test.mjs tests/skill-routing.test.mjs`를 사용합니다. 스킬 검사 회귀는 네트워크와 실제 Windows 흔적 조회 없이 `node --test "tests/skill-audit-*.test.mjs"`로 따로 실행합니다. 병렬 작업의 전체 흐름만 보려면 `node --test tests/worktree-flow.test.mjs`를 실행합니다. 전체 검사는 격리 npx 통합 시험을 포함해 네트워크와 skills CLI1.7.4 다운로드가 필요합니다. 시험한 환경은 Node26.12.1·Windows이며 전체 검사는 Node22.20 이상을 요구합니다. Native 모델 호출은 별도 시험입니다.
+문서 검사 없이 기본 회귀만 실행하려면 [선별 실행](.agents/skills/memory-execute/references/validation-scope.md#선별-실행)에 `validate-skills`, `build-skills`, `repository-skills`, `skills-install`, `skill-routing`을 넣습니다. 스킬 검사 회귀는 `skill-audit-*`이며 네트워크와 실제 Windows 흔적 조회 없이 실행합니다. 병렬 작업의 전체 흐름만 보려면 `worktree-flow`를 넣습니다. 전체 검사는 격리 npx 통합 시험을 포함해 네트워크와 skills CLI1.7.4 다운로드가 필요합니다. 시험한 환경은 Node26.12.1·Windows이며 전체 검사는 Node22.20 이상을 요구합니다. Native 모델 호출은 별도 시험입니다.
 
 실제 모델을 호출하는 개발용 측정은 회귀에 들어가지 않으므로 필요할 때 따로 실행합니다. 행동 eval(`node scripts/eval-skill-behavior.mjs --model <id>`)이 하는 일은 다음과 같습니다.
 

@@ -3,15 +3,14 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { buildSkills } from './build-skills.mjs';
 import { createResultDirectory, resultName, resultsRoot } from './measure-skill-routing.mjs';
+import { startedDirectly } from './validate-skills.mjs';
 import { repository, names, createRun, assertOwned, cli, installed, finishRun, command, clean, save, noLinks, within, installerEnv, sha } from '../tests/helpers/skills-install.mjs';
 import { parseEvents, skillRouting, assertClaudeFixtureConfig, withoutParentSession } from '../tests/helpers/native-skills-smoke.mjs';
 
 // targetSkills에 있는 스킬의 압박 시나리오를 실제 모델로 실행하는 on-demand 행동 eval이다.
 // 회귀 검사(validate-skills)는 이 파일과 시나리오를 실행하지 않는다.
-const scriptPath = fileURLToPath(import.meta.url);
 export const behaviorRoot = path.join(repository, 'evals', 'behavior');
 const fixturesRoot = path.join(behaviorRoot, 'fixtures');
 export const targetSkills = ['prj-memory-execute', 'prj-memory-review', 'prj-grill-me', 'prj-release-tester'];
@@ -861,6 +860,6 @@ export async function main(argv, deps = {}) {
   } catch (error) { return fail(error); }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === scriptPath) {
+if (startedDirectly(import.meta)) {
   main(process.argv.slice(2)).then(code => { process.exitCode = code; }, error => { console.error('환경 오류: ' + clean(error?.message)); process.exitCode = 1; });
 }

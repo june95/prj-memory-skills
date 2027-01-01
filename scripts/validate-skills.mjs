@@ -4,7 +4,9 @@ import os from 'node:os';
 import vm from 'node:vm';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
+import Module from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isMainThread } from 'node:worker_threads';
 
 const scriptPath = fileURLToPath(import.meta.url);
 const projectRoot = path.resolve(path.dirname(scriptPath), '..');
@@ -19,6 +21,23 @@ const javaScriptMimes = new Set([
   'text/javascript1.2', 'text/javascript1.3', 'text/javascript1.4', 'text/javascript1.5',
   'text/jscript', 'text/livescript', 'text/x-ecmascript', 'text/x-javascript'
 ]);
+
+/**
+ * import.meta를 받아 그 모듈이 node로 직접 실행한 시작 파일인지 알려 준다. scripts의 실행 파일이 함께 쓴다.
+ * Node는 시작 파일의 링크를 풀어 열지만 argv[1]에는 부른 경로를 그대로 둔다. 그래서 둘을 바로 비교하지 않는다.
+ * 이 모듈을 본 실행보다 먼저 불러오거나, 주소를 바꾸는 로더나 --entry-url을 쓰는 실행까지 맞추지는 않는다.
+ */
+export function startedDirectly({ main, url }) {
+  // main은 Node 22.18보다 낮은 버전과 23, 24.0~24.1에 없고, --import로 먼저 불러온 시작 파일에서는 false다. 그때는 경로를 견준다.
+  if (main) return true;
+  // 표준 입력(-)이나 -e, -p로 실행하면 argv[1]은 시작 파일이 아니다. 작업자 스레드는 부모의 -e를 물려받지만 argv[1]은 자기 시작 파일이다.
+  const called = process.argv[1];
+  if (!called || called === '-' || (isMainThread && process.execArgv.some(arg => /^(?:-e|-p|-pe|--eval|--print)(?:=|$)/.test(arg)))) return false;
+  // 링크를 풀지는 옵션마다 달라서, Node가 시작 파일을 찾을 때 쓰는 함수에 맡긴다. 문서에는 없지만 main이 없는 버전에는 모두 있다.
+  const start = Module._findPath?.(path.resolve(called), null, true);
+  // 주소 뒤의 ?는 로더가 붙이기도 해서 보지 않는다.
+  return Boolean(start) && pathToFileURL(start).href === url.split(/[?#]/)[0];
+}
 
 /** @typedef {{check:string,file:string|null,line:number|null,message:string,severity:'error'|'info'}} Diagnostic */
 /** @typedef {{checked:number,skipped:number,diagnostics:Diagnostic[]}} CheckResult */
@@ -1182,6 +1201,9 @@ export const manualSuites = ['behavior-eval', 'release-tester-manual'];
  */
 export const suiteGroups = [regressionSuites.filter(name => !name.startsWith('worktree-')), regressionSuites.filter(name => name.startsWith('worktree-'))];
 
+/** 선별 실행에서 이름 하나로 여러 파일을 고르는 묶음이다. 안내(validation-scope.md)에 적은 것만 받는다. */
+export const suiteFamilies = ['skill-audit-*', 'worktree-cleanup*', 'worktree-release*', 'worktree-*'];
+
 // 묶음마다 적용한다.
 const suiteTimeout = 4 * 60 * 60 * 1000;
 
@@ -1193,6 +1215,21 @@ export function suiteListIssues(files, listed = regressionSuites, manual = manua
     ...[...new Set(all)].filter(name => !names.includes(name)).map(name => '시험 파일이 없는 이름: ' + name),
     ...[...new Set(all.filter((name, index) => all.indexOf(name) !== index))].map(name => '두 번 적힌 이름: ' + name),
   ];
+}
+
+/**
+ * tests 폴더를 실행 목록과 대조한다. mismatched는 목록과 다른 이름이고, unusable은 시험을 시작할 수 없는 문제다.
+ * 링크는 다른 시험을 실행하고도 적힌 이름으로 세므로 폴더처럼 거절한다.
+ */
+function testFolderIssues() {
+  const folder = path.join(projectRoot, 'tests');
+  try {
+    const names = fs.readdirSync(folder), others = names.filter(name => name.endsWith('.test.mjs') && !fs.lstatSync(path.join(folder, name)).isFile());
+    return { mismatched: suiteListIssues(names), unusable: others.map(name => '폴더나 링크인 시험: ' + path.basename(name, '.test.mjs')) };
+  } catch (error) {
+    // 오류 원문에는 절대 경로가 들어 있다.
+    return { mismatched: [], unusable: ['tests 폴더를 읽을 수 없습니다: ' + error.code] };
+  }
 }
 
 // 두 묶음은 수십 분 이상 걸릴 수 있어 각각 시작할 때 다시 측정한다.
@@ -1215,23 +1252,33 @@ function availableResources() {
   };
 }
 
-/** 파일마다 별도 Git·Node 프로세스와 임시 폴더를 쓴다. 자원 정보가 불충분하면 한 파일씩 실행한다. */
-function concurrency(probe) {
+/**
+ * 동시에 실행할 파일 수와 그 수를 정한 제한이다. 파일마다 별도 Git·Node 프로세스와 임시 폴더를 쓴다.
+ * 자원 정보가 불충분하면 한 파일씩 실행한다. 여러 제한이 같은 수면 먼저 적은 것을 근거로 삼는다.
+ */
+function concurrency(files, probe) {
+  const limits = { '파일 수': files, '최대 8개': 8 };
   try {
     // 잠깐 튄 값 하나가 긴 묶음 전체의 실행 수를 정하지 않도록 다섯 번 읽는다.
     const readings = Array.from({ length: 5 }, () => probe());
-    if (readings.some(({ cpus, memory, storage }) =>
-      !Number.isInteger(cpus) || cpus < 1 || !Number.isFinite(memory) || !Number.isFinite(storage))) return 1;
-    // CPU 유휴는 중앙값이다. 0~1을 벗어난 값은 여유가 없는 것으로 센다.
-    const idle = readings.map(({ idle }) => idle >= 0 && idle <= 1 ? idle : 0).sort((a, b) => a - b)[2];
-    if (idle <= 0.25) return 1;
+    // CPU 유휴는 중앙값이다. 0~1을 벗어난 값은 가장 낮은 것으로 센다. 그런 값이 중앙값이면 CPU 부하를 알 수 없다.
+    const idle = readings.map(({ idle }) => idle >= 0 && idle <= 1 ? idle : -1).sort((a, b) => a - b)[2];
+    const known = idle >= 0 && readings.every(({ cpus, memory, storage }) =>
+      Number.isInteger(cpus) && cpus > 0 && Number.isFinite(memory) && Number.isFinite(storage));
     // 나머지는 가장 적은 값이다. CPU는 절반까지만, 메모리와 임시 공간은 각각 1 GiB를 남기고 파일당 512 MiB를 잡는다.
     const lowest = key => Math.min(...readings.map(reading => reading[key]));
-    const cpus = lowest('cpus'), slots = Math.floor(Math.min(lowest('memory'), lowest('storage')) / (512 * 1024 ** 2)) - 2;
-    return Math.max(1, Math.min(8, Math.floor(cpus / 2), Math.floor(cpus * idle), slots));
+    const slots = key => Math.floor(lowest(key) / (512 * 1024 ** 2)) - 2;
+    Object.assign(limits, known ? {
+      'CPU 수': Math.floor(lowest('cpus') / 2),
+      'CPU 부하': idle > 0.25 ? Math.floor(lowest('cpus') * idle) : 1,
+      '메모리': slots('memory'),
+      '임시 공간': slots('storage'),
+    } : { '측정 불가': 1 });
   } catch {
-    return 1;
+    limits['측정 불가'] = 1;
   }
+  const limit = Math.max(1, Math.min(...Object.values(limits)));
+  return { limit, reason: Object.keys(limits).find(key => limits[key] <= limit) };
 }
 
 /** 묶음의 시험이 모두 통과했을 때의 종료 코드다. node는 아무것도 실행하지 못해도 0으로 끝날 수 있어 0은 성공으로 보지 않는다. */
@@ -1243,33 +1290,61 @@ export const allPassed = 100;
  * run은 목록을 그대로 받아 적힌 순서대로 시작하고, 없는 파일을 실패로 남긴다. 글자로 바꿔 넘기므로 이 함수 밖의 이름은 쓸 수 없다.
  */
 function runFiles({ allPassed, root, nodeOptions }) {
-  const [fs, { run }, { spec: Spec, tap }] = ['node:fs', 'node:test', 'node:test/reporters'].map(name => process.getBuiltinModule(name));
-  const [limit, ...files] = process.argv.slice(2);
+  const [fs, path, { run }, { spec: Spec, tap }] = ['node:fs', 'node:path', 'node:test', 'node:test/reporters'].map(name => process.getBuiltinModule(name));
+  const [limit, ...files] = process.argv.slice(2), nameOf = file => path.basename(file, '.test.mjs');
   process.exitCode = 1;
   // Windows는 작업 폴더 이름 끝의 점과 공백을 지운다. 그러면 시험이 이름이 비슷한 다른 폴더에서 읽고 쓴다.
   const [here, there] = ['.', root].map(folder => fs.statSync(folder, { bigint: true }));
-  if (here.dev !== there.dev || here.ino !== there.ino) return console.error('저장소를 작업 폴더로 쓸 수 없어 시험을 실행하지 않습니다: ' + root);
+  if (here.dev !== there.dev || here.ino !== there.ino) return console.error('저장소를 작업 폴더로 쓸 수 없어 시험을 실행하지 않습니다.');
   if (nodeOptions !== undefined) process.env.NODE_OPTIONS = nodeOptions;
   // 시간 초과나 중단 신호를 받으면 실행 중인 시험 파일도 멈춘다. run은 신호를 스스로 처리하지 않아 시험 파일이 남는다.
   const stop = new AbortController();
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => { stop.abort(); process.exit(1); });
-  // 합계(file이 없는 요약)가 성공이고, 끝난 시험과 describe, 파일 가운데 통과하지 못한 것이 없어야 성공이다. 건너뛴 것과 todo는 뺀다.
+  // 요약이 모두 성공이고, 끝난 시험과 describe, 파일 가운데 통과하지 못한 것이 없어야 성공이다. 건너뛴 것과 todo는 뺀다.
   // Node 22와 24의 합계에는 describe 자체의 실패가 빠진다. todo 시험이 실패한 파일의 비정상 종료는 모든 버전의 합계와 test:fail에 빠진다.
   let failed = false;
+  // 합계는 시험을 등록하지 않은 파일과 도중에 종료 코드 0으로 끝난 파일을 통과 1건으로 센다. 그래서 건수는 파일별 요약으로 확인한다.
+  // 요약은 파일마다 한 번, 합계(file이 없는 요약)로 한 번 온다. 두 번 왔거나 건수가 빠지거나 올바른 수가 아닌 요약은 믿지 않는다.
+  const counted = new Map(), keys = ['tests', 'skipped', 'todo'];
+  const known = counts => keys.every(key => Number.isInteger(counts?.[key]) && counts[key] >= 0) && counts.tests >= counts.skipped + counts.todo;
+  const report = (cause, matches) => {
+    const names = files.map(nameOf).filter(name => matches(counted.get(name)));
+    if (names.length) console.error(cause + ': ' + names.join(', '));
+    return names.length;
+  };
   run({ files, concurrency: Number(limit), signal: stop.signal })
     .on('test:complete', ({ details, skip, todo }) => { failed ||= !details.passed && skip === undefined && todo === undefined; })
-    .on('test:summary', ({ file, success }) => { if (!file) process.exitCode = success && !failed ? allPassed : 1; })
+    .on('test:summary', ({ file, success, counts }) => {
+      const name = file ? nameOf(file) : '';
+      counted.set(name, counted.has(name) ? undefined : counts);
+      failed ||= !success;
+    })
+    .on('end', () => {
+      const total = counted.get(''), each = files.map(file => counted.get(nameOf(file)));
+      // 합계는 파일별 건수의 합과 같다. 실패했거나 시험이 없는 파일은 그 자체도 한 건으로 세므로 그때는 대조하지 않는다.
+      const whole = !failed && each.every(counts => known(counts) && counts.tests);
+      const totalled = known(total) && (!whole || keys.every(key => total[key] === each.reduce((sum, counts) => sum + counts[key], 0)));
+      if (!totalled) console.error('Node의 합계를 확인할 수 없습니다.');
+      const uncounted = report('집계를 확인할 수 없는 파일(시험을 등록하지 않았거나 도중에 끝남)', counts => !known(counts));
+      const empty = report('시험이 0건인 파일', counts => counts?.tests === 0);
+      const idle = report('건너뛴 시험과 todo만 있는 파일', counts => counts?.tests > 0 && counts.tests === counts.skipped + counts.todo);
+      process.exitCode = totalled && !failed && !uncounted && !empty && idle < files.length ? allPassed : 1;
+    })
     // node --test의 기본 형식이다. Node 22에서 터미널이 아닐 때만 tap이다.
     .compose(process.stdout.isTTY || Number(process.versions.node.split('.')[0]) > 22 ? new Spec() : tap)
     .pipe(process.stdout);
 }
 
-/** 실제 설치와 워크트리 시험은 별도 묶음이다. 모두 통과하면 status가 allPassed다. probe와 launch, root는 회귀 시험에서만 교체한다. */
-export function runGroup(group, { probe = availableResources, launch = spawnSync, root = projectRoot } = {}) {
+/**
+ * 실제 설치와 워크트리 시험은 별도 묶음이다. 모두 통과하면 status가 allPassed다.
+ * label은 시작 안내에 적을 묶음의 이름이다. probe와 launch, root는 회귀 시험에서만 교체한다.
+ */
+export function runGroup(group, { label = '선별', probe = availableResources, launch = spawnSync, root = projectRoot } = {}) {
   if (!group.length) throw new Error('빈 시험 묶음은 실행할 수 없습니다.');
   const repeated = group.filter((name, index) => group.indexOf(name) !== index);
   if (repeated.length) throw new Error('묶음에 두 번 적힌 시험이 있습니다: ' + repeated.join(', '));
-  const limit = Math.min(group.length, concurrency(probe));
+  const { limit, reason } = concurrency(group.length, probe);
+  console.log(`[${label}] 파일 ${group.length}개, 동시 실행 ${limit}개, 근거: ${reason}`);
   return launch(process.execPath, ['-', String(limit), ...group.map(name => path.join(root, 'tests', name + '.test.mjs'))],
     // 다른 시험 안에서 실행하면 Node가 넣은 NODE_TEST_CONTEXT 때문에 run이 파일을 하나도 실행하지 않고 성공한다.
     // NODE_OPTIONS의 이름 거르기도 파일을 통째로 건너뛰게 한다. 그래서 이 프로세스에서는 빼고 시험 파일에만 넘긴다.
@@ -1279,6 +1354,25 @@ export function runGroup(group, { probe = availableResources, launch = spawnSync
 }
 
 /** 앞 묶음이 실패해도 뒤 묶음을 실행해 모든 실패를 한 번에 보여 준다. 시간 초과와 신호 종료도 실패다. 모두 성공했을 때만 true다. */
+function runInTurn(groups, run) {
+  let passed = true;
+  for (const [index, group] of groups.entries()) {
+    let cause;
+    try {
+      const { status, error, signal } = run(group, index);
+      if (status === allPassed && !error && !signal) continue;
+      cause = error?.code ?? signal;
+    } catch (error) {
+      cause = error?.code ?? error?.message;
+    }
+    // Node가 낸 오류의 원문에는 실행 파일이나 저장소의 경로가 들어 있어 코드만 적는다.
+    console.error('회귀 검사 실패' + (cause ? ': ' + cause : ''));
+    passed = false;
+  }
+  return passed;
+}
+
+/** 전체 검사의 두 묶음을 실행한다. 모두 성공했을 때만 true다. */
 export function runSuites(groups = suiteGroups, run = runGroup) {
   // 올바른 파일 목록이라도 실행 묶음을 만들 때 빠지거나 중복되면 안 된다.
   const files = regressionSuites.map(name => name + '.test.mjs');
@@ -1290,20 +1384,28 @@ export function runSuites(groups = suiteGroups, run = runGroup) {
     for (const issue of issues) console.error('FAIL: ' + issue);
     return false;
   }
-  let passed = true;
-  for (const group of groups) {
-    try {
-      const suite = run(group);
-      if (suite.status === allPassed && !suite.error && !suite.signal) continue;
-      console.error(suite.error?.message || '회귀 검사 실패');
-    } catch (error) {
-      console.error(error?.message || '회귀 검사 시작 실패');
-    }
-    passed = false;
-  }
-  return passed;
+  return runInTurn(groups, (group, index) => run(group, { label: ['설치·일반', '워크트리'][index] }));
 }
 
+/**
+ * 등록된 시험 가운데 고른 것만 전체 검사와 같은 방식으로 실행하고 종료 코드를 돌려준다.
+ * 하나라도 잘못 고르면 아무것도 실행하지 않는다. run은 회귀 시험에서만 교체한다.
+ */
+export function runSelected(choices = [], run = runGroup) {
+  const groups = [[...suiteGroups[0], ...manualSuites], suiteGroups[1]], listed = groups.flat(), issues = Object.values(testFolderIssues()).flat();
+  const picked = [choices].flat().map(choice => listed.filter(name =>
+    name === choice || (suiteFamilies.includes(choice) && name.startsWith(choice.slice(0, -1))))), names = picked.flat();
+  if (!picked.length) issues.push('고른 시험이 없습니다.');
+  for (const [index, matches] of picked.entries()) {
+    // 잘못 적은 값에는 경로나 비밀값이 들어 있을 수 있어 몇 번째인지만 알린다.
+    if (!matches.length) issues.push(`${index + 1}번째 이름이 실행 목록에 없습니다(폴더와 .test.mjs는 빼고 적는다).`);
+  }
+  for (const name of new Set(names)) if (names.indexOf(name) !== names.lastIndexOf(name)) issues.push('겹치게 고른 이름: ' + name);
+  for (const issue of issues) console.error('FAIL: ' + issue);
+  if (issues.length) return 1;
+  const chosen = groups.map(group => group.filter(name => names.includes(name))).filter(group => group.length);
+  return runInTurn(chosen, group => run(group)) ? 0 : 1;
+}
 
 /** suites는 시험에서 묶음 실행을 대신하려고 넘긴다. */
 export function main({ root = projectRoot, runRegressionTests = true, suites = runSuites } = {}) {
@@ -1312,8 +1414,10 @@ export function main({ root = projectRoot, runRegressionTests = true, suites = r
   root = path.resolve(root);
   let failed = false;
   if (runRegressionTests) {
-    for (const issue of suiteListIssues(fs.readdirSync(path.join(projectRoot, 'tests')))) { console.error('FAIL: ' + issue); failed = true; }
-    if (!suites()) failed = true;
+    const { mismatched, unusable } = testFolderIssues();
+    for (const issue of [...mismatched, ...unusable]) { console.error('FAIL: ' + issue); failed = true; }
+    // 목록만 다르면 다른 실패도 함께 보이도록 실행한다.
+    if (unusable.length || !suites()) failed = true;
   }
   try {
     const files = collectDocuments(root);
@@ -1341,7 +1445,7 @@ export function main({ root = projectRoot, runRegressionTests = true, suites = r
   return failed ? 1 : 0;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === scriptPath) {
+if (startedDirectly(import.meta)) {
   if (process.argv.length > 2) {
     console.error('사용법: node scripts/validate-skills.mjs (CLI 옵션 없음)');
     process.exitCode = 1;

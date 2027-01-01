@@ -3,13 +3,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { buildSkills } from './build-skills.mjs';
+import { startedDirectly } from './validate-skills.mjs';
 import { repository, names, createRun, consumer, cli, installed, finishRun, command, clean, save, noLinks } from '../tests/helpers/skills-install.mjs';
 import { parseEvents, skillRouting, assertClaudeFixtureConfig, agentChildEnv } from '../tests/helpers/native-skills-smoke.mjs';
 
 // 공개 스킬의 실제 발동을 모델로 측정하는 on-demand 도구다. 회귀 검사(validate-skills)는 이 파일을 실행하지 않는다.
-const scriptPath = fileURLToPath(import.meta.url);
 const casesRoot = path.join(repository, 'evals', 'routing');
 export const resultsRoot = path.join(repository, 'evals', 'results');
 const perRunBudgetUsd = 0.5;
@@ -323,6 +322,6 @@ export async function main(argv, deps = {}) {
   } catch (error) { return fail(error); }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === scriptPath) {
+if (startedDirectly(import.meta)) {
   main(process.argv.slice(2)).then(code => { process.exitCode = code; }, error => { console.error('환경 오류: ' + clean(error?.message)); process.exitCode = 1; });
 }
