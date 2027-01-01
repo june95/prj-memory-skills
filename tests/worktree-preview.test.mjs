@@ -1,6 +1,6 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -641,6 +641,47 @@ test('preview writes nothing, including Git admin, history and locks', () => {
     if (verb === 'worktree') assert.equal(args[0], 'list');
     if (verb === 'config') assert.ok(args.includes('--get-all'));
   }
+});
+
+test('queries share the console of the helper, and without one every program stays hidden with the same answer', () => {
+  const ctx = prepared(), windows = process.platform === 'win32', recorder = path.join(base, 'console.cjs');
+  // 부른 프로그램마다 창 숨김 여부를 적는다. own은 도우미의 숨은 콘솔을 코드 페이지 437로 두고 끝날 때 다시 읽는다. Windows에서 콘솔이 없거나(none)
+  // 확인을 거절한(refused) 경우에는 도우미가 잘못 골라도 창이 뜨지 않게 늘 숨겨 실행한다.
+  put(recorder, [
+    "const cp = require('node:child_process'), fs = require('node:fs'), { spawnSync } = cp, { openSync } = fs, calls = [], opens = [];",
+    "const { CONSOLE_CASE, CONSOLE_RECORD } = process.env, windows = process.platform === 'win32', own = windows && CONSOLE_CASE === 'own';",
+    "const chcp = own && require('node:path').join(process.env.SystemRoot, 'System32', 'chcp.com');",
+    "const codePage = (...args) => own ? /\\d+/.exec(spawnSync(chcp, args, { encoding: 'latin1' }).stdout)[0] : null;",
+    "codePage('437');",
+    "cp.spawnSync = (file, args, options) => {",
+    "  calls.push([args.includes('-C') ? 'git' : file, options.windowsHide]);",
+    "  return spawnSync(file, args, windows && !own ? { ...options, windowsHide: true } : options);",
+    "};",
+    "fs.openSync = (file, flags, ...rest) => {",
+    "  if (/CONOUT\\$$/.test(file)) opens.push(flags);",
+    "  if (/CONOUT\\$$/.test(file) && CONSOLE_CASE === 'refused') throw Object.assign(new Error('refused'), { code: 'EACCES' });",
+    "  return openSync(file, flags, ...rest);",
+    "};",
+    "process.on('exit', () => fs.writeFileSync(CONSOLE_RECORD, JSON.stringify({ calls, opens, codePage: codePage() })));",
+    "require('node:module').syncBuiltinESMExports();",
+  ].join('\n'));
+  const answers = ['own', 'none', 'refused'].map(name => [['inspect', ctx.root], ['preview', ctx.root], ['preview', ctx.root, 'f'.repeat(32)]].map(args => {
+    const record = path.join(base, id() + '.json'), label = name + ' ' + args[0];
+    const out = spawnSync(process.execPath, ['--require', recorder, helper, ...args], { cwd: base, encoding: 'utf8', windowsHide: true, detached: name === 'none',
+      env: { ...env, CONSOLE_CASE: name, CONSOLE_RECORD: record }, timeout: 600000 });
+    assert(fs.existsSync(record), label + ': ' + out.stderr);
+    const { calls, opens, codePage } = json(record);
+    assert(calls.some(([program]) => program === 'git'), label);
+    for (const [program, hidden] of calls) {
+      // macOS의 mount는 창 숨김 값 없이 부른다.
+      assert.equal(hidden, program === '/sbin/mount' ? null : !(windows && name === 'own' && program === 'git'), label + ' ' + program);
+    }
+    assert.equal(calls.some(([program]) => /powershell/i.test(program)), windows && args[0] === 'preview', label);
+    assert.deepEqual([opens, codePage], [windows ? ['r'] : [], windows && name === 'own' ? '437' : null], label);
+    return [out.status, out.stdout, out.stderr];
+  }));
+  assert.deepEqual(answers[0].map(([status]) => status), [0, 0, 1]);
+  assert.deepEqual(answers.slice(1), [answers[0], answers[0]]);
 });
 
 test('a change between reading and returning discards the entire list', () => {

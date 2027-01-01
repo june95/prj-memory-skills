@@ -92,6 +92,35 @@ const runnerSource = [
   "process.stdout.write('finished');",
 ].join('\n');
 
+// 도우미가 부르는 프로그램마다 인자와 창 숨김 여부를 적고 그대로 실행한다.
+const recorderSource = [
+  "const childProcess = require('node:child_process'), fs = require('node:fs'), { spawnSync } = childProcess;",
+  "const file = __dirname + '/calls/' + require('node:crypto').randomUUID();",
+  'childProcess.spawnSync = (program, args, options) => {',
+  "  fs.appendFileSync(file, JSON.stringify({ argv: process.argv, program, args, hidden: options.windowsHide }) + '\\n');",
+  '  return spawnSync(program, args, options);',
+  '};',
+  "require('node:module').syncBuiltinESMExports();",
+].join('\n');
+// Windows에서 도우미의 콘솔을 함께 쓰는 조회다. 도우미의 목록과 대조하려고 여기에 따로 적는다.
+const shared = ['--exec-path', 'rev-parse', 'ls-files', 'ls-tree', 'check-ignore', 'merge-base', 'rev-list', 'for-each-ref', 'symbolic-ref', 'diff-tree',
+  'show -s', 'reflog show', 'worktree list', 'config --get-all'];
+/** 도우미가 그 프로젝트에서 부른 프로그램의 이름이다. Git은 하위 명령까지 적는다. Windows의 위 조회만 콘솔을 함께 쓰고 나머지는 모두 창을 숨겼는지 확인한다. */
+function programsOf(project) {
+  const names = new Set(), calls = fs.readdirSync(fx.calls).flatMap(file => read(path.join(fx.calls, file)).split('\n').slice(0, -1).map(line => JSON.parse(line)));
+  for (const { argv, program, args, hidden } of calls) {
+    if (!argv.some(arg => arg.startsWith(project))) continue;
+    let words = args.includes('-C') ? args.slice(args.indexOf('-C') + 2) : [path.parse(program).name.toLowerCase()];
+    while (words[0] === '-c') words = words.slice(2);
+    const name = words[0] === 'config' ? 'config ' + words.find(word => /^--(get-all|add|unset)$/.test(word))
+      : words.slice(0, /^(show|reflog|worktree)$/.test(words[0]) ? 2 : 1).join(' ');
+    // macOS의 mount는 창 숨김 값 없이 부른다.
+    assert.equal(hidden, name === 'mount' ? undefined : process.platform !== 'win32' || !shared.includes(name), name);
+    names.add(name);
+  }
+  return names;
+}
+
 const exec = (file, args, cwd = fx.base) => new Promise((resolve, reject) => {
   execFile(file, args, { cwd, env: fx.env, encoding: 'utf8', windowsHide: true, maxBuffer: 1 << 26, timeout: 300000 }, (error, stdout, stderr) => {
     if (error && typeof error.code !== 'number' && !error.signal || error?.signal && error.signal !== 'SIGKILL') return reject(error);
@@ -114,7 +143,7 @@ const helperOf = skill => {
 const owner = { propose: 'plan', preview: 'tidy', remove: 'tidy', progress: 'explain', inspect: 'intake' };
 /** 도우미를 별도 프로세스로 부른다. inspect는 단계를 가리지 않는 판별이라 스킬을 고를 수 있다. */
 async function cli(args, skill = owner[args[0]] ?? 'execute') {
-  const out = await exec(process.execPath, [helperOf(skill), ...args]);
+  const out = await exec(process.execPath, ['--require', fx.recorder, helperOf(skill), ...args]);
   assert.match(out.stdout, /^\{.*\}\n$/, out.stdout + out.stderr);
   return { exit: out.code, result: JSON.parse(out.stdout) };
 }
@@ -140,7 +169,7 @@ async function send(command, project, value, status) {
 }
 /** 명령을 step에서 강제 종료하고, 그 프로세스 번호를 아무도 쓰지 않는 번호로 바꾼다. 번호가 다시 쓰이면 소유자가 살아 있는 것으로 보인다. */
 async function crash(step, project, args) {
-  const out = await exec(process.execPath, [fx.runner, pathToFileURL(helperOf('execute')).href, args[0], step, ...args.slice(1)]);
+  const out = await exec(process.execPath, ['--require', fx.recorder, fx.runner, pathToFileURL(helperOf('execute')).href, args[0], step, ...args.slice(1)]);
   assert.deepEqual([out.stdout, out.stderr], ['', ''], `not killed at ${step}`);
   const lock = path.join(project, '.memory/worktrees/writer.lock');
   put(lock, JSON.stringify({ ...JSON.parse(read(lock)), pid: 2 ** 31 - 4 }, null, 2) + '\n');
@@ -298,8 +327,11 @@ describe('parallel flow', { concurrency: true }, () => {
     const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_/i.test(name)));
     const config = path.join(base, 'global.gitconfig');
     put(config, '[init]\n\tdefaultBranch = main\n[user]\n\tname = fixture\n\temail = fixture@example.invalid\n');
-    fx = { base, env: { ...env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: config, GIT_CEILING_DIRECTORIES: base }, install: path.join(base, 'install'), runner: path.join(base, 'runner.mjs') };
+    fx = { base, env: { ...env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: config, GIT_CEILING_DIRECTORIES: base }, install: path.join(base, 'install'), runner: path.join(base, 'runner.mjs'),
+      recorder: path.join(base, 'recorder.cjs'), calls: path.join(base, 'calls') };
     put(fx.runner, runnerSource);
+    put(fx.recorder, recorderSource);
+    fs.mkdirSync(fx.calls);
     for (const skill of ['plan', 'intake', 'execute', 'review', 'explain', 'tidy']) {
       const name = `prj-memory-${skill}`;
       fs.cpSync(path.join(repository, 'skills', name), path.join(fx.install, skill, name), { recursive: true });
@@ -429,6 +461,11 @@ describe('parallel flow', { concurrency: true }, () => {
     for (const file of ['notes.md', 'history/2026-01-01.md']) assert.equal(hash(fs.readFileSync(path.join(memory, file))), untouched[`.memory/${file}`], file);
     assert.deepEqual((await progressOf(project)).counted, ['4/4', '4/4']);
     assert.equal(await git(project, 'remote'), '');
+
+    // 콘솔을 함께 쓰는 조회와 창을 숨기는 프로그램이 이 흐름에 모두 나온다.
+    const programs = programsOf(project), hidden = ['status', 'merge-tree', 'commit-tree', 'update-ref', 'switch', 'worktree add', 'worktree remove', 'config --add', 'node'];
+    if (process.platform === 'win32') hidden.push('powershell');
+    assert.deepEqual([...shared, ...hidden].filter(name => !programs.has(name)), []);
   });
 
   test('each problem holds only its own work while the rest reaches the base', async () => {
@@ -486,6 +523,8 @@ describe('parallel flow', { concurrency: true }, () => {
     assert.deepEqual(spaces.map(space => fs.existsSync(space)), [true, false, true, true]);
     assert.equal(read(draft), '아직 옮기지 않은 메모\n');
     assert.deepEqual((await progressOf(project)).counted, ['3/6', '2/6']);
+    // 원래 폴더가 기준 브랜치에 있으면 반영은 merge로 한다.
+    assert(programsOf(project).has('merge'));
   });
 
   test('single work, old records and unregistered worktrees stay as they were in every separately installed skill', async () => {

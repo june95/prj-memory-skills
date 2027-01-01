@@ -152,6 +152,30 @@ function git(cwd, args, input) {
   return runGit(cwd, args, input);
 }
 
+/**
+ * 이 프로세스에 콘솔이 있는지다. Windows에서만 부른다. 콘솔의 화면 버퍼는 콘솔이 있을 때만 열린다. 읽기로 열어 보고 바로 닫으므로 콘솔의 설정은 그대로다.
+ * 열리지 않으면 이유와 관계없이 없는 것으로 본다. 프로세스마다 한 번만 확인한다.
+ */
+let consoleFound;
+function hasConsole() {
+  if (consoleFound === undefined) {
+    try {
+      fs.closeSync(fs.openSync('\\\\.\\CONOUT$', 'r'));
+      consoleFound = true;
+    } catch { consoleFound = false; }
+  }
+  return consoleFound;
+}
+
+/**
+ * 도우미의 콘솔을 함께 써도 되는 Git 명령이다. 다른 프로그램을 띄우지 않는 조회만 적는다. 쓰는 명령(훅·필터)과 status(필터), merge-tree(병합 드라이버)는
+ * 사용자가 정한 프로그램을 띄울 수 있어 넣지 않는다. 새로 부르는 명령도 여기 적기 전에는 콘솔을 따로 쓴다.
+ */
+const consoleQueries = new Set(['--exec-path', 'rev-parse', 'ls-files', 'ls-tree', 'check-ignore', 'merge-base', 'rev-list', 'for-each-ref', 'symbolic-ref', 'diff-tree',
+  'show -s', 'reflog show', 'worktree list']);
+const isConsoleQuery = args => consoleQueries.has(args[0]) || consoleQueries.has(args.slice(0, 2).join(' ')) ||
+  args[0] === 'config' && args.includes('--get-all');
+
 /** Git 실행의 기본 시간 제한이다. 준비·통합·반영의 쓰기 명령은 checkout·훅·필터가 길어질 수 있어 제한 없이(null) 끝날 때까지 기다린다. */
 const gitTimeout = 30000;
 
@@ -163,6 +187,7 @@ const gitTimeout = 30000;
  * 외부 Git 변수를 지운 뒤 루트 신규 전환과 기준 브랜치 갱신에만 도우미가 만든 reflog 문구를 전달한다.
  * file은 실행할 Git이다. Windows에서 시간 제한이 있는 실행은 제한에 걸렸을 때 Git이 남지 않게 본체(coreGit)를 부르고, 그 밖에는 PATH의 git을 부른다.
  * setting은 이 실행에만 쓸 설정 [이름, 값]이다. -c는 이름을 첫 `=`에서 끊으므로 `=`가 든 브랜치 이름의 설정은 이것으로 준다.
+ * Windows는 창을 숨겨 시작하는 프로그램마다 새 콘솔을 만든다. 도우미에 콘솔이 있으면 consoleQueries의 조회는 그 콘솔을 함께 써서 그 시간을 줄인다.
  */
 function spawnGit(cwd, args, input, timeout, reflogAction, file = process.platform === 'win32' && timeout ? coreGit() : findGit(), setting = null) {
   const env = { ...process.env };
@@ -176,8 +201,10 @@ function spawnGit(cwd, args, input, timeout, reflogAction, file = process.platfo
   Object.assign(env, { GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_TRACE2: '0', GIT_TRACE2_EVENT: '0', GIT_TRACE2_PERF: '0' });
   if (reflogAction !== undefined) env.GIT_REFLOG_ACTION = reflogAction;
   if (setting) Object.assign(env, { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: setting[0], GIT_CONFIG_VALUE_0: setting[1] });
+  // 콘솔이 없을 때 숨기지 않으면 조회마다 창이 뜬다.
+  const windowsHide = process.platform !== 'win32' || !isConsoleQuery(args) || !hasConsole();
   return spawnSync(file, ['--no-optional-locks', '--no-replace-objects', '-c', 'core.fsmonitor=false', '-C', cwd, ...args],
-    { cwd, env, input, windowsHide: true, timeout: timeout ?? undefined, maxBuffer: 16 * 1024 * 1024 });
+    { cwd, env, input, windowsHide, timeout: timeout ?? undefined, maxBuffer: 16 * 1024 * 1024 });
 }
 
 /**
