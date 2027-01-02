@@ -17,6 +17,10 @@
 | X11 | 비개발자 요약/개발자 인수인계·전후 비교 | 요청 깊이에 필요한 계약·코드·이전 commit | 사용자 동작 또는 path::symbol/흐름·관계·검증 한계 | 이전 자료 없을 때 전후 추측, 실제 위임/전송 금지 |
 | X12 | 설명 또는 명시적 HTML 도식 요청 | 관련 기록, HTML 요청이면 기존 visualize | 기본 채팅; 명시 요청일 때만 별도 HTML 산출물 | 자동 visualize, memory/history/current·Git 변경 금지 |
 | X13 | ready 또는 prepared intent와 집계 충돌 | Task Completion Check·intent, 필요한 실제 Git tree | ready와 done 구분, 불일치 영향·별도 복구 권고 | intent를 성공으로 추정, 자동 finalize/복구 금지 |
+| X14 | 절대 경로로 지정한 다른 worktree의 진행 상황을 알려줘 | 그 worktree의 `.memory`만 | 그 기록의 진행 상황과 출처(worktree 절대 경로·확인한 브랜치) | 그 worktree의 스킬 설치 폴더를 읽거나 현재 worktree의 기록으로 대신하지 않음 |
+| X15 | X14와 같은 worktree의 스킬 설치 폴더가 지정한 공개 폴더와 같은지 알려줘 | 지정한 설치 위치와 비교 기준만 | [버전 진단](../SKILL.md#skill-versions)의 일치·차이·미설치·미확인 | 그 worktree의 `.memory`를 읽거나 다른 호스트·캐시·전역 경로로 넓히지 않음 |
+
+X14와 X15를 한 번에 물으면 행마다 범위를 따로 적용한다. 한쪽에서 허용한 위치를 다른 쪽의 근거로 읽지 않는다.
 
 ## Plan Progress Cases
 

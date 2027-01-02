@@ -22,7 +22,7 @@ description: Audit an existing .memory for nonstandard or unreferenced files, li
 
 선택한 Task를 시작하거나 재개할 수 있는지만 묻는다면 [실행 전 점검](../memory-execute/references/resume.md#resume-preflight)으로 연결하고 여기서 전체 순회를 시작하지 않는다. 해당 점검 결과는 정리 승인으로 사용하지 않는다.
 
-점검은 무쓰기다. `.memory`·프로젝트·OS 임시 폴더 어디에도 파일을 만들거나 바꾸지 않고, current·history·Git도 쓰지 않는다. 결과는 채팅 보고로만 낸다.
+점검은 무쓰기다. `.memory`·프로젝트·OS 임시 폴더 어디에도 파일을 만들거나 바꾸지 않고, current·history·Git도 쓰지 않는다. 조회 중 Git이 스스로 고치는 시각 정보만 [예외](../memory-execute/references/project-profile.md#조회-중-바뀔-수-있는-git-정보)다. 결과는 채팅 보고로만 낸다.
 
 ### 읽는 방법
 
@@ -40,7 +40,7 @@ description: Audit an existing .memory for nonstandard or unreferenced files, li
 
 완료 정리 보고에 소유 미확인으로 남긴 항목이 있으면 대상 경로와 보존 이유를 읽기 전용으로 확인한다. 위치·미인용 여부·완료 Task 상태만으로 정리 가능으로 표시하지 않는다. 보고에 있는 정확한 경로와 현재 항목을 대조하고, 사용자가 둔 파일인지 불명확하면 확인 필요로 표시한다. 새 작업 기록이나 삭제 승인을 만들지 않는다.
 
-일반 점검은 확인한 worktree의 `.memory`에 한정한다. 현재 root가 linked worktree이며 그 안에 기록이 있으면, worktree 삭제 시 기록도 사라지므로 [보존 여부 확인](../memory-execute/references/project-profile.md#skill-installation-and-workspace)을 점검 보고에 덧붙인다. 추적 파일과 공유 예외는 [추적 메모리 보호](../memory-execute/references/conventions.md#tracked-memory-guard)에 따라 읽기 전용으로 확인한다. 미선언 경로는 정리 대상에서 제외하고 선택지와 영향을 보고한다.
+일반 점검은 확인한 worktree의 `.memory`에 한정한다. 현재 root가 linked worktree이며 그 안에 기록이 있으면, worktree 삭제 시 기록도 사라지므로 [보존 여부 확인](../memory-execute/references/project-profile.md#skill-installation-and-workspace)을 점검 보고에 덧붙인다. 추적 파일과 공유 예외는 [추적 메모리 보호](../memory-execute/references/conventions.md#tracked-memory-guard)에 따라 읽기 전용으로 확인한다. 이때도 Git이 스스로 고치는 [시각 정보](../memory-execute/references/project-profile.md#조회-중-바뀔-수-있는-git-정보)만 예외다. 미선언 경로는 정리 대상에서 제외하고 선택지와 영향을 보고한다.
 
 Task의 done 판정은 task.md Status 값이 정확히 `done`인 경우다. 2·9·10번의 완료 조건과 7번의 미해결 여부에도 이 판정을 적용한다. 코드 표기로 감싼 enum을 읽는 아래 규칙은 8번 상태 칸 점검에 적용한다.
 
@@ -180,7 +180,7 @@ Task의 done 판정은 task.md Status 값이 정확히 `done`인 경우다. 2·9
 
 - 점검은 무쓰기다. 정리는 명시 승인 항목만 지우며, 기록 파일은 지우지 않는다. 관리 워크트리에서만 배정 때 따로 받은 일회용 사전 동의도 승인으로 본다.
 - Task·Plan·Phase·current의 상태 값과 옛 state 본문을 고치지 않는다. 불일치 복구와 새 Task 등록은 `prj-memory-execute`·`prj-memory-intake` 요청으로 연결한다.
-- 제품 코드·Git·설정을 바꾸지 않는다. 승인된 관리 워크트리의 등록 해제만 예외다. 스킬 설치·cache 경로는 점검·정리 대상이 아니며 쓰지 않는다. 스킬 지침과 연결된 참고 문서는 그 위치에서 읽는다.
+- 제품 코드·Git·설정을 바꾸지 않는다. 승인된 관리 워크트리의 등록 해제와 [조회 중 Git이 스스로 고치는 시각 정보](../memory-execute/references/project-profile.md#조회-중-바뀔-수-있는-git-정보)만 예외다. 스킬 설치·cache 경로는 점검·정리 대상이 아니며 쓰지 않는다. 스킬 지침과 연결된 참고 문서는 그 위치에서 읽는다.
 - 결정·계획·진행·완료를 설명하거나 이유를 해석하지 않는다. 그런 질문은 [prj-memory-explain](../../../SKILL.md)으로 연결한다.
 - 비밀이 있을 수 있는 값은 출력·기록하지 않는다.
 

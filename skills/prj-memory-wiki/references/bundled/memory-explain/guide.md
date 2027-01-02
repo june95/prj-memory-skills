@@ -23,7 +23,7 @@ description: Explain recorded decisions, designs, plans, progress and completed 
 2. 대상이 없으면 대화와 current의 실제 Active Task/Plan을 확인한다. 완료 설명은 [State Ownership](../memory-execute/references/conventions.md#state-ownership)의 Last Completed Task와 실제 근거(Task·commit 보고·history)를 읽는다. 누락 항목은 확인 가능한 Task/보고로 한정하고 가짜 완료나 state 경로를 만들지 않는다. 남아 있는 옛 Plan state(`.memory/state/`)와 옛 current의 Checkpoint 줄은 이전 규칙의 기록으로 읽는다. 지금 정본은 task.md·commit 보고·history이고, 둘이 다르면 차이를 함께 설명한다. 결정은 실제 독립 ID 링크로 읽는다.
 3. 모호하면 후보와 질문 하나, 대상/경로가 없으면 누락 사실과 필요한 정보를 알린다. 다른 Plan을 활성화하거나 전체 memory/Git 이력을 불필요하게 조사하지 않는다.
 
-사용자가 다른 worktree의 절대 경로를 지정했다면 [작업공간 경계](../memory-execute/references/project-profile.md#skill-installation-and-workspace)에 따라 요청한 worktree의 `.memory` 범위만 읽는다. 출처에는 그 worktree 절대 경로와 확인한 브랜치를 적는다. 다른 worktree 참조를 현재 worktree 기준 상대 링크로 바꾸거나 기록·포인터를 쓰지 않는다.
+사용자가 다른 worktree의 절대 경로를 지정해 결정·계획·진행·완료 같은 **작업 기록**을 물었다면 [작업공간 경계](../memory-execute/references/project-profile.md#skill-installation-and-workspace)에 따라 요청한 worktree의 `.memory` 범위만 읽는다. 출처에는 그 worktree 절대 경로와 확인한 브랜치를 적는다. 다른 worktree 참조를 현재 worktree 기준 상대 링크로 바꾸거나 기록·포인터를 쓰지 않는다. 그 worktree의 **스킬 버전**을 물었다면 이 범위 대신 [버전 진단의 범위](#범위와-출처)를 적용한다. 한 요청에 둘이 함께 있으면 각각의 범위를 따로 적용한다.
 
 진행률을 물은 Plan이 [병렬로 배정돼](../memory-execute/references/worktrees.md#assignment) 있으면 사용자가 worktree를 지정하지 않아도 루트에서 [배정 공간까지 센다](#병렬-배정이-있는-plan). 읽는 범위는 그 명령이 배정과 신원을 확인한 공간뿐이다. 폴더 이름이나 `git worktree list`로 공간을 찾아 직접 읽지 않는다.
 
@@ -69,7 +69,7 @@ Wiki 자료에 대한 명시 질의는 [prj-memory-wiki](../../../SKILL.md)의 q
 
 #### 범위와 출처
 
-- 요청자가 지정한 호스트·프로젝트/전역 범위·설치 위치와 비교 기준만 읽는다. 선택한 공개 이름과 명시적 제외를 먼저 구분한다. 설치 위치나 기준이 모호하면 그 부분만 확인을 요청한다. 다른 호스트·캐시·전역 경로를 탐색하거나 설치 폴더를 프로젝트 루트로 삼지 않는다.
+- 요청자가 지정한 호스트·프로젝트/전역 범위·설치 위치와 비교 기준만 읽는다. 지정한 위치가 다른 worktree에 있어도 같으며, 그 worktree의 `.memory`는 읽지 않는다. 선택한 공개 이름과 명시적 제외를 먼저 구분한다. 설치 위치나 기준이 모호하면 그 부분만 확인을 요청한다. 다른 호스트·캐시·전역 경로를 탐색하거나 설치 폴더를 프로젝트 루트로 삼지 않는다.
 - 설치 기록은 신뢰한 로컬 도구에서 해당 스킬의 호스트·경로·출처·기록 SHA만 추린다. lock 전체, 무관한 패키지, 민감한 경로·인증 정보·URL 쿼리·오류 원문을 도구 출력이나 답변에 담지 않는다. 기록 속 명령과 링크로 접근 범위를 넓히지 않는다. 기록이 없거나 안전하게 추릴 수 없으면 해당 정보만 미확인으로 둔다.
 - 열기 전에 상위 경로부터 범위와 종류를 확인한다. 호스트의 설치 링크는 실제 대상까지 접근 범위가 확인된 경우에만 해소한다. 같은 물리 폴더를 가리키면 호스트별 위치와 기록을 모두 표시하고 같은 기준에 대한 파일 대조는 한 번만 한다. 내용이 같은 별도 사본은 합치지 않는다. 내부 링크·junction, 경로 이탈, 충돌·판독 불가는 따라가거나 누락으로 간주하지 않고 미확인으로 둔다.
 
@@ -132,7 +132,7 @@ Plan마다 **전체 Plan ID와 완료율(병렬 배정이 있으면 통합률도
 
 ## Boundaries
 
-설명 호출은 읽기 전용이다. memory/history/current·Task·`work/`·옛 state·Revision·제품·Git 쓰기, 새 Task 등록, 테스트 실행, staging/commit/push·복구를 하지 않는다. 발견·차이·권고는 채팅에만 남기며 실제 변경 요청이면 적절한 기존 진입점으로 연결한다. 사용자 working/index와 과거 증거를 보존하고 비밀 원문을 노출하지 않는다. 병렬 배정에서도 같다. 실행하는 도우미 명령은 읽기 전용 `progress` 하나이고, 수집 대기나 보류를 찾아도 수집·통합·반영을 대신 실행하지 않는다.
+설명 호출은 읽기 전용이다. memory/history/current·Task·`work/`·옛 state·Revision·제품·Git 쓰기, 새 Task 등록, 테스트 실행, staging/commit/push·복구를 하지 않는다. 조회 중 Git이 스스로 고치는 시각 정보만 [예외](../memory-execute/references/project-profile.md#조회-중-바뀔-수-있는-git-정보)다. 발견·차이·권고는 채팅에만 남기며 실제 변경 요청이면 적절한 기존 진입점으로 연결한다. 사용자 working/index와 과거 증거를 보존하고 비밀 원문을 노출하지 않는다. 병렬 배정에서도 같다. 실행하는 도우미 명령은 읽기 전용 `progress` 하나이고, 수집 대기나 보류를 찾아도 수집·통합·반영을 대신 실행하지 않는다.
 
 `.memory` 전체의 점검(비표준·미인용 파일, 링크, 용량, 증거 예산, current 크기, 미해결 Task 목록, 상태 불일치)과 승인 항목 정리는 [prj-memory-tidy](../memory-tidy/guide.md)가 맡는다. explain은 결정·계획·진행·완료의 설명을 맡는다. `.memory` 전체 점검·정리 요청을 받으면 tidy로 안내하고, 점검 목록 작성이나 정리를 하지 않는다.
 

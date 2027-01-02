@@ -42,7 +42,25 @@ git --no-optional-locks status --porcelain=v1 -z --untracked-files=all
 5. **범주별 개수, 전체 고유 경로 수, 확인 범위**를 설명한다. 예: tracked working 0, staged 0, untracked 73이면 전체 73개이며 “미커밋 변경 없음”이 아니다. 한 파일이 staged와 unstaged에 함께 있으면 각각 1개, 전체는 1개다.
 6. Task의 후보 경로·실제 diff/commit·기존 기록과 대조하여 관련·무관·귀속 불명확을 구분한다. 후보와 겹치는 사실만으로 작성 주체·의도를 확정하지 않는다. untracked를 자동으로 현재 Task 산출물이나 사용자가 작성한 파일로 단정하지 않는다. 파일 개수와 Task done/미완료는 별개이며, 집계만으로 Task를 생성·완료 취소·전환하지 않는다.
 
-독립 설명/리뷰는 상태를 확인하기 위해 add/reset/checkout/clean/init·보고/current 쓰기를 하지 않는다. 원래 있던 사용자 변경과 index를 유지한다. Git 없는 명시 파일 검토는 파일 근거로 계속할 수 있지만 저장소 전체 집계는 미확인으로 남긴다.
+독립 설명/리뷰는 상태를 확인하기 위해 add/reset/checkout/clean/init·보고/current 쓰기를 하지 않는다. 원래 있던 사용자 변경과 index 항목을 유지한다. Git 없는 명시 파일 검토는 파일 근거로 계속할 수 있지만 저장소 전체 집계는 미확인으로 남긴다.
+
+### 조회 중 바뀔 수 있는 Git 정보
+
+읽기 전용 조회는 작업 트리의 파일 내용, index 항목(경로·mode·blob·stage와 assume-unchanged 같은 비트), refs를 바꾸지 않는다. 다만 Git이 index를 읽으면서 `.git` 안의 시각 정보를 스스로 고치는 경우가 둘 있다. 시각 정보는 수정 시각, ctime(Windows에서는 만든 시각), index에 함께 적힌 inode 같은 파일 정보를 말한다. 조회하는 동안 “쓰지 않는다”, “바꾸지 않는다”고 한 스킬 문서의 약속에서 이 둘만 예외다.
+
+| 조건 | 바뀌는 것 |
+| :--- | :--- |
+| 분할 인덱스(split index)를 쓰는 저장소에서 index를 읽음 | 공유 인덱스 파일(`.git/sharedindex.*`)의 수정 시각. 파일 내용은 같다 |
+| 내용은 같고 시각 정보만 index에 적힌 값과 다른 추적 파일이 있을 때(수정 시각이 바뀐 파일, 복사한 저장소의 파일 등) `git diff`로 작업 트리를 비교함. 일반 저장소도 해당한다 | `.git/index`에 적힌 그 파일의 시각 정보. index 항목은 같다 |
+
+- 두 경우 모두 `--no-optional-locks`를 붙여도 일어난다. 그래서 `.git/index`의 해시나 공유 인덱스 파일의 시각이 달라진 것만으로 약속을 어겼다고 보지 않는다. 작업 트리의 파일 내용, index 항목, refs가 그대로인지로 판단한다.
+- Windows의 Git 2.53.0.windows.2와 Ubuntu의 Git 2.43.0에서 위 조회와 `git ls-files`, `git diff`, `git diff --cached`로 확인했다. 분할 인덱스를 쓰게 한 것 말고는 Git 기본 설정이었다. 다른 버전이나 설정까지 보장하지는 않는다. 다음 저장소에서는 Git이 스스로 더 바꿀 수 있다.
+  - 분할 인덱스를 켜기만 하고 아직 나뉘지 않은 저장소나 분할 기준(`splitIndex.maxPercentChange`)을 바꾼 저장소: 둘째 경우에 공유 인덱스 파일이 새로 생긴다.
+  - sparse-checkout에서 제외한 파일이 작업 트리에 있는 저장소: 둘째 경우에 그 파일의 skip-worktree 비트가 지워진다. 경로·mode·blob·stage는 같다.
+  - 서브모듈이 있는 저장소: `--no-optional-locks` 없이 `git diff`를 실행하면 서브모듈의 index(`.git/modules/…/index`)에 적힌 시각 정보도 바뀐다. 항목은 같다.
+  - `core.fsmonitor=true`인 저장소(Windows): 위 조회가 파일 감시 프로세스를 시작한다.
+- 워크트리 [판별](worktrees.md#판별-도우미)은 `git diff`로 작업 트리를 비교하지 않으므로 첫째 경우만 해당한다.
+- 이 예외는 다른 쓰기를 허용하지 않는다. 부분 클론이 빠진 객체를 받아 저장하는 일도 예외가 아니며 [Git 조회 전제](worktrees.md#git-조회-전제)를 따른다.
 
 ## Skill Installation and Workspace
 
