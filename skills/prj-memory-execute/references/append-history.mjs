@@ -9,7 +9,9 @@ import { fileURLToPath } from 'node:url';
 //   그 아래 두 칸 이상(또는 탭)을 들여 쓴 줄이다.
 // 성공: exit 0, stdout {"record":N,"file":"history/YYYY-MM-DD.md"}
 // 형식 위반·겹친 쓰기: exit 1, stdout {"status":"issues","issues":[{code,line?,value?}]}
-// 입력 오류: exit 2, stdout {"status":"error","error":{code}}
+// 입력 오류: exit 2, stdout {"status":"error","error":{code,target?,file?}}
+//   target은 원인의 위치(arguments·memory·body·history)이고, 예상하지 못한 오류(internal)에는 없다.
+//   file은 날짜 이름(YYYY-MM-DD.md)의 이력 파일이 원인일 때의 그 이름이다. 다른 파일 이름은 적지 않는다.
 // exit 1·2는 history의 .md를 바꾸지 않는다. 만든 임시 파일과 history 폴더는 지우며, 지우지 못한 `.tmp`는 남을 수 있다.
 // 출력에 경로와 본문 원문을 옮기지 않는다. field-duplicate의 값만 본문의 키 이름이다.
 // 잠금은 두지 않는다(State Ownership). 이름을 바꾸기 직전에 다시 읽어 그사이의 다른 쓰기를 거른다.
@@ -30,6 +32,22 @@ class RecordIssues extends Error {
   constructor(issues) {
     super('issues');
     this.issues = issues;
+  }
+}
+
+const datedName = /^\d{4}-\d{2}-\d{2}\.md$/;
+
+// action이 낸 입력 오류에 원인의 위치를 적는다. 안쪽에서 먼저 적은 위치는 그대로 둔다.
+// 본문과 이력이 같은 함수로 읽으므로 위치는 부르는 쪽이 정한다.
+function at(target, action, name = '') {
+  try {
+    return action();
+  } catch (error) {
+    if (error instanceof InputError && !error.target) {
+      error.target = target;
+      if (datedName.test(name)) error.file = name;
+    }
+    throw error;
   }
 }
 
@@ -254,29 +272,36 @@ function historyDir(dir, memoryReal) {
   return status;
 }
 
-// history의 모든 .md에서 줄 맨 앞의 `## [기록 N]` 중 가장 큰 N이다. 들여 쓴 줄과 .md가 아닌 파일은 세지 않는다.
+// .md 하나에서 줄 맨 앞의 `## [기록 N]` 중 가장 큰 N이다. 들여 쓴 줄은 세지 않는다.
+function maxRecordIn(file) {
+  const status = lstat(file);
+  // 목록에 있는데 찾을 수 없으면(이름을 UTF-8로 읽지 못한 POSIX 파일 포함) 건너뛰지 않고 멈춘다.
+  if (!status) throw new InputError('ENOENT');
+  if (status.isSymbolicLink()) throw new InputError('link-in-path');
+  if (!status.isFile()) throw new InputError('not-regular-file');
+  let max = 0;
+  for (const match of decode(readLimited(file, historyLimit)).matchAll(/^## \[기록 (\d+)\]/gm)) {
+    max = Math.max(max, Number(match[1]));
+  }
+  return max;
+}
+
+// history의 모든 .md에서 가장 큰 기록 번호와 그 번호가 든 파일 이름이다. .md가 아닌 파일은 세지 않는다.
 // 다른 인코딩으로 쓰인 기록 줄을 놓쳐 번호가 겹치지 않도록, UTF-8이 아닌 .md가 있으면 멈춘다.
-function maxRecord(dir) {
+function lastRecord(dir) {
   let names;
   try {
     names = fs.readdirSync(dir);
   } catch (error) {
     throw fsError(error);
   }
-  let max = 0;
+  let last = { number: 0, name: '' };
   for (const name of names) {
     if (!/\.md$/i.test(name)) continue;
-    const file = path.join(dir, name);
-    const status = lstat(file);
-    // 목록에 있는데 찾을 수 없으면(이름을 UTF-8로 읽지 못한 POSIX 파일 포함) 건너뛰지 않고 멈춘다.
-    if (!status) throw new InputError('ENOENT');
-    if (status.isSymbolicLink()) throw new InputError('link-in-path');
-    if (!status.isFile()) throw new InputError('not-regular-file');
-    for (const match of decode(readLimited(file, historyLimit)).matchAll(/^## \[기록 (\d+)\]/gm)) {
-      max = Math.max(max, Number(match[1]));
-    }
+    const number = at('history', () => maxRecordIn(path.join(dir, name)), name);
+    if (number > last.number) last = { number, name };
   }
-  return max;
+  return last;
 }
 
 // 오늘 파일의 지금 bytes와 권한이다. 없으면 null이다.
@@ -309,17 +334,21 @@ function compose(memory, body, now) {
 
   const dir = path.join(memory.dir, 'history');
   const before = historyDir(dir, memory.real);
-  const next = (before ? maxRecord(dir) : 0) + 1;
+  const last = before ? lastRecord(dir) : { number: 0, name: '' };
+  const next = last.number + 1;
   const today = dayOf(now);
-  const target = path.join(dir, today + '.md');
-  const old = before ? readToday(target) : null;
-  // 소유자 쓰기 권한이 없는(읽기 전용) 오늘 파일은 어느 플랫폼에서도 바꾸지 않는다.
-  if (old && !(old.mode & 0o200)) throw new InputError('write-failed');
+  const name = today + '.md';
+  const target = path.join(dir, name);
+  return at('history', () => {
+    const old = before ? readToday(target) : null;
+    // 소유자 쓰기 권한이 없는(읽기 전용) 오늘 파일은 어느 플랫폼에서도 바꾸지 않는다.
+    if (old && !(old.mode & 0o200)) throw new InputError('write-failed');
 
-  const bytes = appendRecord(old ? old.bytes : Buffer.alloc(0), today, next, title, record);
-  // 덧붙인 결과가 history 파일 한도를 넘으면 이후 실행이 모두 막히므로 쓰기 전에 멈춘다.
-  if (bytes.length > historyLimit) throw new InputError('too-large');
-  return { dir, before, next, title, today, target, old, bytes };
+    const bytes = appendRecord(old ? old.bytes : Buffer.alloc(0), today, next, title, record);
+    // 덧붙인 결과가 history 파일 한도를 넘으면 이후 실행이 모두 막히므로 쓰기 전에 멈춘다.
+    if (bytes.length > historyLimit) throw new InputError('too-large');
+    return { dir, before, last: last.name, next, title, today, name, target, old, bytes };
+  }, name);
 }
 
 // bytes 끝에 기록 하나를 덧붙인 내용이다. 기존 파일의 줄바꿈을 따르고, 앞 기록과는 빈 줄 하나로 나눈다. 빈 내용은 머리말부터 쓴다.
@@ -334,12 +363,27 @@ function appendRecord(bytes, today, next, title, record) {
   return Buffer.concat([bytes, Buffer.from(text, 'utf8')]);
 }
 
-function append(args) {
-  if (args.length !== 2 || !args[0] || !args[1]) throw new InputError('usage');
-  const memory = memoryDir(args[0]);
+const refuseManaged = memory => at('memory', () => {
   if (managed(memory)) throw new InputError('managed-workspace');
-  const now = new Date();
-  const { dir, next, today, target, old, bytes, ...rest } = compose(memory, readBody(args[1]), now);
+});
+
+function append(args) {
+  at('arguments', () => {
+    if (args.length !== 2 || !args[0] || !args[1]) throw new InputError('usage');
+  });
+  const memory = at('memory', () => memoryDir(args[0]));
+  refuseManaged(memory);
+  const body = at('body', () => readBody(args[1]));
+  return at('history', () => writeRecord(memory, body, new Date()));
+}
+
+// 본문을 오늘 파일 끝에 기록 하나로 덧붙인다.
+function writeRecord(memory, body, now) {
+  const { dir, last, next, today, name, target, old, bytes, ...rest } = compose(memory, body, now);
+  // 안전한 정수를 넘은 번호는 반올림돼 다른 번호와 구분되지 않는다. 쓰기 관문은 planAppend의 번호를 스스로 확인하므로 여기서만 멈춘다.
+  at('history', () => {
+    if (!Number.isSafeInteger(next)) throw new InputError('record-number');
+  }, last);
   let { before } = rest;
   // 폴더를 만들기 전에 이름을 정해, 여기서 실패해도 남는 것이 없다.
   const temp = path.join(dir, `.${today}.md.${crypto.randomBytes(8).toString('hex')}.tmp`);
@@ -379,18 +423,20 @@ function append(args) {
       fs.closeSync(fd);
     }
     if (!sameDir(before, lstat(dir))) throw new RecordIssues([{ code: 'changed-during-write' }]);
-    if (maxRecord(dir) >= next) throw new RecordIssues([{ code: 'number-collision', value: next }]);
-    const current = readToday(target);
+    if (lastRecord(dir).number >= next) throw new RecordIssues([{ code: 'number-collision', value: next }]);
+    const current = at('history', () => readToday(target), name);
     if (Boolean(current) !== Boolean(old) || (current && !current.bytes.equals(old.bytes))) {
       throw new RecordIssues([{ code: 'changed-during-write' }]);
     }
     // 그사이 관리 공간이 되었으면 쓰지 않는다(추가 방어).
-    if (managed(memory)) throw new InputError('managed-workspace');
-    try {
-      fs.renameSync(temp, target);
-    } catch {
-      throw new InputError('write-failed');
-    }
+    refuseManaged(memory);
+    at('history', () => {
+      try {
+        fs.renameSync(temp, target);
+      } catch {
+        throw new InputError('write-failed');
+      }
+    }, old ? name : '');
     pending = false;
   } catch (error) {
     if (pending) {
@@ -439,7 +485,7 @@ export function planAppendAll(memoryPath, texts, now) {
   const parsed = texts.map(text => parseBody(text, now));
   const dir = path.join(memory.dir, 'history');
   const before = historyDir(dir, memory.real);
-  let next = (before ? maxRecord(dir) : 0) + 1;
+  let next = (before ? lastRecord(dir).number : 0) + 1;
   const today = dayOf(now);
   const old = before ? readToday(path.join(dir, today + '.md')) : null;
   if (old && !(old.mode & 0o200)) throw new InputError('write-failed');
@@ -464,8 +510,9 @@ function main() {
       process.exitCode = 1;
       return;
     }
-    // 경로와 본문은 출력에 반복하지 않는다.
-    process.stdout.write(JSON.stringify({ status: 'error', error: { code: error instanceof InputError ? error.code : 'internal' } }) + '\n');
+    // 경로와 본문은 출력에 반복하지 않는다. 예상하지 못한 오류에는 위치를 적지 않는다.
+    const { target, file } = error instanceof InputError ? error : {};
+    process.stdout.write(JSON.stringify({ status: 'error', error: { code: error instanceof InputError ? error.code : 'internal', target, file } }) + '\n');
     process.exitCode = 2;
     return;
   }

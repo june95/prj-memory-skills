@@ -14,7 +14,7 @@ Project Memory의 인터뷰, 등록, 계획, 실행이 공유하는 계약이다
 | 등록·분할·확정 선택 | [Registration and Planning](#registration-and-planning), [Change Boundaries](#change-boundaries) | 계획/등록 구현 금지, 미결정만 질문, 충돌 선택은 한 번 지적 |
 | 단계 선택·단독 실행 경계 | [Workflow](#workflow), [Stage Isolation](#stage-isolation) | 요청한 단계만 수행, 자동 완료/전진 금지 |
 | 증거·완료·조사 결과·환경 영향 | [Evidence and Completion](#evidence-and-completion), [Investigation Outcomes](#investigation-outcomes), [Failed Criteria Closure](#failed-criteria-closure), [Environment Evidence](#environment-evidence) | 실패/stale 보존, 실행하지 못한 검사는 통과 아님, 검사 추가·변경은 위반·정상 대조, 검사 결과와 목적 판정 구분, 실패한 AC는 승인된 Revision과 재판정으로만 마무리 |
-| 보고 의미·일일 이력 | [Reporting](#reporting), [History](#history) | 실제 수행·근거·한계만 보고, history에는 Task 이벤트와 Task 밖 활동만 도우미로 덧붙임 |
+| 보고 의미·일일 이력·기록 실패 | [Reporting](#reporting), [History](#history), [기록 실패와 복구](#기록-실패와-복구) | 실제 수행·근거·한계만 보고, history에는 Task 이벤트와 Task 밖 활동만 도우미로 덧붙임, 실패하면 직접 쓰지 않고 복구 표를 따름 |
 | 문서 형식 | [templates.md](templates.md#stage-report) | 적용 필드만 실제 자료로 채움 |
 | 리뷰 적용·고위험 판정·위임·자체 리뷰·finding 처리 | [Review Applicability](review.md#review-applicability), [Review Delegation](review.md#review-delegation) | 기준으로 적용·고위험 판정, 고위험은 보안 리뷰어 병렬, 적용 review만 기본 위임, 불가 알림·자체 리뷰, finding 보존 |
 | 독립 리뷰와 workflow 결과 경계 | [Review Roles](review.md#review-roles), [Review Result](review.md#review-result) | reviewer는 무쓰기 반환, 실행 담당만 기존 단계에 기록 |
@@ -624,7 +624,7 @@ memory-execute 실행 시작(재개 포함)에 한 번, 그리고 tidy 삭제·c
 - 관리 공간의 [결과 기록](worktrees.md#result)은 history를 더하지 않는다. 결과의 events에는 위 Task 기록의 번호·날짜·제목·지문만 옮기며, 기존 기록을 고치거나 지우지 않는다.
 - 루트의 [수집](worktrees.md#collection)은 작업 공간의 Task 기록을 루트 history에 루트 번호로 새로 더한다. 원문 번호는 옮기지 않고 `- Collected From:` 필드에 출처 공간·날짜·번호·지문을 남긴다. 이미 대응한 기록은 다시 더하지 않는다.
 - 루트의 [통합](worktrees.md#integration)과 [기준 브랜치 반영](worktrees.md#promotion)은 history를 더하지 않는다. 결과·커밋·검증 근거는 [통합 기록](worktrees.md#통합-기록)에, 반영의 대상·승인·결과는 [반영 기록](worktrees.md#반영-기록)에 남는다.
-- `<plan-id>`·`<task-id>`는 Plan ID와 metadata Task ID(`P01-T01`)다. 짧은 이름은 영문 소문자·숫자·하이픈이다. 제목 문자열만으로 대상을 식별하지 않으며 본문의 실제 링크·ID가 식별 근거다. Task가 없는 활동에 Task ID를 만들지 않는다.
+- `<plan-id>`·`<task-id>`는 Plan ID와 metadata Task ID(`P01-T01`)다. 짧은 이름은 영문 소문자·숫자·하이픈이다. 제목 문자열만으로 대상을 식별하지 않으며 본문의 실제 링크·ID가 식별 근거다. 어떤 Task의 완료 기록이 있는지는 제목이 `task-done-`으로 시작하고 본문의 Task 링크가 그 Task를 가리키는 기록으로 판정한다. Task가 없는 활동에 Task ID를 만들지 않는다.
 - 필드는 [History Record](templates.md#history-record) 양식을 따른다. Task 이벤트는 Task·Result·Evidence·Status, 활동은 Target·Result·Status가 필수이고, Task 차단 기록에는 Blocker / Next Action도 필수다. 활동 기록은 남은 조건이나 다음 행동이 있을 때 그 필드를 둔다. 제품 변경은 무엇·왜, 커밋 SHA, 환경, 검증 결과, 요청·승인 근거, 관련 Plan·Task 링크를 남긴다.
 - Status는 `완료` 또는 `차단`이다. Task 차단 기록과, 활동이 끝나지 못하고 멈춘 기록(예: push 거절)이 `차단`이다. 정리 기록만 tidy 스킬의 순서대로 Status 없이 시작하고, 끝날 때 `완료`·`중단`·`실패`를 덧붙인다.
 - 시각은 초까지와 `±hh:mm` offset으로 쓴다(예: `2026-12-10T17:26:53+09:00`). UTC도 `Z` 대신 `+00:00`이다. 초 아래 자릿수는 있어도 된다.
@@ -638,10 +638,39 @@ memory-execute 실행 시작(재개 포함)에 한 번, 그리고 tidy 삭제·c
   - 도우미는 제목 형식·Status 값·필수 필드와 시각 형식을 확인한다. `history/*.md` 전체에서 가장 큰 기록 번호(줄 맨 앞의 `## [기록 N]`) + 1을 붙여 오늘 파일 끝에 덧붙인다. 오늘 파일이 없으면 `# YYYY-MM-DD`로 시작하는 파일을 만든다. `- Checked At:`이 없으면 지금 시각을 첫 필드로 넣는다. 같은 폴더의 임시 파일에 다 쓴 뒤 이름을 바꾸며, 기존 내용은 바이트 그대로 두고 기존 줄바꿈(CRLF·LF)을 따른다.
   - 성공하면 exit 0과 `{"record":N,"file":"history/YYYY-MM-DD.md"}`를 출력한다. exit 1과 exit 2는 history의 `.md`를 바꾸지 않는다. 만든 임시 파일과 이번 실행이 만든 `history` 폴더는 지우며, 지우지 못하면 `.`으로 시작하는 `.tmp` 파일이 남을 수 있다(번호 계산에 들지 않는다). 출력은 JSON 하나이고 경로와 본문 원문을 옮기지 않는다. `field-duplicate`의 값만 본문의 키 이름이다.
   - exit 1(`{"status":"issues","issues":[{code,line?,value?}]}`, `line`은 본문 파일의 줄): `title`(첫 줄이 `title: `가 아니거나 제목이 위 표의 형식이 아님), `body-line`(필드 줄도 들여 쓴 줄도 아닌 줄, 첫 필드 앞의 들여 쓴 줄), `field-duplicate`(같은 키가 두 번, 값: 키), `missing-field`(필수 필드가 없거나 값이 빔, 값: 키), `status`(Status 값이 그 기록에 허용된 값이 아님. Task 차단 기록은 `차단`, 다른 Task 이벤트는 `완료`, 활동은 `완료`·`차단`, 정리 기록은 없음·`완료`·`중단`·`실패`), `checked-at`(시각 형식이 다름), `unsafe-char`(탭 밖의 제어 문자, 줄 끝이 아닌 CR, U+2028·U+2029, 방향 제어 문자), `number-collision`(쓰기 직전에 다른 쓰기가 그 번호 이상의 기록을 더함, 값: 번호), `changed-during-write`(쓰기 직전에 오늘 파일이 바뀌었거나 `history`가 다른 폴더로 바뀜).
-  - exit 2(`{"status":"error","error":{code}}`): `usage`(인자가 둘이 아님), `not-memory-dir`(첫 인자가 이름이 `.memory`인 폴더가 아님), `link-in-path`(`.memory`·`history`·history 안의 `*.md`가 링크·junction이거나, `.memory`·`history`의 실제 경로가 부모의 실제 경로 + 이름과 다름. lstat가 폴더로 돌려주는 Windows 볼륨 GUID junction·마운트 지점도 여기서 걸린다), `not-regular-file`(본문이나 history의 `.md`가 일반 파일이 아니거나 `history`가 폴더가 아님), `too-large`(본문 1 MiB, history 파일 32 MiB 초과, 또는 덧붙인 결과가 32 MiB 초과), `invalid-utf8`(본문이나 history의 `.md`가 UTF-8이 아님. 다른 인코딩으로 쓰인 기록 줄을 세지 못해 번호가 겹치지 않도록 멈춘다), 파일 오류 코드(예: `ENOENT`. history 목록에 있는 `.md`를 찾을 수 없을 때도 쓴다), `write-failed`(오늘 파일이 읽기 전용이거나, 폴더·임시 파일 쓰기나 이름 바꾸기 실패. 만든 임시 파일은 지운다), `managed-workspace`(`.memory/worktrees`가 있는 관리 공간. 아무것도 쓰지 않는다. [쓰기 관문](worktrees.md#writes)의 history로 덧붙인다), `internal`(그 밖의 예상하지 못한 오류).
+  - exit 2(`{"status":"error","error":{code,target?,file?}}`): `usage`(인자가 둘이 아님), `not-memory-dir`(첫 인자가 이름이 `.memory`인 폴더가 아님), `link-in-path`(`.memory`·`history`·history 안의 `*.md`가 링크·junction이거나, `.memory`·`history`의 실제 경로가 부모의 실제 경로 + 이름과 다름. lstat가 폴더로 돌려주는 Windows 볼륨 GUID junction·마운트 지점도 여기서 걸린다), `not-regular-file`(본문이나 history의 `.md`가 일반 파일이 아니거나 `history`가 폴더가 아님), `too-large`(본문 1 MiB, history 파일 32 MiB 초과, 또는 덧붙인 결과가 32 MiB 초과), `invalid-utf8`(본문이나 history의 `.md`가 UTF-8이 아님. 다른 인코딩으로 쓰인 기록 줄을 세지 못해 번호가 겹치지 않도록 멈춘다), `record-number`(history의 기록 번호나 다음 번호가 안전한 정수 9007199254740991을 넘음), 파일 오류 코드(예: `ENOENT`. history 목록에 있는 `.md`를 찾을 수 없을 때도 쓴다), `write-failed`(오늘 파일이 읽기 전용이거나, 폴더·임시 파일 쓰기나 이름 바꾸기 실패. 만든 임시 파일은 지운다), `managed-workspace`(`.memory/worktrees`가 있는 관리 공간. 아무것도 쓰지 않는다. [쓰기 관문](worktrees.md#writes)의 history로 덧붙인다), `internal`(그 밖의 예상하지 못한 오류).
+  - exit 2의 `target`은 원인의 위치다: `arguments`(인자), `memory`(`.memory` 폴더), `body`(본문 파일), `history`(`history` 폴더와 그 안의 `.md`). 이름이 `YYYY-MM-DD.md`인 이력 파일이 원인이면 `file`에 그 이름이 나온다. `history`인데 `file`이 없으면 폴더 자체나 다른 이름의 `.md`가 원인이다. `internal`에는 둘 다 없다.
   - 같은 `.memory`의 쓰기는 실행 담당 한 명이 한다([State Ownership](#state-ownership)). 도우미는 잠금을 두지 않는다. 이름을 바꾸기 직전에 history를 다시 읽어 그사이 다른 쓰기가 있었으면 멈추지만, 재확인과 이름 바꾸기 사이의 짧은 틈까지 막지는 못한다.
-  - exit 1의 형식 위반은 본문을 고쳐 다시 실행한다. `number-collision`·`changed-during-write`는 [동시 쓰기 감지](#같은-memory에-대한-동시-쓰기-감지)에 따라 쓰기를 멈추고 알린다. exit 2는 원인을 보고하고 직접 써서 우회하지 않는다.
+  - 기록하지 못하면 [기록 실패와 복구](#기록-실패와-복구)를 따른다.
   - 관리 공간에서는 도우미도 직접 덧붙이기도 쓰지 않고 쓰기 관문으로만 덧붙인다. 관문을 실행할 수 없으면 쓰지 않고 이유를 보고한다.
-  - 직접 덧붙이는 것은 도우미를 실행할 수 없을 때(node 명령이 없거나 실행이 거절됨)뿐이다. 이때도 같은 형식과 도우미의 조건(링크가 아닌 `history`와 오늘 파일, UTF-8, 기존 bytes를 바꾸지 않고 끝에만 덧붙임, 쓰기 직전에 다시 확인한 전체 최대 번호 + 1)을 지키고, 그 이유를 보고에 적는다.
-- 기존 기록은 고치거나 지우지 않는다. 이 규칙 전의 과거 기록을 새 형식으로 고치거나 빠진 기록을 채우지 않는다. 규칙 적용 뒤 done이 된 Task의 빠진 `task-done` 기록은 [done 뒤 완료 처리 중단](resume.md#done-뒤-완료-처리-중단)으로 남긴다. 옛 제목(`{stage}-…`, `activity-{…}`, `activity-memory-tidy`)의 기록도 그대로 읽는다.
+- 기존 기록은 고치거나 지우지 않는다. [기록 실패와 복구](#기록-실패와-복구)에서 사용자가 고치거나 승인한 이력 파일만 예외다. 이 규칙 전의 과거 기록을 새 형식으로 고치거나 빠진 기록을 채우지 않는다. 다만 규칙 적용 뒤 done이 된 Task와 current가 가리키는 활성 Task의 빠진 완료 기록은 [done 뒤 완료 처리 중단](resume.md#done-뒤-완료-처리-중단)으로 남긴다. 옛 제목(`{stage}-…`, `activity-{…}`, `activity-memory-tidy`)의 기록도 그대로 읽는다.
 - 기록은 한국어를 기본으로 하되 프로젝트 관례와 사용자 지시를 따르고, [Reporting](#reporting)의 의미 보존 기준을 따른다. Result에는 결과와 실패/미실행 구분, 남은 조건을 적고 상세 근거는 Evidence에 연결한다(원본 로그는 [Working Files](#working-files)). 활동 완료를 Task done이나 검사 성공으로 바꾸지 않는다.
+
+### 기록 실패와 복구
+
+기록하지 못하면 아래 표에서 출력에 맞는 행 하나를 따른다. 거절된 기록을 직접 쓰거나 다른 도구·경로로 돌아가 남기지 않는다.
+
+| 출력 | 고칠 사람 | 할 일 |
+| :--- | :--- | :--- |
+| exit 1의 `number-collision`, `changed-during-write` | 사용자 | 다른 실행이 끝났거나 멈췄는지 확인한다. 실행 담당은 다시 실행하지 않고 [동시 쓰기 감지](#같은-memory에-대한-동시-쓰기-감지)대로 멈춘다 |
+| `status`가 `issues`인 그 밖의 exit 1, `usage`, `not-memory-dir`, `target`이 `body`인 모든 코드, node가 도우미 파일을 찾지 못함 | 실행 담당 | 명령의 경로와 인자나 본문 파일을 고쳐 다시 실행한다 |
+| `managed-workspace` | 실행 담당 | 도우미를 다시 실행하지 않고 [쓰기 관문](worktrees.md#writes)으로 남긴다. 관문이 실패하면 아래 관리 공간 항목을 따른다 |
+| `target`이 `memory`나 `history`인 `link-in-path`, `not-regular-file`, `too-large`, `invalid-utf8`, `record-number` | 사용자 | 직접 고치거나, 실행 담당이 고칠 파일과 방법을 승인한다 |
+| `target`이 `memory`나 `history`인 `write-failed`와 파일 오류 코드(예: `EACCES`) | 사용자 | 권한, 읽기 전용, 잠금, 남은 공간 같은 원인을 푼다. `file`이 나와도 `history` 폴더의 권한이 원인일 수 있다. 실행 담당은 권한이나 속성을 바꾸지 않는다 |
+| `internal`, 다른 행에 맞지 않고 JSON도 없는 출력 | 사용자 | 원인을 확인한다. 실행 담당은 고치지 않고 출력을 알린다. 출력이 없어도 기록이 이미 더해져 있으면 실패가 아니다 |
+| 호스트가 실행을 거절함 | 사용자 | 실행을 허용한다. 실행 담당은 다른 도구로 대신 쓰지 않는다 |
+| node 명령이 없음 | 실행 담당 | 아래 직접 덧붙이기의 조건에 맞는 새 기록만 쓴다 |
+
+- 이력 고치기: 실행 담당은 먼저 읽기만 해서 원인을 확인한다. 링크는 따라가지 않는다. `file`이 없으면 `history` 폴더 자체와 이름이 날짜가 아닌 `.md`를 본다. 같은 문제가 있는 다른 `.md`도 찾아 고칠 방법과 함께 한 번에 알린다. 승인받은 파일과 방법으로만 고친다. 누가 고치든 먼저 원본을 `history` 밖의 사용자가 정한 위치에 남기고([Working Files](#working-files)), 원인을 없애는 만큼만 바꾼다. 그 밖의 기록을 다시 쓰거나 없던 기록을 지어내지 않는다.
+- 관리 공간: 관문의 결과는 [쓰기 관문](worktrees.md#writes)의 결과 표대로 처리한다. `invalid`면 실행 담당이 요청이나 본문을 고친다. 이력 때문에 `error`가 나면 아래를 따른다.
+  - `history-unreadable`과 `write-failed`는 같은 요청 파일로 한 번만 다시 실행한다.
+  - 그래도 실패하거나 다른 코드면 위 표에서 같은 원인의 행을 따른다. 관문 출력에는 `target`과 `file`이 없으므로 이력을 읽기만 해서 원인을 찾는다. `history-unreadable`의 원인은 번호 한도(`record-number`)이거나 동시 쓰기다.
+  - 관문은 이력 파일의 수정을 받지 않으므로 사용자가 직접 고친다. 실행 담당은 승인을 받아도 고치지 않는다.
+  - 멈춘 요청 때문에 다른 요청이 `busy`(`interrupted`)면 current에도 적지 않고 알리기만 한다. 풀린 뒤에는 멈춘 요청 파일부터 다시 실행한다.
+- 멈출 때: 고칠 사람이 사용자면 바로 멈춘다. 누가 고쳤든 같은 원인(코드와 `target`·`file`, exit 1은 코드와 `value`, 관문은 `reason`)으로 다시 실패하면 멈춘다. 멈추면 더 시도하지 않고 출력, 고칠 사람과 할 일, 빠진 기록의 제목을 알린다. 응답할 사용자가 없으면 [Unattended Runs](#unattended-runs)를 따른다.
+- 멈춘 동안: 이미 쓴 Task 상태는 그대로 두고 현재 위치를 옮기지 않는다. 빠진 것이 완료 기록이면 Phase·Plan 집계도 하지 않는다. 동시 쓰기 신호이거나 이 절에서 알리기만 한다고 한 경우가 아니면 current의 Blocker와 Next Step에 원인과 빠진 기록의 제목을 적는다(관리 공간이면 쓰기 관문으로). current가 이미 다른 Task를 가리켜도 같다.
+- 풀린 뒤: 빠진 기록을 일어난 순서대로 남기고 current에 적은 원인을 지운다. 완료 기록은 [done 뒤 완료 처리 중단](resume.md#done-뒤-완료-처리-중단) 순서로 남긴다. 그 밖의 기록은 그 일이 일어난 원래 시각을 `Checked At`에 적는다.
+- 일보다 먼저 남기는 기록: 정리의 시작 기록이나 [current 압축](resume.md#current-compaction)의 원문·압축 기록을 표대로 해도 남기지 못하면 그 일을 시작하지 않고 알리기만 한다. 한 일이 없으므로 빠진 기록으로 다루지 않는다.
+- 압축의 교체 확인 기록: 표대로 해도 남기지 못하면 current를 더 쓰지 않고 알리기만 한다. 다음 실행이 [중단 뒤 재개](resume.md#current-compaction)로 이어 간다.
+- 단독 단계 요청: 전에 빠진 기록은 알리기만 하고 남기지 않는다. 그 단계의 기록을 표대로 해도 남기지 못하면 알리기만 하고 current를 쓰지 않는다.
+- 직접 덧붙이기: 관리 공간이 아니고 node 명령이 없을 때의 새 기록뿐이다. 같은 형식과 도우미의 조건(`history`와 그 안의 `.md`가 링크가 아닌 UTF-8 파일, 오늘 파일의 기존 바이트를 바꾸지 않고 끝에만 더함, 더한 뒤 32 MiB 이하, 쓰기 직전에 다시 확인한 전체 최대 번호 + 1이며 안전한 정수)을 지키고 그 이유를 보고에 적는다. 조건이 어긋나면 쓰지 않고 표에서 같은 원인의 행을 따른다. 정리 기록에 이어 쓰는 줄은 새 기록이 아니므로 [정리 절차](bundled/memory-tidy/guide.md#clean)의 조건을 따른다.

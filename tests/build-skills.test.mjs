@@ -2106,9 +2106,11 @@ const issuesOf = (result, expected) => {
   assert.equal(result.status, 1, result.stdout + result.stderr);
   assert.deepEqual(result.json, { status: 'issues', issues: expected });
 };
-const errorOf = (result, code) => {
+/** exit 2의 출력 전체를 본다. target은 원인의 위치이고 file은 날짜 이름의 이력 파일이 원인일 때만 있다. 경로·본문·다른 이름은 나오지 않는다. */
+const errorOf = (result, code, target, file) => {
   assert.equal(result.status, 2, result.stdout + result.stderr);
-  assert.deepEqual(result.json, { status: 'error', error: { code } });
+  assert.equal(result.stdout, JSON.stringify({ status: 'error', error: { code, target, file } }) + '\n');
+  assert.equal(result.stderr, '');
 };
 
 /** 도우미 실행에 `--import`로 끼우는 훅이다. HISTORY_HOOK 값으로 끼울 동작을 고른다. */
@@ -2123,8 +2125,8 @@ const day = () => {
   const now = new Date();
   return String(now.getFullYear()).padStart(4, '0') + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-' + String(now.getDate()).padStart(2, '0');
 };
-if (mode === 'number' || mode === 'today') {
-  // 임시 파일을 쓴 직후 한 번, 같은 history에 다른 쓰기를 끼워 넣는다.
+if (mode === 'number' || mode === 'today' || mode === 'managed') {
+  // 임시 파일을 쓴 직후 한 번, 같은 history에 다른 쓰기를 끼워 넣거나 관리 공간의 제어 폴더를 만든다.
   const original = fs.writeSync;
   let done = false;
   fs.writeSync = function (...args) {
@@ -2132,6 +2134,7 @@ if (mode === 'number' || mode === 'today') {
     if (!done) {
       done = true;
       if (mode === 'number') fs.appendFileSync(path.join(dir, '2000-01-01.md'), '\\n## [기록 9] other\\n');
+      else if (mode === 'managed') fs.mkdirSync(path.join(dir, '..', 'worktrees'));
       else fs.appendFileSync(path.join(dir, day() + '.md'), 'other\\n');
     }
     return result;
@@ -2157,6 +2160,16 @@ if (mode === 'number' || mode === 'today') {
 } else if (mode === 'rename') {
   fs.renameSync = () => {
     throw Object.assign(new Error('rename blocked'), { code: 'EPERM' });
+  };
+} else if (mode?.startsWith('deny:')) {
+  // 이름이 정한 글자로 끝나는 경로에서 fs 함수 하나가 권한 오류를 낸다. 오류 문장에는 경로가 들어 있다.
+  // 마지막 값을 주면 그 횟수만큼은 그대로 두고 다음부터 오류를 낸다.
+  const [, name, end, allowed = 0] = mode.split(':');
+  const original = fs[name];
+  let count = 0;
+  fs[name] = function (target, ...rest) {
+    if (String(target).endsWith(end) && ++count > allowed) throw Object.assign(new Error('denied: ' + target), { code: 'EACCES' });
+    return original.call(this, target, ...rest);
   };
 } else if (mode === 'random') {
   crypto.randomBytes = () => {
@@ -2291,7 +2304,7 @@ test('history helper titles and exit codes match the conventions History section
   // 문서의 exit 1·2 코드 목록이 도우미가 만드는 코드와 같다. 대문자 파일 오류 코드(ENOENT 등)는 fs가 주는 값이라 빼고 본다.
   const listed = exit => [...section.slice(section.indexOf('exit ' + exit + '(')).split('\n')[0].matchAll(/`([a-z0-9-]+)`\(/g)].map(match => match[1]);
   assert.equal(listed(1).length, 9);
-  assert.equal(listed(2).length, 9);
+  assert.equal(listed(2).length, 10);
   const source = read(helper);
   const made = pattern => [...new Set([...source.matchAll(pattern)].map(match => match[1]))].sort();
   assert.deepEqual([...listed(1)].sort(), made(/\bcode: '([a-z0-9-]+)'/g));
@@ -2299,6 +2312,16 @@ test('history helper titles and exit codes match the conventions History section
   assert.deepEqual([...listed(2)].sort(), [...made(/new InputError\('([a-z0-9-]+)'\)/g), 'internal'].sort());
   // 코드는 위 두 형태로만 만든다. 오류 코드가 없을 때 다른 코드 문자열로 바꿔 내는 대체 코드(`?? 'unreadable'` 같은 것)가 없다.
   assert.deepEqual([...source.matchAll(/\?\? '[a-z][a-z0-9-]*'/g)].map(match => match[0]), []);
+  // exit 2가 알리는 원인의 위치도 문서와 코드가 같다.
+  const targets = [...section.slice(section.indexOf('`target`')).split('\n')[0].matchAll(/`([a-z]+)`\(/g)].map(match => match[1]);
+  assert.equal(targets.length, 4);
+  assert.deepEqual([...targets].sort(), made(/\bat\('([a-z]+)'/g));
+  // 복구 표는 exit 2의 모든 코드와 동시 쓰기 코드마다 따를 행을 하나만 준다.
+  const recovery = section.slice(section.indexOf('\n### 기록 실패와 복구\n')).split(/\n## /)[0].split('\n').filter(line => line.startsWith('| ')).slice(2);
+  assert.equal(recovery.length, 8);
+  for (const code of [...listed(2), 'number-collision', 'changed-during-write']) {
+    assert.equal(recovery.filter(row => row.includes('`' + code + '`')).length, 1, code);
+  }
 });
 
 test('history helper reports format issues with exit 1 and writes nothing', t => {
@@ -2360,20 +2383,20 @@ test('history helper refuses links and bad input with exit 2 and writes nothing'
   const watched = () => ({ project: snapshot(path.join(root, 'project')), outside: snapshot(outside) });
   let before = watched();
   // exit 2마다 project와 outside가 그대로인지(새 파일·임시 파일·폴더 없음) 본다. 링크가 project 안에 있는 동안은 링크를 지운 뒤 본다.
-  const refused = (result, code) => {
-    errorOf(result, code);
+  const refused = (result, code, target, file) => {
+    errorOf(result, code, target, file);
     assert.deepEqual(watched(), before, code);
   };
   const hook = historyHook(root);
   const body = path.join(root, 'bodies', 'given.md');
   write(body, valid);
 
-  for (const args of [[], [memory], [memory, body, 'extra'], ['', body], [memory, '']]) refused(run(undefined, { args }), 'usage');
+  for (const args of [[], [memory], [memory, body, 'extra'], ['', body], [memory, '']]) refused(run(undefined, { args }), 'usage', 'arguments');
   fs.mkdirSync(path.join(root, 'project', 'memory'));
   write(path.join(root, 'other', '.memory'), 'file');
   before = watched();
   for (const target of [path.join(root, 'project', 'memory'), path.join(root, 'other', '.memory'), path.join(root, 'missing', '.memory')]) {
-    refused(run(valid, { target }), 'not-memory-dir');
+    refused(run(valid, { target }), 'not-memory-dir', 'memory');
   }
   fs.rmdirSync(path.join(root, 'project', 'memory'));
   before = watched();
@@ -2381,19 +2404,19 @@ test('history helper refuses links and bad input with exit 2 and writes nothing'
   const linkedMemory = path.join(root, 'linked', '.memory');
   fs.mkdirSync(path.dirname(linkedMemory));
   dirLink(memory, linkedMemory);
-  refused(run(valid, { target: linkedMemory }), 'link-in-path');
+  refused(run(valid, { target: linkedMemory }), 'link-in-path', 'memory');
   fs.unlinkSync(linkedMemory);
   const saved = path.join(root, 'saved-history');
   fs.renameSync(history, saved);
   dirLink(outside, history);
-  errorOf(run(valid), 'link-in-path');
+  errorOf(run(valid), 'link-in-path', 'history');
   fs.unlinkSync(history);
   fs.renameSync(saved, history);
   assert.deepEqual(watched(), before);
   const mdLink = path.join(history, '2000-01-02.md');
   if (process.platform === 'win32') dirLink(outside, mdLink);
   else fs.symlinkSync(path.join(outside, '2000-01-01.md'), mdLink, 'file');
-  errorOf(run(valid), 'link-in-path');
+  errorOf(run(valid), 'link-in-path', 'history', '2000-01-02.md');
   fs.unlinkSync(mdLink);
   assert.deepEqual(watched(), before);
   // Windows의 볼륨 GUID junction은 lstat가 링크가 아닌 폴더로 돌려준다. 실제 경로를 부모의 실제 경로 + 이름과 대조해 거른다.
@@ -2408,53 +2431,68 @@ test('history helper refuses links and bad input with exit 2 and writes nothing'
     };
     fs.renameSync(history, saved);
     volumeJunction(history, outside);
-    errorOf(run(valid), 'link-in-path');
+    errorOf(run(valid), 'link-in-path', 'history');
     fs.rmdirSync(history);
     fs.renameSync(saved, history);
     const volumeMemory = path.join(root, 'volume', '.memory');
     fs.mkdirSync(path.dirname(volumeMemory));
     volumeJunction(volumeMemory, memory);
-    errorOf(run(valid, { target: volumeMemory }), 'link-in-path');
+    errorOf(run(valid, { target: volumeMemory }), 'link-in-path', 'memory');
     fs.rmdirSync(volumeMemory);
     assert.deepEqual(watched(), before);
   }
 
   // 본문 파일 오류와 크기 제한이다.
-  refused(run(undefined, { args: [memory, path.join(root, 'bodies', 'missing.md')] }), 'ENOENT');
-  refused(run(undefined, { args: [memory, path.join(root, 'bodies')] }), 'not-regular-file');
-  refused(run(valid + '- Note: ' + 'a'.repeat(1024 * 1024) + '\n'), 'too-large');
-  refused(run(Buffer.concat([Buffer.from('title: task-done-' + historyPlan + '-P01-T22\n- Result: '), Buffer.from([0xff]), Buffer.from('\n')])), 'invalid-utf8');
+  refused(run(undefined, { args: [memory, path.join(root, 'bodies', 'missing.md')] }), 'ENOENT', 'body');
+  refused(run(undefined, { args: [memory, path.join(root, 'bodies')] }), 'not-regular-file', 'body');
+  refused(run(valid + '- Note: ' + 'a'.repeat(1024 * 1024) + '\n'), 'too-large', 'body');
+  refused(run(Buffer.concat([Buffer.from('title: task-done-' + historyPlan + '-P01-T22\n- Result: '), Buffer.from([0xff]), Buffer.from('\n')])), 'invalid-utf8', 'body');
+  // 본문 파일의 이름이 날짜 형식이어도 이력 파일이 아니므로 이름을 내지 않는다.
+  const datedBody = path.join(root, 'bodies', '2000-01-01.md');
+  write(datedBody, Buffer.from([0xff]));
+  refused(run(undefined, { args: [memory, datedBody] }), 'invalid-utf8', 'body');
   // history의 .md도 UTF-8로 엄격하게 읽는다. CP949·UTF-16으로 쓰인 `## [기록 9]` 줄을 놓쳐 번호를 겹쳐 쓰지 않는다.
   for (const bytes of [Buffer.from([0x23, 0x23, 0x20, 0x5b, 0xb1, 0xe2, 0xb7, 0xcf, 0x20, 0x39, 0x5d, 0x0a]),
     Buffer.from(String.fromCharCode(0xfeff) + '## [기록 9] other\n', 'utf16le')]) {
-    write(path.join(history, '2000-01-02.md'), bytes);
-    before = watched();
-    refused(run(valid), 'invalid-utf8');
-    fs.unlinkSync(path.join(history, '2000-01-02.md'));
+    // 이름이 날짜 형식인 파일이 원인일 때만 그 이름을 낸다. 다른 이름이면 위치만 낸다.
+    for (const name of ['2000-01-02.md', '2000-01-02-메모.md', '2000-1-2.md']) {
+      write(path.join(history, name), bytes);
+      before = watched();
+      refused(run(valid), 'invalid-utf8', 'history', name === '2000-01-02.md' ? name : undefined);
+      fs.unlinkSync(path.join(history, name));
+    }
   }
   write(path.join(history, '2000-01-03.md'), 'a'.repeat(32 * 1024 * 1024 + 1));
   before = watched();
-  refused(run(valid), 'too-large');
+  refused(run(valid), 'too-large', 'history', '2000-01-03.md');
   fs.unlinkSync(path.join(history, '2000-01-03.md'));
   // 덧붙인 결과가 32 MiB를 넘으면 쓰기 전에 멈춘다. 실행 중 날짜가 바뀌어도 걸리도록 다음 날 파일도 만든다.
   const near = [new Date(), new Date(Date.now() + 24 * 60 * 60 * 1000)].map(date => path.join(history, localDay(date) + '.md'));
   for (const file of near) write(file, '# x\n\n' + 'a'.repeat(32 * 1024 * 1024 - 64) + '\n');
   before = watched();
-  refused(run(valid), 'too-large');
+  const full = run(valid);
+  refused(full, 'too-large', 'history', near.map(file => path.basename(file)).find(name => name === full.json?.error?.file) ?? path.basename(near[0]));
   for (const file of near) fs.unlinkSync(file);
-  fs.mkdirSync(path.join(history, 'folder.md'));
-  before = watched();
-  refused(run(valid), 'not-regular-file');
-  fs.rmdirSync(path.join(history, 'folder.md'));
+  for (const name of ['folder.md', '2000-01-02.md']) {
+    fs.mkdirSync(path.join(history, name));
+    before = watched();
+    refused(run(valid), 'not-regular-file', 'history', name === '2000-01-02.md' ? name : undefined);
+    fs.rmdirSync(path.join(history, name));
+  }
   fs.renameSync(history, saved);
   write(history, 'not a folder');
   before = watched();
-  refused(run(valid), 'not-regular-file');
+  refused(run(valid), 'not-regular-file', 'history');
   fs.unlinkSync(history);
   fs.renameSync(saved, history);
   before = watched();
   // 목록에 있는 .md를 찾을 수 없으면(POSIX에서 이름을 UTF-8로 읽지 못한 파일도 같다) 건너뛰지 않고 멈춘다.
-  refused(run(valid, { hook, env: { HISTORY_HOOK: 'ghost' } }), 'ENOENT');
+  refused(run(valid, { hook, env: { HISTORY_HOOK: 'ghost' } }), 'ENOENT', 'history');
+  // 권한 오류는 막힌 곳의 위치로 알린다. 오류 문장의 경로는 나오지 않는다.
+  for (const [name, end, target, file] of [['lstatSync', 'worktrees', 'memory'], ['openSync', 'given.md', 'body'], ['readdirSync', 'history', 'history'],
+    ['openSync', '2000-01-01.md', 'history', '2000-01-01.md']]) {
+    refused(run(undefined, { args: [memory, body], hook, env: { HISTORY_HOOK: 'deny:' + name + ':' + end } }), 'EACCES', target, file);
+  }
 
   const result = recordOk(run(valid));
   assert.equal(result.record, 5);
@@ -2471,14 +2509,45 @@ test('history helper refuses a managed workspace (control folder present) and wr
   const before = fs.readdirSync(history).map(name => [name, fs.readFileSync(path.join(history, name))]);
   for (const make of [() => fs.mkdirSync(path.join(memory, 'worktrees')), () => write(path.join(memory, 'worktrees'), '')]) {
     make();
-    const result = run(body);
-    assert.equal(result.status, 2, result.stdout + result.stderr);
-    assert.deepEqual(result.json, { status: 'error', error: { code: 'managed-workspace' } });
+    errorOf(run(body), 'managed-workspace', 'memory');
     assert.deepEqual(fs.readdirSync(history).map(name => [name, fs.readFileSync(path.join(history, name))]), before);
     fs.rmSync(path.join(memory, 'worktrees'), { recursive: true });
   }
   // 제어 폴더가 없으면 같은 호출이 그대로 이어서 번호를 매긴다.
   assert.equal(recordOk(run(body)).record, 2);
+});
+
+test('history helper stops with record-number when the next record number is not a safe integer', t => {
+  const { memory, run } = historyRunner(t);
+  const history = path.join(memory, 'history');
+  const files = () => Object.fromEntries(fs.readdirSync(history).map(name => [name, read(path.join(history, name))]));
+  const put = (number, name) => write(path.join(history, name), '# old\n\n## [기록 ' + number + '] activity-push-main\n');
+  // 다른 쓰기가 없으므로 겹친 쓰기(number-collision)로 알리지 않는다. 다시 실행해도 결과가 같고 아무것도 쓰지 않는다.
+  const stopped = name => {
+    const before = files();
+    for (let count = 0; count < 2; count++) {
+      errorOf(run(taskEvent('done')), 'record-number', 'history', name);
+      assert.deepEqual(files(), before);
+    }
+  };
+  // 그 번호가 든 파일의 이름을 낸다. 나중에 읽은 파일의 이름이 아니다.
+  put('9007199254740991', '2000-01-01.md');
+  put('7', '2000-01-02.md');
+  stopped('2000-01-01.md');
+  put('7', '2000-01-01.md');
+  for (const number of ['9007199254740993', '9007199254740992', '9007199254740991', '9'.repeat(400)]) {
+    put(number, '2000-01-02.md');
+    stopped('2000-01-02.md');
+  }
+  // 한도를 넘긴 번호가 날짜 이름이 아닌 파일에 있으면 이름을 내지 않는다.
+  fs.renameSync(path.join(history, '2000-01-02.md'), path.join(history, 'old.md'));
+  stopped();
+  fs.unlinkSync(path.join(history, 'old.md'));
+  // 마지막 안전한 번호까지는 쓴다. 그다음부터는 그 번호가 든 오늘 파일이 원인이다.
+  put('9007199254740990', '2000-01-02.md');
+  const { record, file } = recordOk(run(taskEvent('done')));
+  assert.equal(record, Number.MAX_SAFE_INTEGER);
+  stopped(path.basename(file));
 });
 
 test('history helper stops on other writes and failures and removes what it made', t => {
@@ -2516,13 +2585,29 @@ test('history helper stops on other writes and failures and removes what it made
   assert.deepEqual(files(), kept);
 
   // 이름 바꾸기가 실패하면 임시 파일을 지우고 exit 2다. 모든 플랫폼에서 훅으로 실패시킨다.
-  errorOf(run(taskEvent('done'), { hook, env: env('rename') }), 'write-failed');
+  // 있던 오늘 파일을 바꾸지 못한 것이면 그 이름을 낸다. 임시 파일을 만들거나 쓰지 못하면 위치만 낸다.
+  for (const [mode, file] of [['rename', today], ['deny:openSync:.tmp'], ['deny:writeSync:']]) {
+    errorOf(run(taskEvent('done'), { hook, env: env(mode) }), 'write-failed', 'history', file);
+    assert.deepEqual(temporary(), []);
+    assert.deepEqual(files(), kept);
+  }
+  // 오늘 파일은 번호를 셀 때와 이어 쓸 때, 쓰기 직전에 같은 두 가지를 다시 볼 때 읽는다. 어느 때 막혀도 그 이름을 낸다.
+  for (const allowed of [0, 1, 2, 3]) {
+    errorOf(run(taskEvent('done'), { hook, env: env('deny:openSync:' + today + ':' + allowed) }), 'EACCES', 'history', today);
+    assert.deepEqual(temporary(), []);
+    assert.deepEqual(files(), kept);
+  }
+  // 쓰는 동안 관리 공간이 되면 이력이 아니라 메모리 폴더가 원인이다.
+  errorOf(run(taskEvent('done'), { hook, env: env('managed') }), 'managed-workspace', 'memory');
+  fs.rmdirSync(path.join(memory, 'worktrees'));
   assert.deepEqual(temporary(), []);
   assert.deepEqual(files(), kept);
   // 이번 실행이 만든 history는 실패하면 지운다.
   fs.renameSync(history, saved);
-  errorOf(run(taskEvent('done'), { hook, env: env('rename') }), 'write-failed');
-  assert(!fs.existsSync(history));
+  for (const mode of ['rename', 'deny:mkdirSync:history']) {
+    errorOf(run(taskEvent('done'), { hook, env: env(mode) }), 'write-failed', 'history');
+    assert(!fs.existsSync(history));
+  }
   // 예상하지 못한 오류는 internal이고, 폴더를 만들기 전에 멈춘다.
   errorOf(run(taskEvent('done'), { hook, env: env('random') }), 'internal');
   assert.deepEqual(fs.readdirSync(memory), []);
@@ -2530,7 +2615,7 @@ test('history helper stops on other writes and failures and removes what it made
   // 소유자 쓰기 권한이 없는(읽기 전용) 오늘 파일은 어느 플랫폼에서도 바꾸지 않는다.
   fs.chmodSync(path.join(history, today), 0o444);
   try {
-    errorOf(run(taskEvent('done')), 'write-failed');
+    errorOf(run(taskEvent('done')), 'write-failed', 'history', today);
   } finally {
     fs.chmodSync(path.join(history, today), 0o644);
   }

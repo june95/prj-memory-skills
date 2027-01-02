@@ -34,7 +34,7 @@ T01부터 T03까지 순서대로 진행해줘
 
 1. 확인한 프로젝트에서 [재개 사전 점검](references/resume.md#resume-preflight)을 한다. 명시한 Task가 우선이고 없으면 current의 실제 Active Task를 쓴다. 대상이 없으면 등록된 위치를 요청한다. 끊어진 링크는 [위치 복구](references/resume.md#switch)부터 확인한다.
 2. current·이력 경합, Plan·Phase·Task의 상태와 선행 근거, 커밋 의도와 Git 결과를 대조한다. 점검만 요청하면 [경합 재확인](references/resume.md#결과와-다음-행동) 뒤 반환한다. 실행은 같은 확인 결과를 재사용하되 첫 쓰기 직전과 [지정한 시점](references/conventions.md#같은-memory에-대한-동시-쓰기-감지)에 다시 확인한다. 손상·경합·미해결 의도가 있으면 [재개 순서](references/resume.md#resume-order)에서 허용한 복구만 한다.
-3. 이미 done이면 [완료 근거와 불일치](references/conventions.md#이미-done인-task)를 확인한다. 성공 작업을 반복하지 않는다. [완료 처리가 끊겼으면](references/resume.md#done-뒤-완료-처리-중단) 누락된 절차만 수행한다. 우선 작업 전환은 [Switch](references/resume.md#switch), 명시한 사후 단계는 [Stage Isolation](references/conventions.md#stage-isolation)을 따른다.
+3. 이미 done이면 [완료 근거와 불일치](references/conventions.md#이미-done인-task)를 확인한다. 성공 작업을 반복하지 않는다. [완료 처리가 끊겼으면](references/resume.md#done-뒤-완료-처리-중단) 누락된 절차만 수행한다. 단독 단계 요청이면 빠진 것을 알리기만 한다. 우선 작업 전환은 [Switch](references/resume.md#switch), 명시한 사후 단계는 [Stage Isolation](references/conventions.md#stage-isolation)을 따른다.
 4. `.memory/worktrees/`가 있거나 별도 작업 공간을 요청받았을 때만 [관리 공간의 실행 순서](references/worktrees.md#관리-공간의-실행-순서)를 적용한다. 일반 실행에는 배정과 예약이 필요 없다.
 
 ## Stage Selection
@@ -62,7 +62,7 @@ Workflow에서 운영 반영용 `deploy`를 선언했으면 [반영 Task](refere
 3. **리뷰를 적용할 때.** 첫 리뷰 직전에 [적용 기준](references/review.md#review-applicability)을 직접 읽고 실제 diff와 호출부로 보안 전담 여부까지 판정해 기록한다. 요청 직전 [최초 대상과 보류](references/review.md#review-round-history)를 남긴다. 기본은 [읽기 전용 위임](references/review.md#review-delegation)이다. 사용자 자체 리뷰 지시가 우선이며 위임할 수 없으면 이유를 알리고 직접 검토한다. 고위험이면 보안 전담도 병렬로 둔다. 계약과 diff를 먼저 검토하고 구현 보고와 검증을 나중에 대조한다. [리뷰 중 독립 검사](references/testing.md#리뷰-중-독립-검사)는 실행 담당만 시작하고 test에서 채택한다. [결과 병합](references/review.md#review-result)과 [재리뷰 수렴](references/review.md#re-review)을 확인한다. 실제 지적은 보존한다. 최초 판정·요청과 현재 차수의 유효한 근거가 있어야 통과한다.
 4. **수정과 차단.** 범위 안의 결함을 고치고 영향을 받은 검토·검증 근거를 갱신한다. [조사 대상의 실패](references/conventions.md#investigation-outcomes)는 별도로 보존한다. 계약 선택은 [변경 경계](references/conventions.md#change-boundaries), 실패한 AC의 조정은 [승인된 Revision](references/conventions.md#failed-criteria-closure)을 따른다. 차단 원인·재개 조건과 [차단·해제 이력](references/conventions.md#history)을 남긴다.
 5. **완료 판정.** [Quality Gate](references/commit-check.md#quality-gate)에서 사전 조건·근거·실제 후보를 대조한다. ready는 done이 아니다. [Staging](references/commit-check.md#staging)과 [커밋 의도](references/commit-check.md#commit-intent) 또는 [커밋 없는 완료](references/commit-check.md#no-commit)의 실제 결과를 확인한다. 실패하면 현재 Task에 머문다.
-6. **완료 기록.** [정리](references/commit-check.md#working-file-cleanup)와 [같은 Phase의 영향 확인](references/resume.md#completion) → Task done → [즉시 재검사](references/commit-check.md#완료-직후-task-기록-재검사) exit 0 → [완료 이력](references/conventions.md#history) → 해당하는 Phase 정리·집계 → current 순이다. 정리 실패와 남긴 항목은 보고한다. 완료 이력 없이는 집계나 위치를 진행하지 않는다.
+6. **완료 기록.** [정리](references/commit-check.md#working-file-cleanup)와 [같은 Phase의 영향 확인](references/resume.md#completion) → Task done → [즉시 재검사](references/commit-check.md#완료-직후-task-기록-재검사) exit 0 → [완료 이력](references/conventions.md#history) → 해당하는 Phase 정리·집계 → current 순이다. 정리 실패와 남긴 항목은 보고한다. 완료 이력 없이는 집계나 위치를 진행하지 않는다. 기록하지 못하면 [기록 실패와 복구](references/conventions.md#기록-실패와-복구)를 따른다.
 7. 기본은 한 Task다. 연속 요청 범위만 이어서 실행한다. 다음 Task는 실제 시작 전 pending이고, 마지막 Task 뒤에는 활성 Task·단계가 없다. 다른 Plan을 임의로 시작하지 않는다.
 
 ## Stage Mode

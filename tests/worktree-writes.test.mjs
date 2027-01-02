@@ -340,7 +340,7 @@ test('append-history keeps its CLI in unmanaged workspaces and refuses managed o
   const before = snapshot(fx.memory);
   const managed = spawnSync(process.execPath, [historySource, fx.memory, body], { env: fx.env, encoding: 'utf8', windowsHide: true });
   assert.equal(managed.status, 2);
-  assert.deepEqual(JSON.parse(managed.stdout), { status: 'error', error: { code: 'managed-workspace' } });
+  assert.deepEqual(JSON.parse(managed.stdout), { status: 'error', error: { code: 'managed-workspace', target: 'memory' } });
   assert.deepEqual(snapshot(fx.memory), before);
 });
 
