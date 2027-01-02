@@ -603,6 +603,16 @@ test('installed review snapshot checker compares staged content with the last re
     ['example.ident'], ['example.unknown'], ['example.bare', true], ['example.named'], ['example.driver'],
     ['link.txt', false, plain, '120000']
   ];
+  // 줄 하나가 같은 폴더의 다른 표본도 막을 수 있어 폴더마다 한 줄만 더한다. 표본 sample.txt의 Git 출력은 모두 text: set이다.
+  const declarations = [
+    // 이름이나 값에 같은 글자가 든 무관한 속성과 그런 이름의 패턴은 선언이 아니다. 단어는 공백·탭·CR로만 나뉜다.
+    ['*.txt context=set', true], ['*.txt mytext=set', true], ['*.txt note=text=set', true], ['*.txt diff mydiff=set', true],
+    ['*.txt note=a\vtext=set', true], ['*.txt note=a\u00a0text=set', true], ['text=set text', true],
+    ['sample.txt note\ttext=set\rmore', false],
+    // 단어로 나눌 수 없는 줄은 같은 글자가 있으면 막는다. 따옴표 뒤에는 공백 없이 속성이 붙을 수 있고, Git은 NUL 앞까지만 읽는다.
+    ['"other file.txt" -text', true], ['"other file.txt" context=set', false], ['"sample.txt"text=set', false],
+    ['\t\r "sample.txt"diff=set', false], ['*.txt text=set\0 rest', false]
+  ];
   const installBlob = (file, bytes, mode = '100644') => {
     const raw = path.join(root, 'raw');
     write(raw, bytes);
@@ -612,12 +622,19 @@ test('installed review snapshot checker compares staged content with the last re
   };
   const rules = installBlob('cases/.gitattributes', attributes);
   const exact = [rules], converted = [rules], expectedIssues = [];
-  for (const [name, allowed, bytes = plain, mode] of samples) {
-    const file = 'cases/' + name;
+  const crlf = bytes => Buffer.from(bytes.toString('latin1').replace(/(?<!\r)\n/g, '\r\n'), 'latin1');
+  const addSample = (file, allowed, bytes = plain, mode) => {
     exact.push(installBlob(file, bytes, mode));
-    const crlf = Buffer.from(bytes.toString('latin1').replace(/(?<!\r)\n/g, '\r\n'), 'latin1');
-    converted.push(line(crlf, file));
+    converted.push(line(crlf(bytes), file));
     expectedIssues.push([allowed ? 'line-ending-only' : 'content-mismatch', file, null]);
+  };
+  for (const [name, allowed, bytes, mode] of samples) addSample('cases/' + name, allowed, bytes, mode);
+  for (const [index, [text, allowed]] of declarations.entries()) {
+    const folder = 'declared/' + index + '/';
+    const declared = installBlob(folder + '.gitattributes', '*.txt text\n' + text + '\n');
+    exact.push(declared);
+    converted.push(declared);
+    addSample(folder + 'sample.txt', allowed);
   }
   expectedIssues.sort((a, b) => a[1] < b[1] ? -1 : 1);
   check(exact, 0, []);
@@ -650,6 +667,14 @@ test('installed review snapshot checker compares staged content with the last re
   put('.git/info/attributes', '*.bin text\n');
   check(exact, 0, []);
   check(converted, 1, forced);
+  // 매크로는 root의 파일에서만 정의할 수 있고 모든 경로에 영향을 준다. index를 새로 만들어 담긴 선언별로 확인한다.
+  fs.rmSync(path.join(repo, '.git/info/attributes'));
+  for (const [declaration, exit, code] of [['context=set', 0, 'line-ending-only'], ['text=set', 1, 'content-mismatch']]) {
+    git('read-tree', 'HEAD');
+    const macro = installBlob('.gitattributes', '[attr]wrapped ' + declaration + '\n*.txt text wrapped\n');
+    installBlob('macro.txt', plain);
+    check([macro, line(crlf(plain), 'macro.txt')], exit, [[code, 'macro.txt', null]]);
+  }
 });
 
 /** 설치본 prj-memory-execute를 fixture 안에 복사해 배포된 그대로 쓴다. */

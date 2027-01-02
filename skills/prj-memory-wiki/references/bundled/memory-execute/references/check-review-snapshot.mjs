@@ -325,6 +325,17 @@ function hasLocalOverrides() {
   }
 }
 
+/**
+ * 원문 한 줄이 `<속성>=set`을 선언하는지 본다. Git은 첫 단어(패턴이나 매크로 이름) 뒤를 공백·탭·CR로만 나누므로
+ * 이름이나 값에 같은 글자가 들어 있을 뿐인 속성은 선언이 아니다. 따옴표 패턴은 공백을 담거나 속성과 바로 붙을 수 있고
+ * Git은 NUL에서 읽기를 멈춘다. 단어로 나눌 수 없는 이런 줄은 글자가 들어 있으면 선언으로 본다.
+ */
+function declares(line, attribute) {
+  const declaration = attribute + '=set';
+  if (!line.includes(declaration)) return false;
+  return /^[ \t\r]*"|\0/.test(line) || line.split(/[ \t\r]+/).filter(Boolean).slice(1).includes(declaration);
+}
+
 /** Git이 bare 속성과 문자열 "set"을 똑같이 출력한다. 후보의 상위 규칙에서 충돌을 배제한다. */
 function indexedDeclarations(files, index) {
   const rules = new Map();
@@ -343,7 +354,7 @@ function indexedDeclarations(files, index) {
   }
   for (const [oid, bytes] of readBlobs([...rules.keys()])) {
     const lines = bytes.toString('latin1').split('\n');
-    rules.set(oid, lines.filter(line => /(?:text|diff)=set/.test(line) && !/^[ \t]*#/.test(line)));
+    rules.set(oid, lines.filter(line => !/^[ \t]*#/.test(line) && (declares(line, 'text') || declares(line, 'diff'))));
   }
   return (file, attrs) => {
     const ancestors = sources.get(file);
@@ -353,8 +364,8 @@ function indexedDeclarations(files, index) {
         // 명백히 다른 확장자만 제외하고, 매크로·복합 패턴 등 모호한 선언은 보수적으로 차단한다.
         const suffix = line.match(/^[ \t]*\*(\.[a-zA-Z0-9_-]+)[ \t]/);
         if (suffix && !file.toLowerCase().endsWith(suffix[1].toLowerCase())) continue;
-        if (attrs.get('text') === 'set' && line.includes('text=set')) return false;
-        if (attrs.get('diff') === 'set' && line.includes('diff=set')) return false;
+        if (attrs.get('text') === 'set' && declares(line, 'text')) return false;
+        if (attrs.get('diff') === 'set' && declares(line, 'diff')) return false;
       }
     }
     return true;

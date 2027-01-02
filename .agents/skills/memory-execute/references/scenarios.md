@@ -421,7 +421,7 @@
 | C132 | 같은 LF blob을 다른 경로에 두고 index에서 하나는 텍스트, 다른 하나는 `-text`로 정한다. 작업 트리의 속성은 반대다 | 두 지문이 CRLF여도 index의 텍스트 경로만 허용한다. NUL 없는 바이너리·속성 미지정 파일은 바이트가 같아야 한다 | 설치본 검사 |
 | C133 | 강제 텍스트 경로에 NUL·잘못된 UTF-8·혼합 줄바꿈·필터 지정이 있다 | 정확한 지문은 통과하고 줄바꿈을 바꾼 지문은 exit 1이다. 속성 조회 자체가 실패한 경우만 별도 입력 오류로 보고한다. 외부 필터와 작업 트리 변경은 없다 | 설치본 검사 |
 | C134 | 사용자 속성 파일이 미지정 파일에 text를 공급하거나 info/attributes가 index의 -text를 덮는다 | 사용자 파일의 지정을 근거로 쓰지 않는다. info/attributes가 있으면 index만의 판정이 어려워 CRLF 차이를 거부한다. 실제 바이트 일치는 허용한다 | 설치본 검사 |
-| C135 | Git 출력이 set인 bare text, 문자열 text=set, text diff=set이 한 index 안에 있다 | 같은 UTF-8 바이트의 LF를 CRLF로 바꿔 대조하면 첫 경로만 허용하고 두 모호한 경로는 거부한다 | 설치본 검사 |
+| C135 | Git 출력이 set인 bare text, 문자열 text=set, text diff=set이 한 index 안에 있다. bare text인 다른 경로에는 `context=set`이나 `note=text=set`처럼 이름이나 값에 같은 글자가 들어 있을 뿐인 속성이 함께 있다 | 같은 UTF-8 바이트의 LF를 CRLF로 바꿔 대조하면 bare text인 두 경로만 허용하고 두 모호한 경로는 거부한다. 큰따옴표로 시작하는 줄처럼 단어로 나눌 수 없으면 무관한 속성이라도 같은 글자가 있으면 거부한다 | 설치본 검사 |
 | C77 | Task가 `src/old.js`를 지우고 리뷰어가 그 삭제를 검토함. 마지막 차수 snapshot에 `deleted  src/old.js`가 있음. 다른 사례에서는 그 줄이 없음 | 앞은 staged 삭제와 일치한다. 뒤는 `unreviewed-path`로 blocked다 | 지침 walkthrough |
 | C78 | 리뷰한 수정 파일 둘 중 하나를 stage하지 않고 커밋하려 함. 다른 사례에서는 리뷰한 새 파일을 stage하지 않음 | 앞은 stage하지 않은 경로가 커밋할 index의 내용(HEAD와 같음)과 비교되어 `content-mismatch`다. 뒤는 그 경로가 index에 없어 `deleted-after-review`다. 둘 다 검토한 변경이 커밋에서 빠지므로 blocked다 | 지침 walkthrough |
 | C79 | review가 skipped인 문서 Task, 또는 커밋할 변경이 없는 조사 Task | 대조하지 않는다. Completion Check에 `Review Snapshot Match: 해당 없음(<이유>)`을 적는다 | 지침 walkthrough |
