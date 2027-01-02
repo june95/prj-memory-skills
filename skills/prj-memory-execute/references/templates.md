@@ -193,6 +193,10 @@ Dependencies에는 실제 선행만 한 항목씩 쓴다. 예를 들어 `- [P01-
 
 등록 뒤, ready 판정 직전, Task를 done으로 쓴 직후에는 [Task 기록 검사](commit-check.md#task-기록-검사)가 이 형식을 확인한다. 제목과 순서, Metadata 키와 값, AC ID와 대응하는 Validation 행, Workflow 표, 상태 값, 완료 기록이 대상이다. `{…}` 안내 문구는 실제 값으로 바꾸고 상태 칸에 남기지 않는다.
 
+후보를 추가하기 전에 `- Staging:` 줄 바로 아래에 다음 한 줄을 두 칸 들여 쓴다. 값의 범위와 계산은 [보존 지문](commit-check.md#보존-지문)을 따른다.
+
+`- 보존 지문: <시각> · HEAD <SHA> · 후보 <N>개(<목록 링크>) · index <N>개 sha256:<64자리> · staged <N>개 sha256:<64자리> · 작업 트리 <N>개 sha256:<64자리>`
+
 실제 메시지는 첫 줄 커밋 제목을 72자 이하로 쓰고 [Commit Intent](commit-check.md#commit-intent)의 마지막 metadata trailer 형식/파싱을 적용한다. 커밋 없는 Task에는 이유만 기록하고 가상 메시지/빈 커밋을 만들지 않는다. 공통 완료 의미는 [Evidence and Completion](conventions.md#evidence-and-completion)을 따르며 과거 문서를 새 형식으로 재작성하지 않는다.
 
 ### 구현 작업자 점유

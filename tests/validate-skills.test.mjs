@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
 import {
@@ -649,7 +650,8 @@ test('isolated Git checks discard inherited repository/config/index environment'
 });
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(moduleURL)), '..');
-const commitCheckSource = () => fs.readFileSync(path.join(repositoryRoot, '.agents/skills/memory-execute/references/commit-check.md'), 'utf8');
+const referenceSource = file => fs.readFileSync(path.join(repositoryRoot, '.agents/skills/memory-execute/references', file), 'utf8');
+const commitCheckSource = () => referenceSource('commit-check.md');
 
 test('documented secret scan command is extracted once and missing, duplicate or unsafe forms fail', () => {
   assert.deepEqual(extractSecretScanCommand(commitCheckSource()),
@@ -774,7 +776,7 @@ function candidateFixture(t) {
   write(user, 'user staged');
   add([user]);
   for (const file of all) write(file, 'working ' + file);
-  return { run, records, selected, neighbours, user, all, add, staged, index, working, literal };
+  return { directory, write, run, records, selected, neighbours, user, all, add, staged, index, working, literal };
 }
 
 for (const mode of ['path-limited', 'temporary index']) {
@@ -848,6 +850,442 @@ test('mixed candidates stop before add and a broad pathspec fails the index comp
   assert.deepEqual(index(neighbours), preserved);
   assert.deepEqual(staged(), [...selected, user].sort());
   assert.deepEqual(working(), bytes);
+});
+
+const sha256 = value => createHash('sha256').update(value).digest('hex');
+const preservedGroups = ['index', 'staged', '작업 트리'];
+
+/** 기록 형식, 조회, 결과별 행동을 규칙 문서에서 읽는다. 문서가 바뀌면 아래 시험도 바뀐 내용으로 실행된다. */
+function preservedGuide() {
+  const section = (file, heading) => {
+    const found = referenceSource(file).split('\n' + heading + '\n');
+    assert.equal(found.length, 2, file + ' ' + heading);
+    return found[1].split(/\n#{2,3} /)[0];
+  };
+  const only = (text, pattern) => {
+    const found = [...text.matchAll(pattern)];
+    assert.equal(found.length, 1, String(pattern));
+    return found[0][1];
+  };
+  const rule = section('commit-check.md', '### 보존 지문'), formatLine = /^`- (보존 지문: [^`]+)`$/gm;
+  const format = only(rule, formatLine), suffix = only(rule, /`( · 읽지 못함 <N>개)`/g), finished = only(rule, /`( · 끝남)`/g);
+  assert.equal(only(referenceSource('templates.md'), formatLine), format);
+  assert.deepEqual(format.match(/<[^>]+>/g), ['<시각>', '<SHA>', '<N>', '<목록 링크>', ...preservedGroups.flatMap(() => ['<N>', '<64자리>'])]);
+  for (const value of ['file:<내용 SHA256>', 'link:<대상 문자열 SHA256>', 'absent', 'unread']) assert(rule.includes('`' + value + '`'), value);
+  // 아래 계산이 따르는 문장이다. 문서에서 빠지거나 바뀌면 계산도 함께 고친다.
+  for (const text of ['후보(승인된 추적 해제 경로 포함)를 빼고', '`.memory` 아래(대소문자 무시)도 뺀다', '`HEAD 없음`', '상태 코드를 넣지 않는다', '이전 경로도 넣고', '한 번만 넣는다', '같은 실행의 대조에서는 `unread`도 값으로 비교해 계속하고', '소문자 16진수', '`<경로>` NUL `<값>` NUL을 경로의 바이트 순서로', '후보와 같은 파일에 남은 사용자 변경']) assert(rule.includes(text), text);
+  assert(section('commit-check.md', '## Staging').includes('후보와 같은 파일에 남은 사용자 변경은 그 값에 없으므로 작업 트리 지문을 따로 대조한다'));
+  // 표시를 붙이고 지우는 때는 정의와 그 절차에 모두 있어야 한다.
+  for (const [heading, text] of [['### 보존 지문', '커밋을 확인해 Commit Status를 committed로 바꾸거나 커밋 없이 Task를 끝낼 때는, 같은 편집에서 줄 끝에 ` · 끝남`을 붙인다. 후보를 다시 추가할 때 새로 적는 줄에는 표시가 없다. 커밋 단계가 끝나지 않은 것이 나중에 드러나면 표시를 지운다. 표시가 있으면 커밋 단계가 끝난 것이고, 없으면 아직 끝나지 않은 것이다.'], ['### 완료 직후 Task 기록 재검사', '커밋 단계가 끝나지 않은 것이면 같은 교체에서 [보존 지문](#보존-지문) 줄의 `끝남`도 지운다.'], ['## Commit Intent', 'Commit Status `committed`. 같은 편집에서 [보존 지문](#보존-지문) 줄에 `끝남`을 붙인다'], ['## No Commit', '[보존 지문](#보존-지문) 줄이 있고 `끝남`이 없으면 done을 쓸 때 붙인다.']]) assert(section('commit-check.md', heading).includes(text), heading);
+  const query = name => only(rule, new RegExp('^\\| ' + name + ' \\| `git ([^`]+)` \\|', 'gm')).split(' ');
+  const compare = section('resume.md', '### 보존 지문 대조');
+  // 두 완료 처리 절로 곧장 들어와도 표시가 없는 줄이면 이 표를 먼저 본다.
+  for (const heading of ['### 커밋 확인 뒤 완료 처리 중단', '### done 뒤 완료 처리 중단']) assert(section('resume.md', heading).includes('[보존 지문](commit-check.md#보존-지문) 줄이 있는데 `끝남`이 없으면 [대조](#보존-지문-대조)부터 한다.'), heading);
+  for (const text of ['세 묶음을 다시 계산한다. 해결되지 않은 커밋 의도 때문에 대조할 때는 줄에 `끝남` 표시가 있어도 그 줄로 계산한다', '늘어난 경로도 작업 트리에서 뺀다']) assert(compare.includes(text), text);
+  const rows = [...compare.matchAll(/^\| ([^|]+) \| ([^|]+) \| \*\*([^*]+)\*\* — ([^|]+) \|$/gm)].map(row => row.slice(1));
+  assert.deepEqual(rows, [
+    ['커밋 단계 끝남', '보존 지문 줄에 `끝남` 표시가 있다. 줄이 없으면 Commit Status가 committed이고 commit 보고에 대조 결과가 있거나, Task가 이미 done이다. 해결되지 않은 커밋 의도(prepared·failed)가 있으면 이 행이 아니다', '대조 안 함', 'Task가 done이면 [done 뒤](#done-뒤-완료-처리-중단), done이 아니고 Commit Status가 committed면 [커밋 확인 뒤](#커밋-확인-뒤-완료-처리-중단) 완료 처리 절을 따른다. 둘 다 아니면(다시 열었거나 재검사로 되돌린 Task) task.md의 재개 단계로 이어 간다'],
+    ['추가 전', '이 Task가 후보를 추가했다는 기록(보존 지문 줄이나 추가했다고 적은 Staging 결과), 커밋 의도, 이 Task의 커밋이 모두 없다. 사용자가 직접 stage한 후보와 그 index를 점검한 기록만 있어도 같다', '다음 단계', '대조하지 않고 Task의 다음 적용 단계로 진행한다'],
+    ['확인할 수 없음', '줄이 없거나 형식이 다르다. 후보 목록을 읽을 수 없거나, 줄에 적힌 후보 수와 목록의 경로 수가 다르다. 기록이나 지금 계산에 읽지 못한 항목이 있다', '차단', '사용자 변경을 그대로 두고 복구와 재시도를 멈춘다. 빠진 근거와 필요한 확인을 blocker로 남긴다. 사용자가 지금 상태로 이어 가도 된다고 확인하면 `다름`과 같이 적고 이어 간다'],
+    ['다름', '개수나 SHA256이 다른 묶음이 있다', '보류', '다른 묶음의 이름을 알리고 아무것도 되돌리지 않는다. 사용자가 나중에 한 변경이라고 확인하면 그 확인을 task.md에 적고, 커밋 전이면 지문을 새로 쓴 뒤 이어 간다. 응답할 사용자가 없으면 blocker로 남긴다'],
+    ['같음', '세 묶음이 모두 같다', '계속', '남은 단계를 이어 간다']
+  ]);
+  const forms = { '<시각>': '(\\S+)', '<SHA>': '([0-9a-f]{40}|없음)', '<N>': '(\\d+)', '<목록 링크>': '\\[[^\\]]+\\]\\(([^)]+)\\)', '<64자리>': '([0-9a-f]{64})' };
+  const source = value => value.replace(/[()]/g, '\\$&').replace(/<[^>]+>/g, name => forms[name]);
+  return {
+    format, suffix, finished, action: Object.fromEntries(rows.map(([name, , action]) => [name, action])),
+    pattern: new RegExp('^' + source(format) + '(?:' + source(suffix) + ')?(?:' + finished + ')?$'),
+    queries: [query('index'), query('staged'), only(section('project-profile.md', '## Change Inventory'), /^git (.+)$/gm).split(' ')]
+  };
+}
+
+/** 문서의 조회를 그대로 실행해 후보 밖의 세 묶음을 [개수, SHA256]으로 만든다. `later`는 줄을 적은 뒤 늘어난 후보다. */
+function preservedWork({ run, directory }, { queries }, candidates, later = []) {
+  const [index, staged, status] = queries.map(args => {
+    const fields = run(args).split('\0');
+    assert.equal(fields.pop(), '');
+    return fields;
+  });
+  const outside = file => !candidates.includes(file), files = new Set();
+  while (status.length) {
+    const row = status.shift(), previous = /^.?[RC]/.test(row) && status.shift();
+    files.add(row.slice(3));
+    if (previous && /^.?R/.test(row)) files.add(previous);
+  }
+  const value = file => {
+    const target = path.join(directory, file), stat = fs.lstatSync(target, { throwIfNoEntry: false });
+    if (!stat) return 'absent';
+    if (stat.isSymbolicLink()) return 'link:' + sha256(fs.readlinkSync(target));
+    return stat.isFile() ? 'file:' + sha256(fs.readFileSync(target)) : 'unread';
+  };
+  const values = [...files].filter(file => outside(file) && !later.includes(file) && !/^\.memory\//i.test(file))
+    .sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b))).map(file => [file, value(file)]);
+  const pairs = staged.flatMap((state, at) => at % 2 || !outside(staged[at + 1]) ? [] : [state + '\0' + staged[at + 1]]);
+  const group = items => [items.length, sha256(items.map(item => item + '\0').join(''))];
+  return {
+    groups: [group(index.filter(row => outside(row.slice(row.indexOf('\t') + 1)))), group(pairs), group(values.map(item => item.join('\0')))],
+    unread: values.filter(item => item[1] === 'unread').length
+  };
+}
+
+/** 사용자 작업이 남은 저장소와, 실제 Task 양식에 보존 지문 한 줄을 적은 기록이다. */
+function preservedFixture(t, { change = () => {}, record = true } = {}) {
+  const fixture = candidateFixture(t), guide = preservedGuide(), { directory, run, records, selected, literal } = fixture;
+  fs.mkdirSync(path.join(directory, '.git/info'), { recursive: true });
+  fs.writeFileSync(path.join(directory, '.git/info/exclude'), '/global.gitconfig\n');
+  change(fixture);
+  const folder = path.join(directory, '.memory/task'), task = path.join(folder, 'task.md'), list = path.join(folder, 'evidence/r1.sha256');
+  fs.mkdirSync(path.dirname(list), { recursive: true });
+  const listed = file => fs.existsSync(path.join(directory, file)) ? sha256(fs.readFileSync(path.join(directory, file))) : 'deleted';
+  fs.writeFileSync(list, selected.map(file => listed(file) + '  ' + file + '\n').join(''));
+  const template = referenceSource('templates.md'), work = () => preservedWork(fixture, guide, selected);
+  assert.equal(template.split('\n- Staging: 아직 수행하지 않음\n').length, 2);
+  fs.writeFileSync(task, template);
+  /** 지금 상태를 한 줄로 만들어 Staging 줄 바로 아래에 적는다. 이미 있으면 바꾼다. */
+  const note = () => {
+    const before = work(), head = run(['for-each-ref', '--format=%(objectname)', 'refs/heads']).trim() || '없음';
+    const values = ['2027-01-02T13:00:00+09:00', head, selected.length, '[후보](./evidence/r1.sha256)', ...before.groups.flat(), before.unread];
+    const line = (guide.format + (before.unread ? guide.suffix : '')).replace(/<[^>]+>/g, () => values.shift());
+    fs.writeFileSync(task, fs.readFileSync(task, 'utf8').replace(/^(- Staging: .*\n)(?: {2}- .+\n)?/m, (_, row) => row + '  - ' + line + '\n'));
+    return { before, head, line };
+  };
+  const { before, head, line } = record ? note() : { before: work() };
+  /** 커밋을 확인하거나 커밋 없이 끝낼 때처럼, 상태를 바꾸는 편집에서 줄에 표시를 붙인다. 줄이 없으면 상태만 바꾼다. */
+  const finish = (from, to) => {
+    const text = fs.readFileSync(task, 'utf8');
+    assert.equal(text.split(from).length, 2, from);
+    fs.writeFileSync(task, text.replace(from, () => to).replace(/^ {2}- 보존 지문: .+$/m, row => row + guide.finished));
+  };
+  /** 새 세션처럼 기록과 저장소만 읽어 행동과 달라진 묶음을 정한다. 커밋은 메시지로 찾는다. */
+  const compare = later => {
+    const read = name => fs.existsSync(path.join(folder, name)) ? fs.readFileSync(path.join(folder, name), 'utf8') : '', text = read('task.md'), { action } = guide;
+    const [row, written] = /^- Staging: .*\n(?: {2}- (.+)\n)?/m.exec(text), committed = run(['log', '--all', '--format=%s']).split('\n').includes('selected');
+    const recorded = guide.pattern.exec(written ?? ''), intent = read('work/commit-intent.json'), report = read('commit.md');
+    // 커밋 단계가 끝났는지는 줄의 표시로 정하고, 줄이 없을 때만 상태를 본다. 해결되지 않은 커밋 의도가 있으면 끝난 것이 아니다.
+    const confirmed = /^## Status: done$/m.test(text) || /^- Commit Status: committed\b/m.test(text) && /^- Commit: [0-9a-f]{40}$/m.test(report);
+    const ended = written ? written.endsWith(guide.finished) : confirmed, unresolved = intent && JSON.parse(intent).status !== 'committed';
+    if (ended && !unresolved) return [action['커밋 단계 끝남']];
+    if (!written && !row.includes('추가') && !intent && !committed) return [action['추가 전']];
+    if (!recorded) return [action['확인할 수 없음']];
+    const [count, link, ...rest] = recorded.slice(3), known = path.join(folder, link);
+    const candidates = fs.existsSync(known) ? fs.readFileSync(known, 'utf8').split('\n').slice(0, -1).map(row => row.replace(/^(?:[0-9a-f]{64}|deleted) {2}/, '')) : [];
+    if (!candidates.length || candidates.length !== Number(count) || rest[6]) return [action['확인할 수 없음']];
+    const now = preservedWork(fixture, guide, candidates, later);
+    if (now.unread) return [action['확인할 수 없음']];
+    const changed = preservedGroups.filter((name, at) => now.groups[at].join() !== rest.slice(at * 2, at * 2 + 2).join());
+    return changed.length ? [action['다름'], ...changed] : [action['같음']];
+  };
+  /** 대조는 사용자 파일과 `.git`을 포함해 저장소의 어떤 파일도 바꾸지 않는다. */
+  const resume = later => {
+    const state = () => fs.readdirSync(directory, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile())
+      .map(entry => path.join(entry.parentPath, entry.name)).sort().map(file => [file, sha256(fs.readFileSync(file))]);
+    const expected = state(), result = compare(later);
+    assert.deepEqual(state(), expected);
+    return result;
+  };
+  /** 이미 stage한 삭제는 작업 트리와 index에 없어 다시 추가할 수 없으므로 뺀다. */
+  const add = temporary => {
+    const known = records([...literal, 'ls-files', '-z'], temporary);
+    run([...literal, 'add', '--', ...selected.filter(file => known.includes(file) || fs.existsSync(path.join(directory, file)))], temporary);
+  };
+  /** 경로 한정 커밋이 기본이다. 임시 index로 커밋하면 실제 index의 후보는 옛 내용 그대로다. */
+  const commit = temporary => {
+    if (temporary) run(['read-tree', 'HEAD'], temporary);
+    add(temporary);
+    assert.deepEqual(work(), before);
+    run(temporary ? ['commit', '-qm', 'selected'] : [...literal, 'commit', '--only', '-qm', 'selected', '--', ...selected], temporary);
+  };
+  return { ...fixture, task, list, line, before, work, head, note, finish, add, commit, resume };
+}
+
+/** staged·unstaged·새 파일·삭제·이름 바꾸기가 한글과 공백이 든 이름에 섞인 사용자 작업이다. */
+function mixedUserWork({ directory, write, run, literal, selected }) {
+  const tracked = ['뺀 파일.txt', '원래 이름.txt', '지운 파일.txt', '추적만 뺀 파일.txt', '지울 후보.txt', '그대로 둔 파일.txt'];
+  for (const file of tracked) write(file, 'tracked ' + file);
+  run([...literal, 'add', '--', ...tracked]);
+  run([...literal, 'commit', '-qm', 'more files', '--only', '--', ...tracked]);
+  run([...literal, 'rm', '-q', '--', '뺀 파일.txt']);
+  run([...literal, 'mv', '--', '원래 이름.txt', '새 이름.txt']);
+  // 파일을 남기고 추적에서만 빼면 같은 경로가 삭제와 새 파일로 두 번 나온다.
+  run([...literal, 'rm', '-q', '--cached', '--', '추적만 뺀 파일.txt']);
+  fs.unlinkSync(path.join(directory, '지운 파일.txt'));
+  fs.mkdirSync(path.join(directory, '새 폴더'));
+  write('새 폴더/메모 하나.txt', 'memo');
+  write('새로 stage한 파일.txt', 'tracked 지울 후보.txt');
+  run([...literal, 'add', '--', '새로 stage한 파일.txt']);
+  // 이름이 후보와 비슷할 뿐인 사용자 파일이다.
+  write('한 글/샘플 파일.ts.orig', 'not a candidate');
+  // 이 두 후보를 추가하면 Git은 사용자가 빼거나 더한 파일과 짝지어 이름 바꾸기로 보여 준다.
+  selected.push('새 후보.ts', '지울 후보.txt');
+  write('새 후보.ts', 'tracked 뺀 파일.txt');
+  fs.unlinkSync(path.join(directory, '지울 후보.txt'));
+}
+
+test('preserved-work fingerprints record empty groups when the user has no other changes', t => {
+  const { line, before, commit, resume } = preservedFixture(t, {
+    change: ({ run, literal, neighbours }) => run([...literal, 'restore', '--staged', '--worktree', '--', ...neighbours])
+  });
+  const empty = [0, sha256('')];
+  assert(commitCheckSource().includes('`' + empty[1] + '`'));
+  assert.deepEqual(before.groups.slice(1), [empty, empty]);
+  assert.equal(line.split('0개 sha256:' + empty[1]).length, 3);
+  // 사용자 변경이 없어도 index에는 후보 밖의 두 파일이 있다.
+  assert.equal(before.groups[0][0], 2);
+  commit();
+  assert.deepEqual(resume(), ['계속']);
+});
+
+test('preserved-work fingerprints also cover a repository without commits', t => {
+  const { line, before, commit, resume } = preservedFixture(t, { change: ({ run }) => run(['update-ref', '-d', 'HEAD']) });
+  assert(line.includes(' · HEAD 없음 · '));
+  // 커밋이 없으면 index의 파일이 모두 새 파일로 나온다.
+  assert.deepEqual([before.groups[0][0], before.groups[1][0]], [2, 2]);
+  assert.deepEqual(resume(), ['계속']);
+  commit();
+  assert.deepEqual(resume(), ['계속']);
+});
+
+test('preserved-work fingerprints cover mixed user changes without naming any user file', t => {
+  const { directory, run, selected, literal, line, before, work, add, commit } = preservedFixture(t, { change: mixedUserWork });
+  const file = (name, text) => [name, 'file:' + sha256(text + '\n')];
+  // 계산 함수를 거치지 않고 손으로 적은 기대값이며 경로는 바이트 순서다.
+  const working = [file('d/page.ts', 'working d/page.ts'), file('i/page.ts', 'working i/page.ts'), ['뺀 파일.txt', 'absent'],
+    file('새 이름.txt', 'tracked 원래 이름.txt'), file('새 폴더/메모 하나.txt', 'memo'), file('새로 stage한 파일.txt', 'tracked 지울 후보.txt'),
+    ['원래 이름.txt', 'absent'], ['지운 파일.txt', 'absent'], file('추적만 뺀 파일.txt', 'tracked 추적만 뺀 파일.txt'),
+    file('한 글/샘플 파일.ts.orig', 'not a candidate')];
+  const staged = [['M', 'i/page.ts'], ['D', '뺀 파일.txt'], ['A', '새 이름.txt'], ['A', '새로 stage한 파일.txt'], ['D', '원래 이름.txt'], ['D', '추적만 뺀 파일.txt']];
+  const index = run([...literal, 'ls-files', '--stage', '-z', '--', 'd', 'i', '그대로 둔 파일.txt', '새 이름.txt', '새로 stage한 파일.txt', '지운 파일.txt']);
+  const bytes = rows => [rows.length, sha256(rows.map(row => row.join('\0') + '\0').join(''))];
+  assert.deepEqual(before, { groups: [[6, sha256(index)], bytes(staged), bytes(working)], unread: 0 });
+  // 기록에는 사용자 파일과 후보의 경로, 사용자 파일의 해시가 없다.
+  for (const name of [...selected, ...working.map(([name]) => name)]) assert(!line.includes(path.basename(name)), name);
+  for (const [, value] of working) assert(!line.includes(value.replace('file:', '')), value);
+  // Task 기록을 더 쓰거나 후보를 추가하고 커밋해도 값은 같다.
+  fs.writeFileSync(path.join(directory, '.memory/task/implementation.md'), 'later record\n');
+  add();
+  const shown = run(['status', '--porcelain=v1', '-z']);
+  for (const pair of ['R  새 후보.ts\0뺀 파일.txt\0', 'R  새로 stage한 파일.txt\0지울 후보.txt\0']) assert(shown.includes(pair), pair);
+  commit();
+  assert.deepEqual(work(), before);
+});
+
+test('preserved-work fingerprints let a new session continue before and right after the commit', t => {
+  const { directory, write, run, records, selected, literal, head, add, commit, resume } = preservedFixture(t, { change: mixedUserWork });
+  // 지문만 적고 끊긴 경우와, 후보를 추가했지만 커밋 의도를 적기 전에 끊긴 경우다.
+  assert.deepEqual(resume(), ['계속']);
+  add();
+  assert.deepEqual(resume(), ['계속']);
+  // 줄을 적은 뒤 이 Task가 더한 후보는 사용자 변경으로 세지 않는다.
+  write('더한 후보.ts', 'added by the task');
+  assert.deepEqual(resume(['더한 후보.ts']), ['계속']);
+  assert.deepEqual(resume(), ['보류', '작업 트리']);
+  fs.unlinkSync(path.join(directory, '더한 후보.ts'));
+  commit();
+  assert.deepEqual(resume(), ['계속']);
+  // 지문은 커밋 전에도 같았으므로 커밋 성공의 근거가 아니다. 커밋은 부모와 바뀐 경로로 따로 확인한다.
+  const committed = () => records(['diff', '--no-renames', '--name-status', '-z', head, 'HEAD']);
+  assert.deepEqual(committed(), ['A', 'D', 'M', 'M', ...selected].sort());
+  run(['reset', '-q', '--soft', head]);
+  run([...literal, 'reset', '-q', '--', ...selected]);
+  commit({ taskIndex: true });
+  assert.deepEqual(committed(), ['A', 'D', 'M', 'M', ...selected].sort());
+  assert.deepEqual(resume(), ['계속']);
+});
+
+test('preserved-work fingerprints hold when the user edits files later', t => {
+  const { directory, write, selected, commit, resume } = preservedFixture(t, { change: mixedUserWork });
+  const edits = {
+    'd/page.ts': 'edited later', '그대로 둔 파일.txt': 'edited later', '지운 파일.txt': 'tracked 지운 파일.txt',
+    '새 폴더/메모 하나.txt': null, '나중에 만든 파일.txt': 'later'
+  };
+  for (const stage of [() => {}, commit]) {
+    stage();
+    for (const [name, text] of Object.entries(edits)) {
+      const file = path.join(directory, name), saved = fs.existsSync(file) && fs.readFileSync(file);
+      if (text) write(name, text); else fs.unlinkSync(file);
+      assert.deepEqual(resume(), ['보류', '작업 트리'], name);
+      if (saved) fs.writeFileSync(file, saved); else fs.unlinkSync(file);
+    }
+    assert.deepEqual(resume(), ['계속']);
+  }
+  // 후보와 같은 파일에 남은 변경은 이 값에 없어서 Staging이 따로 대조한다.
+  write(selected[0], 'edited later');
+  assert.deepEqual(resume(), ['계속']);
+});
+
+test('preserved-work fingerprints hold when the user only stages existing changes later', t => {
+  const { directory, run, literal, commit, resume } = preservedFixture(t, { change: mixedUserWork });
+  const index = path.join(directory, '.git/index');
+  for (const stage of [() => {}, commit]) {
+    stage();
+    const saved = fs.readFileSync(index);
+    for (const name of ['d/page.ts', 'i/page.ts', '새 폴더/메모 하나.txt', '지운 파일.txt']) {
+      run([...literal, 'add', '--all', '--', name]);
+      // 이미 stage한 i는 상태가 그대로 M이라 index만 다르다.
+      assert.deepEqual(resume(), ['보류', 'index', ...name === 'i/page.ts' ? [] : ['staged']], name);
+      fs.writeFileSync(index, saved);
+    }
+    assert.deepEqual(resume(), ['계속']);
+  }
+});
+
+test('preserved-work fingerprints are not compared before any recorded add or after the commit is confirmed', t => {
+  const { write, run, task, add, commit, resume } = preservedFixture(t, { change: mixedUserWork, record: false });
+  const folder = path.dirname(task), intent = path.join(folder, 'work/commit-intent.json'), text = fs.readFileSync(task, 'utf8');
+  const staging = value => text.replace('- Staging: 아직 수행하지 않음\n', () => '- Staging: ' + value + '\n');
+  // 추가했다는 기록, 커밋 의도, 커밋이 모두 없다. 사용자가 후보를 직접 stage했고 그 index를 점검하기만 해도 같다.
+  assert.deepEqual(resume(), ['다음 단계']);
+  add();
+  assert.deepEqual(resume(), ['다음 단계']);
+  fs.writeFileSync(task, staging('사용자가 stage한 index를 대조함'));
+  assert.deepEqual(resume(), ['다음 단계']);
+  // Staging 결과, 커밋 의도, 커밋 가운데 하나라도 있는데 줄이 없으면 확인할 수 없다.
+  fs.writeFileSync(task, staging('후보 추가'));
+  assert.deepEqual(resume(), ['차단']);
+  fs.writeFileSync(task, text);
+  fs.mkdirSync(path.dirname(intent));
+  fs.writeFileSync(intent, '{"status":"prepared"}\n');
+  assert.deepEqual(resume(), ['차단']);
+  fs.rmSync(path.dirname(intent), { recursive: true });
+  commit();
+  assert.deepEqual(resume(), ['차단']);
+  // 커밋 확인을 이미 기록했으면 사용자가 다른 파일을 고쳤어도 남은 완료 처리만 한다. 상태나 보고 하나만으로는 확인한 것이 아니다.
+  const pending = '\n- Commit Status: pending ', report = path.join(folder, 'commit.md');
+  assert.equal(text.split(pending).length, 2);
+  write('d/page.ts', 'edited later');
+  for (const [status, reported, expected] of [['pending', true, '차단'], ['committed', false, '차단'], ['committed', true, '대조 안 함']]) {
+    fs.writeFileSync(task, text.replace(pending, () => '\n- Commit Status: ' + status + ' '));
+    if (reported) fs.writeFileSync(report, '- Commit: ' + run(['rev-parse', 'HEAD'])); else fs.unlinkSync(report);
+    assert.deepEqual(resume(), [expected], status);
+  }
+  // 후보를 추가한 뒤 커밋하지 않기로 하고 끝낸 Task는 commit 보고가 없어도 done이면 같다.
+  const open = '\n## Status: pending\n';
+  assert.equal(text.split(open).length, 2);
+  fs.unlinkSync(report);
+  fs.writeFileSync(task, staging('후보 추가').replace(open, () => '\n## Status: done\n'));
+  assert.deepEqual(resume(), ['대조 안 함']);
+});
+
+test('preserved-work fingerprints are compared again when the task prepares another commit', t => {
+  const { write, run, task, selected, note, finish, add, commit, resume } = preservedFixture(t, { change: mixedUserWork });
+  const folder = path.dirname(task), intent = path.join(folder, 'work/commit-intent.json');
+  commit();
+  fs.writeFileSync(path.join(folder, 'commit.md'), '- Commit: ' + run(['rev-parse', 'HEAD']));
+  write('d/page.ts', 'edited after the commit');
+  // 보고까지 쓰고 Commit Status를 바꾸기 전에 끊기면 줄에 표시가 없어 다시 대조한다.
+  assert.deepEqual(resume(), ['보류', '작업 트리']);
+  finish('\n- Commit Status: pending ', '\n- Commit Status: committed ');
+  assert.deepEqual(resume(), ['대조 안 함']);
+  // 다시 연 Task가 바꿀 파일 없이 끝나면 Commit Status가 skipped로 바뀐다. 그래도 커밋 단계는 이미 끝나 있다.
+  const confirmed = fs.readFileSync(task, 'utf8');
+  fs.writeFileSync(task, confirmed.replace('\n- Commit Status: committed ', () => '\n- Commit Status: skipped '));
+  assert.deepEqual(resume(), ['대조 안 함']);
+  fs.writeFileSync(task, confirmed);
+  // 정리하기 전에 남은 committed 의도는 해결된 것이다. 새 줄이 없어도 해결되지 않은 의도가 있으면 다음 커밋이 끝나지 않았다.
+  fs.mkdirSync(path.dirname(intent));
+  for (const [status, expected] of [['committed', ['대조 안 함']], ['prepared', ['보류', '작업 트리']], ['failed', ['보류', '작업 트리']]]) {
+    fs.writeFileSync(intent, JSON.stringify({ status }) + '\n');
+    assert.deepEqual(resume(), expected, status);
+  }
+  fs.rmSync(path.dirname(intent), { recursive: true });
+  // 사용자가 그 커밋을 고쳐 써서 보고한 커밋이 HEAD의 이력에 없다. Task는 후보를 또 고치고 새 줄을 적었고 앞선 committed와 commit 보고는 남아 있다.
+  run(['commit', '--amend', '--only', '-qm', 'reworded by the user']);
+  write(selected[0], 'second commit');
+  note();
+  add();
+  assert.deepEqual(resume(), ['계속']);
+  write('d/page.ts', 'edited later');
+  assert.deepEqual(resume(), ['보류', '작업 트리']);
+});
+
+test('preserved-work fingerprints follow the mark when a task finished without a commit goes on', t => {
+  // 추가한 적 없이 끝낸 Task와, 추가한 뒤 커밋하지 않기로 하고 끝낸 Task다. 둘 다 commit 보고가 없다.
+  for (const record of [false, true]) {
+    const { write, task, note, finish, add, resume } = preservedFixture(t, { change: mixedUserWork, record });
+    const folder = path.join(path.dirname(task), 'work'), prepare = () => fs.writeFileSync(path.join(folder, 'commit-intent.json'), '{"status":"prepared"}\n');
+    if (record) add();
+    const edit = (from, to) => { const text = fs.readFileSync(task, 'utf8'), next = text.replace(from, to); assert.notEqual(next, text, String(from)); fs.writeFileSync(task, next); };
+    edit('\n- Commit Status: pending ', '\n- Commit Status: skipped ');
+    finish('\n## Status: pending\n', '\n## Status: done\n');
+    write('d/page.ts', 'edited after done');
+    assert.deepEqual(resume(), ['대조 안 함']);
+    // 사용자가 다시 열거나(blocked) 재검사가 다른 단계로 되돌려도(in_progress) 표시가 있으면 끝난 커밋 단계다. 추가한 적이 없으면 추가 전이다.
+    const done = fs.readFileSync(task, 'utf8');
+    for (const status of ['blocked', 'in_progress']) {
+      edit(/^## Status: \w+$/m, '## Status: ' + status);
+      assert.deepEqual(resume(), [record ? '대조 안 함' : '다음 단계'], status);
+    }
+    // 재검사가 커밋 단계로 되돌리면 표시를 지우므로 커밋 전에 끊긴 것과 같다.
+    if (record) {
+      edit(/^( {2}- 보존 지문: .+) · 끝남$/m, '$1');
+      assert.deepEqual(resume(), ['보류', '작업 트리']);
+    }
+    fs.writeFileSync(task, done);
+    // 새 줄이 없어도 해결되지 않은 커밋 의도가 있으면 끝난 것이 아니다. 견줄 줄이 없으면 차단한다.
+    fs.mkdirSync(folder);
+    prepare();
+    assert.deepEqual(resume(), record ? ['보류', '작업 트리'] : ['차단']);
+    fs.unlinkSync(path.join(folder, 'commit-intent.json'));
+    // 사용자가 나중에 커밋을 요청해 새 줄을 적고 후보를 추가했다. 의도를 적은 뒤에 끊겨도 같다.
+    note();
+    add();
+    assert.deepEqual(resume(), ['계속']);
+    prepare();
+    assert.deepEqual(resume(), ['계속']);
+    write('d/page.ts', 'edited later');
+    assert.deepEqual(resume(), ['보류', '작업 트리']);
+    // 다시 연 Task가 새 줄을 적은 뒤 의도를 적기 전에 끊겨도 같다.
+    fs.unlinkSync(path.join(folder, 'commit-intent.json'));
+    for (const status of ['blocked', 'in_progress']) {
+      edit(/^## Status: \w+$/m, '## Status: ' + status);
+      assert.deepEqual(resume(), ['보류', '작업 트리'], status);
+    }
+  }
+});
+
+test('preserved-work fingerprints block without a usable record', t => {
+  // 중첩 저장소는 폴더로 나와 내용을 읽지 않는다. 같은 실행에서는 비교하지만 새 세션에서는 확인할 수 없다.
+  const nested = preservedFixture(t, { change: ({ run }) => run(['init', '-q', '중첩 저장소']) });
+  assert.match(nested.line, / · 읽지 못함 1개$/);
+  nested.commit();
+  assert.deepEqual(nested.work(), nested.before);
+  assert.deepEqual(nested.resume(), ['차단']);
+  fs.rmSync(path.join(nested.directory, '중첩 저장소'), { recursive: true });
+  assert.deepEqual(nested.resume(), ['차단']);
+
+  const { run, task, list, line, resume } = preservedFixture(t), text = fs.readFileSync(task, 'utf8'), rows = fs.readFileSync(list, 'utf8');
+  for (const broken of [line.replace(/ · staged [^·]+/, ''), line.replace(/[0-9a-f]{64}$/, '0'), line.replace('후보 2개', '후보 3개'), line.replace('r1.sha256', 'r2.sha256')]) {
+    assert.notEqual(broken, line);
+    fs.writeFileSync(task, text.replace(line, () => broken));
+    assert.deepEqual(resume(), ['차단'], broken);
+  }
+  fs.writeFileSync(task, text);
+  fs.writeFileSync(list, rows.split('\n').slice(1).join('\n'));
+  assert.deepEqual(resume(), ['차단']);
+  fs.writeFileSync(list, rows);
+  assert.deepEqual(resume(), ['계속']);
+  // 적을 때는 읽었지만 지금 읽을 수 없는 항목이 생겨도 다름으로 단정하지 않는다.
+  run(['init', '-q', '중첩 저장소']);
+  assert.deepEqual(resume(), ['차단']);
+});
+
+if (process.platform !== 'win32') test('preserved-work fingerprints read a link as its target text', t => {
+  let link;
+  const change = ({ directory, write }) => {
+    link = path.join(directory, '바로 가기');
+    write('원본.txt', 'same');
+    fs.symlinkSync('원본.txt', link);
+  };
+  // 임시 저장소 정리는 링크를 거부하므로 시험 안에서 먼저 지운다.
+  try {
+    const { directory, resume } = preservedFixture(t, { change });
+    assert.deepEqual(resume(), ['계속']);
+    // 내용이 같은 다른 파일을 가리키게만 바꿔도 다르다.
+    fs.writeFileSync(path.join(directory, '.memory/같은 내용.txt'), 'same\n');
+    fs.unlinkSync(link);
+    fs.symlinkSync('.memory/같은 내용.txt', link);
+    assert.deepEqual(resume(), ['보류', '작업 트리']);
+  } finally { if (link) fs.rmSync(link, { force: true }); }
 });
 
 test('secret scan prints staged file names only and value-printing forms fail', () => withoutLeftovers(() => {

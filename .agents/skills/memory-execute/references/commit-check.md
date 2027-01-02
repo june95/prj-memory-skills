@@ -145,7 +145,7 @@ node "<이 문서가 있는 디렉터리>/check-task-record.mjs" "<선택한 Tas
 현재 실행에서 Task를 done으로 쓰자마자 [통합 완료 검사](#통합-완료-검사)를 다시 실행한다. exit 0 뒤에 완료 이력·Phase·Plan·current를 갱신한다.
 
 - exit 1이 기록 표기의 문제라면 실제 근거에 맞게 기록을 바로잡고 다시 실행한다.
-- 필수 단계가 실제로 미완료이거나 실패했다면 Task Status는 `in_progress`, Resume Stage는 그 단계로 되돌리고, 이번 실행의 재검사 결과·되돌린 이유를 Progress에 적는다. 이 세 값을 Task 파일 한 번의 교체로 먼저 기록한다. 이어 단계 보고를 남기고 필요한 단계를 실행한다. 보고를 쓰기 전에 중단돼도 [재개 순서](resume.md#resume-order)가 이 Task 근거로 복귀한 단계와 blocker를 확인한다. Phase·Plan·current의 완료 갱신은 재검사 exit 0까지 보류한다.
+- 필수 단계가 실제로 미완료이거나 실패했다면 Task Status는 `in_progress`, Resume Stage는 그 단계로 되돌리고, 이번 실행의 재검사 결과·되돌린 이유를 Progress에 적는다. 이 세 값을 Task 파일 한 번의 교체로 먼저 기록한다. 커밋 단계가 끝나지 않은 것이면 같은 교체에서 [보존 지문](#보존-지문) 줄의 `끝남`도 지운다. 이어 단계 보고를 남기고 필요한 단계를 실행한다. 보고를 쓰기 전에 중단돼도 [재개 순서](resume.md#resume-order)가 이 Task 근거로 복귀한 단계와 blocker를 확인한다. Phase·Plan·current의 완료 갱신은 재검사 exit 0까지 보류한다.
 - 남은 단계가 제품 변경을 요구하면 Task를 blocked로 바꾸면서 Progress에 이유와 승인 대기를 함께 기록한다. 같은 Task에 추가 커밋할지 새 Task로 넘길지 사용자에게 묻는다. 이미 만든 커밋을 amend·revert하지 않는다.
 - exit 2이거나 실행할 수 없으면 원인을 commit 보고(커밋 없는 완료의 경우 Completion Check)에 남기고 완료 갱신을 보류한다. 이전 실행에서 완료한 기록의 불일치는 [이미 done인 Task](conventions.md#이미-done인-task)를 따른다.
 
@@ -197,21 +197,41 @@ node "<이 문서가 있는 디렉터리>/check-review-snapshot.mjs" "<마지막
 
 ## Staging
 
-- [Change Inventory](project-profile.md#change-inventory)로 작업 시작 시 저장소 루트와 HEAD, 사용자 변경을 확인한다. staging 직전에도 전체 index(`git ls-files --stage -z`의 경로·mode·object ID·stage)와 staged 변경(`git diff --cached --no-ext-diff --no-textconv --no-renames --name-status -z`)을 대조한다. 후보와 보존할 사용자 작업의 작업 트리 지문(삭제는 부재)도 확인한다. 기존 변경을 이번 실행 소유로 간주하지 않는다.
+- [Change Inventory](project-profile.md#change-inventory)로 작업 시작 시 저장소 루트와 HEAD, 사용자 변경을 확인한다. staging 직전에도 전체 index(`git ls-files --stage -z`의 경로·mode·object ID·stage)와 staged 변경(`git diff --cached --no-ext-diff --no-textconv --no-renames --name-status -z`)을 대조한다. 후보와 보존할 사용자 작업의 작업 트리 지문(삭제는 부재)도 확인한다. 기존 변경을 이번 실행 소유로 간주하지 않는다. 후보를 추가하기 전에 후보 밖의 상태를 [보존 지문](#보존-지문)으로 적고, 이후 대조에 이 값을 쓴다.
 - Task에 포함되는 명시적 파일 목록을 만든다. 코드·테스트·공유 가이드·설정 등 관련 변경만 포함하며 기본 로컬 `.memory`, 다른 작업, 임시 파일, 비밀 파일, 생성 노이즈는 제외한다.
 - 에이전트가 Task 밖에서 수행한 제품 변경의 커밋 후보는 Task의 명시 후보와 섞지 않는다. 실제 수행과 커밋이 승인된 범위에서만 서로 다른 커밋으로 처리하고, Task 밖 결과는 [History](conventions.md#history)의 기존 `activity-change`로 남긴다. 같은 파일이나 index의 변경을 안전하게 분리할 수 없으면 커밋을 보류하며 다른 변경을 임의로 unstage하지 않는다. 사용자가 직접 한 커밋은 기록하거나 다시 만들지 않는다.
 - **경로 전달**: 저장소 루트에서 확인한 상대 파일명을 한 개씩 독립 인자로 `--` 뒤에 넘긴다. `--`는 옵션만 구분하므로 pathspec을 받는 파일별 조회·추가·커밋·복구에는 전역 옵션 `git --literal-pathspecs`를 쓴다. 셸 해석을 거치지 않는 인자 배열을 사용하고, 공백·한글·대괄호를 포함한 경로를 재분할하거나 패턴으로 변환하지 않는다. 빈 목록·패턴 요청·디렉터리·경로 밖 항목은 그대로 넘기지 않는다. 리터럴도 디렉터리 아래 항목을 고를 수 있으므로 파일이 폴더로 바뀌었거나 상하위 경로가 충돌하면 중단한다.
 - **사전 확인**: 작업 전부터 후보에 사용자 변경이 섞였거나 staging 직전 지문이 검토 대상과 다르면 추가 전에 멈춘다. 명확히 분리한 뒤 해당 범위만 다시 검토한다. 다른 이의 변경을 후보 파일 전체와 함께 stage하지 않는다. 기존 사용자 staged 항목은 아래 분리 절차로 보호한다.
 - **ignore**: tracked 파일도 후보마다 [Ignore Result](#ignore-result)의 `git check-ignore -v -z --no-index --stdin`으로 확인한다. 입력은 NUL로 구분한 실제 경로다. 이 조회와 의도된 패턴 검색은 파일 pathspec 명령과 구분한다.
 - `git --literal-pathspecs add -- <명시적 파일 목록>`만 사용한다. `git add .`, `git add -A`, `git add -f`, `git add --force`를 사용하지 않는다.
-- **추가 직후와 커밋 직전**: 위의 전체 index와 staged 변경을 다시 읽는다. NUL 경계로 실제 경로와 상태를 확인하고, 기존 사용자 staged 변경을 제외한 Task 변경 집합이 승인된 후보와 정확히 같아야 한다. 후보 밖의 index 항목·staged 상태와 보존 대상 작업 트리 지문은 그대로여야 한다. 변경된 대상의 ignore 상태를 다시 확인한다. 전환 예외 외의 ignored 추가·수정, 예상 밖 차이, 조회 실패나 해석 불가는 중단하고 보고한다.
+- **추가 직후와 커밋 직전**: 위의 전체 index와 staged 변경을 다시 읽는다. NUL 경계로 실제 경로와 상태를 확인하고, 기존 사용자 staged 변경을 제외한 Task 변경 집합이 승인된 후보와 정확히 같아야 한다. 후보 밖의 index 항목·staged 상태와 보존 대상 작업 트리 지문은 그대로여야 한다. 후보 밖은 [보존 지문](#보존-지문)과 대조하고, 후보와 같은 파일에 남은 사용자 변경은 그 값에 없으므로 작업 트리 지문을 따로 대조한다. 변경된 대상의 ignore 상태를 다시 확인한다. 전환 예외 외의 ignored 추가·수정, 예상 밖 차이, 조회 실패나 해석 불가는 중단하고 보고한다.
 - `git --literal-pathspecs ls-files --stage -z -- <후보>`로 후보마다 정확한 이름의 stage 0 mode·blob을 확인한다. 삭제는 해당 항목이 없고 staged 삭제여야 한다. 병합 충돌·추가 경로·누락은 차단한다. working-tree SHA256은 검증 근거의 최신성, staged Git entry는 실제 commit 내용 복구에 사용한다.
 - stage된 변경은 원문을 열기 전에 stage 0 항목과 [리뷰 snapshot 대조](#리뷰-snapshot-대조), 검증 snapshot으로 확인한다. 후보에 user WIP가 같은 파일에 섞였으면 안전하게 나눌 수 있는지 확인하고 불분명하면 차단한다. diff 대조에 원문이 필요하면 [Secret Check](#secret-check)의 신뢰된 로컬 처리 안에서 한다.
 - commit 전에 [Secret Check](#secret-check)로 실제 커밋할 staged diff를 확인한다. 후보·기존 사용자 staged 경로의 목록과 오류는 반환 전에 같은 절의 출력 경계를 적용한다. 실제 비밀, 판정 불가 또는 검사 실패면 커밋을 보류한다.
 - **분리**: 사용자 staged 항목이 따로 있으면 HEAD와 검토한 후보 항목만 담은 임시 index를 구성해 대조한다. 별도 `GIT_INDEX_FILE`은 해당 Git 프로세스에만 적용한다. 실제 index의 후보와 일치해야 하며 사용자 index 전체를 교체하지 않는다. [리뷰 snapshot 대조](#리뷰-snapshot-대조)의 조건을 충족하는 경로 한정 커밋 또는 후보만 담은 임시 index의 커밋을 사용한다. 분리할 수 없으면 보류한다.
-- **커밋 직후**: 부모와 새 커밋 간 전체 변경 집합·상태 및 후보별 mode·object ID를 [복구 대조](resume.md#recovery)와 같이 확인한다. 실제 index의 후보 밖 항목·기존 사용자 staged 상태·보존 대상 지문도 재확인한다. 불일치하면 성공 처리를 멈추고 실제 SHA와 차이를 기록한다. 재커밋이나 임의 복원을 하지 않는다.
-- **중단 시**: 잘못 stage한 파일은 이번 실행이 추가했고 그때와 현재 index 항목이 같으며, 이전에 사용자 staging이 없고 HEAD도 그대로인 경우에만 `git --literal-pathspecs restore --staged -- <확인된 파일>`로 index만 복구할 수 있다. 전후 index와 작업 트리를 대조한다. 이전 상태가 불명확하거나 다른 변경이 섞였으면 그대로 보존하고 보고한다. 로컬 파일 삭제, `reset --hard`, 작업 트리 checkout을 하지 않는다.
+- **커밋 직후**: 부모와 새 커밋 간 전체 변경 집합·상태 및 후보별 mode·object ID를 [복구 대조](resume.md#recovery)와 같이 확인한다. 실제 index의 후보 밖 항목·기존 사용자 staged 상태·보존 대상 지문도 추가 직후와 같은 방법으로 재확인한다. 불일치하면 성공 처리를 멈추고 실제 SHA와 차이를 기록한다. 재커밋이나 임의 복원을 하지 않는다.
+- **중단 시**: 잘못 stage한 파일은 이번 실행이 추가했고 그때와 현재 index 항목이 같으며, 이전에 사용자 staging이 없고 HEAD도 그대로인 경우에만 `git --literal-pathspecs restore --staged -- <확인된 파일>`로 index만 복구할 수 있다. 전후 index와 작업 트리를 대조한다. 이전 상태가 불명확하거나 다른 변경이 섞였으면 그대로 보존하고 보고한다. 로컬 파일 삭제, `reset --hard`, 작업 트리 checkout을 하지 않는다. 새 세션은 [보존 지문 대조](resume.md#보존-지문-대조)로 사용자 변경을 확인한다.
 - 명시적 요청 없이 push하지 않는다. 비대화식 commit을 사용하고 shell 문자열 연결 대신 실제 메시지 파일 또는 구조화 입력을 사용한다.
+
+### 보존 지문
+
+후보를 추가하기 직전에 이 Task의 후보를 뺀 나머지 상태를 한 줄로 적는다. 그 뒤에 끊기면 새 세션이 같은 계산을 해 사용자 변경이 그대로인지 [대조](resume.md#보존-지문-대조)한다. 위치는 Completion Check의 `- Staging:` 줄 바로 아래이며 두 칸 들여 쓴다. 후보를 다시 추가할 때는 그 직전에 새로 계산해 이 줄을 바꾼다. 커밋을 확인해 Commit Status를 committed로 바꾸거나 커밋 없이 Task를 끝낼 때는, 같은 편집에서 줄 끝에 ` · 끝남`을 붙인다. 후보를 다시 추가할 때 새로 적는 줄에는 표시가 없다. 커밋 단계가 끝나지 않은 것이 나중에 드러나면 표시를 지운다. 표시가 있으면 커밋 단계가 끝난 것이고, 없으면 아직 끝나지 않은 것이다.
+
+`- 보존 지문: <시각> · HEAD <SHA> · 후보 <N>개(<목록 링크>) · index <N>개 sha256:<64자리> · staged <N>개 sha256:<64자리> · 작업 트리 <N>개 sha256:<64자리>`
+
+| 묶음 | 조회 | 항목 |
+| :--- | :--- | :--- |
+| index | `git ls-files --stage -z` | 출력 레코드 하나 |
+| staged | `git diff --cached --no-ext-diff --no-textconv --no-renames --name-status -z` | 출력의 상태와 경로 한 쌍 |
+| 작업 트리 | [Change Inventory](project-profile.md#change-inventory)의 조회 | 나온 경로 하나와 아래 값 |
+
+- 저장소 루트에서 실제 index로 조회한다. 세 묶음에서 후보(승인된 추적 해제 경로 포함)를 빼고, 작업 트리에서는 `.memory` 아래(대소문자 무시)도 뺀다. 아직 커밋이 없는 저장소면 `HEAD 없음`으로 쓴다.
+- 작업 트리의 값은 파일이면 `file:<내용 SHA256>`, 링크면 따라가지 않고 `link:<대상 문자열 SHA256>`, 없으면 `absent`다. 읽지 못했거나 파일도 링크도 아니면(중첩 저장소 등) `unread`로 쓰고 줄 끝에 ` · 읽지 못함 <N>개`를 붙인다. 같은 실행의 대조에서는 `unread`도 값으로 비교해 계속하고, 새 세션은 확인할 수 없음으로 다룬다.
+- 작업 트리에는 상태 코드를 넣지 않는다. 이름 바꾸기(R) 레코드는 이전 경로도 넣고, 같은 경로가 여러 레코드에 나와도 한 번만 넣는다. stage만 해도 상태 코드가 바뀌고 삭제와 새 파일이 이름 바꾸기 하나로 합쳐지기 때문이다.
+- SHA256은 소문자 16진수로 쓴다. index와 staged는 후보를 뺀 출력 바이트 그대로 계산한다. 작업 트리는 `<경로>` NUL `<값>` NUL을 경로의 바이트 순서로 이어 계산한다. 항목이 없으면 0개와 빈 입력의 SHA256 `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`이다.
+- 목록 링크는 그때의 후보 경로가 모두 적힌 기록을 가리킨다(예: 빠진 후보가 없는 마지막 리뷰 차수의 snapshot 파일). 나중에 지워지는 커밋 의도 파일은 가리키지 않는다.
+- 사용자 파일의 경로·내용·파일별 해시는 기록하지 않는다.
+- 다음 변경은 이 값에 드러나지 않는다: 후보와 같은 파일에 남은 사용자 변경, ignored 파일, assume-unchanged·skip-worktree 파일, 이미 목록에 있는 파일의 실행 권한.
 
 ### Ignore Result
 
@@ -264,7 +284,7 @@ ready 판정과 staged 내용 확인 후, 커밋하기 전에 다음 두 가지�
 - 성공하면 SHA와 실제 변경을 확인한다. review가 적용된 Task에서 실제 변경이 대조한 index와 다르면 [리뷰 snapshot 대조](#리뷰-snapshot-대조)의 커밋 뒤 차이 규칙을 따르고 아래 순서를 기록하지 않는다. 그 밖에는 다음 순서로 기록한다.
   1. `work/commit-intent.json`에 `status: committed`와 `commitHash`
   2. commit 보고(`commit.md`): SHA·parent·메시지·trailer·tree 대조·Secret Check·정리 결과
-  3. task.md Commit Status `committed`
+  3. task.md Commit Status `committed`. 같은 편집에서 [보존 지문](#보존-지문) 줄에 `끝남`을 붙인다
   4. [작업 파일 정리](#working-file-cleanup)에서 소유와 성공이 확인된 의도 파일만 정리한다. `work/`의 다른 항목은 별도로 판단한다. [완료 절차](resume.md#completion)의 같은 Phase 영향이 있으면 커밋 보고에 남긴다. 이어 Task를 done으로 쓰고 바로 [완료 직후 Task 기록 재검사](#완료-직후-task-기록-재검사)를 적용한다. exit 0이면 history에 [완료 기록](conventions.md#history)(`task-done`, 확인한 커밋 SHA)을 남기고 마지막 Task인 경우 [Phase 종료 정리](resume.md#completion)를 한 뒤 Phase 집계, Plan 상태, current를 동기화한다. 완료 기록을 남기지 못하면 [done 뒤 완료 처리 중단](resume.md#done-뒤-완료-처리-중단) 5번대로 멈춘다.
 - 실패하면 `work/commit-intent.json`에 `status: failed`와 `failure`를, task.md Commit Status에 `failed`를 기록한다. 실제 오류·재개 행동을 남기고 Task는 미완료로 둔다. `work/`를 지우지 않고, current를 다음 Task로 옮기지 않는다.
 - 성공 후 상태 기록이 끊겼다면 [메시지 호환 규칙](resume.md#commit-message-identity)으로 대상 식별자를 확인하고 commit 파일·내용을 함께 검증해 복구한다. 과거 본문 중간 식별자와 Task 폴더명은 복구에만 허용한다. hash 또는 메시지 식별자만 보고 성공을 추측하지 않는다.
@@ -273,7 +293,7 @@ ready 판정과 staged 내용 확인 후, 커밋하기 전에 다음 두 가지�
 ## No Commit
 
 - 의미는 [Evidence and Completion](conventions.md#evidence-and-completion)을 따른다. none이면 사용자 지시·남은 변경, Task 변경 없음이면 실제 후보 확인·생략 근거를 Completion Check와 workflow에 기록한다. 빈 commit/가상 commit.md는 만들지 않는다.
-- 커밋 없는 완료도 [완료 절차](resume.md#completion)에 따라 같은 Phase의 영향을 Completion Check에 기록한다(해당할 때). Task를 done으로 쓴 직후 [완료 직후 Task 기록 재검사](#완료-직후-task-기록-재검사)를 적용한다. exit 0이면 history에 [완료 기록](conventions.md#history)(`task-done`, 커밋 없는 완료의 사유)을 남기고 마지막 Task인 경우 [Phase 종료 정리](resume.md#completion)를 한 뒤 Phase 집계, Plan 상태, current를 동기화한다. 완료 기록을 남기지 못하면 [done 뒤 완료 처리 중단](resume.md#done-뒤-완료-처리-중단) 5번대로 멈춘다.
+- 커밋 없는 완료도 [완료 절차](resume.md#completion)에 따라 같은 Phase의 영향을 Completion Check에 기록한다(해당할 때). [보존 지문](#보존-지문) 줄이 있고 `끝남`이 없으면 done을 쓸 때 붙인다. Task를 done으로 쓴 직후 [완료 직후 Task 기록 재검사](#완료-직후-task-기록-재검사)를 적용한다. exit 0이면 history에 [완료 기록](conventions.md#history)(`task-done`, 커밋 없는 완료의 사유)을 남기고 마지막 Task인 경우 [Phase 종료 정리](resume.md#completion)를 한 뒤 Phase 집계, Plan 상태, current를 동기화한다. 완료 기록을 남기지 못하면 [done 뒤 완료 처리 중단](resume.md#done-뒤-완료-처리-중단) 5번대로 멈춘다.
 - check_only는 판정만 남기고 staging·commit·done·전진하지 않는다. unrelated working/index는 생략 판정을 위해 정리하지 않는다.
 - 이미 성공한 동일 Task 커밋이 있으면 변경 없음을 새 skipped 결과로 덮지 않는다. 성공 증거를 보존하고 [재개 규약](resume.md)대로 상태만 복구한다. 사용자 선택으로 [다시 연 Task](conventions.md#이미-done인-task)의 새 Revision에서 바꿀 파일이 없으면 Task 변경 없음으로 완료한다. 앞 커밋은 Change Log와 history에 남아 있다.
 - 실행하지 않은 commit.md를 생성하지 않는다. 공통 점검과 정책 생략 근거는 Task 표·Completion Check에 기록할 수 있다.

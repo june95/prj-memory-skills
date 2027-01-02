@@ -19,7 +19,7 @@ Task 시작·재개와 명시한 사전 점검은 아래 항목을 함께 확인
 
 1. **위치와 경합** — [추적 보호](conventions.md#tracked-memory-guard)와 [동시 쓰기 신호](conventions.md#같은-memory에-대한-동시-쓰기-감지)를 확인한다. current의 활성 링크와 선택한 Task의 Plan·Phase 표, 상위 링크와 ID를 대조한다. Task의 Status·Resume Stage·Workflow가 서로 맞는지, 활성 위치라면 current의 상태·단계와 맞는지도 확인한다. 빈 초기 위치와 진행 중 링크 손상은 구분한다. 과거 형식·전환 중단은 아래 [재개 순서](#resume-order)의 근거로만 판별한다.
 2. **선행과 보고** — 선택한 Task의 Revision·승인·차단 사유·필수 Dependencies와 실제 완료 상태를 확인한다. [구현 작업자의 점유](#구현-작업자-재개)가 남았는지 확인하고, 해당하면 호출과 변경을 읽기 전용으로 대조한다. 요청 단계에 필요한 보고·인용 절과 지문·환경은 [완료 근거](commit-check.md#완료-근거)와 [최신성](#stale-evidence) 기준으로 대조한다. 예정된 보고와 정당하게 생략한 단계는 누락이 아니다. 필수 근거가 없거나 stale이면 그 결과에 의존하는 진행만 막고 다시 확인할 단계와 조건을 제시한다. 무관한 링크 경고로 정상 재개를 막지 않는다.
-3. **커밋 의도** — Commit Status와 해당 Task의 고정 경로 `work/commit-intent.json` 존재 여부를 함께 확인한다. 기록 순서상 한쪽만 갱신됐을 수 있다. [옛 state](#legacy-plan-state)와 정리 중단 시 기록된 이동 경로도 해당할 때만 대조한다. 현재 실행의 근거로 [Recovery](#recovery)의 읽기 대조까지 수행한다. HEAD·index·작업 트리와 실제 커밋을 구분하고 미해결 의도를 삭제·덮어쓰기·재커밋하지 않는다.
+3. **커밋 의도** — Commit Status와 해당 Task의 고정 경로 `work/commit-intent.json` 존재 여부를 함께 확인한다. 기록 순서상 한쪽만 갱신됐을 수 있다. [옛 state](#legacy-plan-state)와 정리 중단 시 기록된 이동 경로도 해당할 때만 대조한다. 현재 실행의 근거로 [Recovery](#recovery)의 읽기 대조까지 수행한다. 의도 파일이 없어도 후보를 추가했다는 기록이 있으면 [보존 지문 대조](#보존-지문-대조)를 한다. HEAD·index·작업 트리와 실제 커밋을 구분하고 미해결 의도를 삭제·덮어쓰기·재커밋하지 않는다.
 
 ### 결과와 다음 행동
 
@@ -142,23 +142,37 @@ current Status의 보류 줄이 가리키는 실제 task.md의 `Status: done`을
 
 근거는 task.md Commit Status와 그 Task의 `work/commit-intent.json`이다.
 
-- pending(의도 파일 없음)은 아직 준비하지 않은 상태다. Task의 다음 적용 단계로 진행한다.
+- pending(의도 파일 없음)은 아직 준비하지 않은 상태다. 후보를 추가했다는 기록이 있으면 [보존 지문 대조](#보존-지문-대조)의 결과를 따르고, 없으면 Task의 다음 적용 단계로 진행한다.
 - Commit Status가 prepared·failed인데 의도 파일이 없거나 읽을 수 없으면 성공·실패를 추정하지 않는다. Base HEAD 이후 Git 기록을 확인하고 blocked로 남긴다.
-- failed는 실제 commit 실패다. 원인·staged 상태·후보 내용이 그대로 유효한지 확인하고 필요한 조치를 수행한다. 검증 대상이 바뀌면 먼저 evidence를 갱신한다.
-- prepared이고 Base HEAD 이후 성공 근거가 없으면 실제로 커밋하지 않았는지 확인한다. [Staging](commit-check.md#staging)의 중단 시 조건을 다시 확인하고, 이전 index·후보 소유·작업 트리 지문이 불확실하면 사용자 변경을 보존한 채 복구와 재시도를 멈춘다.
+- failed는 실제 commit 실패다. 원인·staged 상태·후보 내용이 그대로 유효한지, [보존 지문](#보존-지문-대조)이 같은지 확인하고 필요한 조치를 수행한다. 검증 대상이 바뀌면 먼저 evidence를 갱신한다.
+- prepared이고 Base HEAD 이후 성공 근거가 없으면 실제로 커밋하지 않았는지 확인한다. [Staging](commit-check.md#staging)의 중단 시 조건과 [보존 지문](#보존-지문-대조)을 함께 확인한다. 이전 index·후보 소유·작업 트리 지문이 불확실하면 사용자 변경을 보존한 채 복구와 재시도를 멈춘다.
 
 ### 성공한 커밋 뒤 로컬 상태 누락
 
 1. 의도 파일의 `task`와 현재 대상이 일치하는지 확인한다.
 2. Base HEAD 이후의 commit 중 아래 Commit Message Identity 규칙으로 Plan/Phase/Task가 일치하는 후보를 찾는다. 현재 HEAD가 다르더라도 해당 실제 commit을 확인한다.
-3. 후보 커밋과 실제 부모를 확인한다. `git --no-replace-objects diff --no-ext-diff --no-textconv --no-renames --name-status -z <부모> <커밋>`의 전체 경로·A/M/D 상태를 의도 파일과 대조한다. 첫 커밋은 빈 트리를 기준으로 본다. 경로별로 `git --no-replace-objects --literal-pathspecs ls-tree -z <커밋> -- <후보>`의 정확한 이름·mode·object ID를 prepared 항목과 비교한다. NUL로 레코드를 구분하며 줄바꿈·필터 변환 전의 작업 트리 해시로 blob 비교를 대신하지 않는다. 삭제는 부모에 있고 결과에 없어야 하며 승인된 추적 해제의 로컬 파일은 유지해야 한다. 추가 경로·누락·불일치·조회 실패가 있으면 완료와 재시도를 보류한다. 기존 사용자 index와 작업 트리는 [Staging](commit-check.md#staging)의 보존 근거와 비교하고, 후속 사용자 변경은 되돌리지 않는다.
+3. 후보 커밋과 실제 부모를 확인한다. `git --no-replace-objects diff --no-ext-diff --no-textconv --no-renames --name-status -z <부모> <커밋>`의 전체 경로·A/M/D 상태를 의도 파일과 대조한다. 첫 커밋은 빈 트리를 기준으로 본다. 경로별로 `git --no-replace-objects --literal-pathspecs ls-tree -z <커밋> -- <후보>`의 정확한 이름·mode·object ID를 prepared 항목과 비교한다. NUL로 레코드를 구분하며 줄바꿈·필터 변환 전의 작업 트리 해시로 blob 비교를 대신하지 않는다. 삭제는 부모에 있고 결과에 없어야 하며 승인된 추적 해제의 로컬 파일은 유지해야 한다. 추가 경로·누락·불일치·조회 실패가 있으면 완료와 재시도를 보류한다. 커밋이 맞으면 기존 사용자 index와 작업 트리를 [보존 지문으로 대조](#보존-지문-대조)한다. 후속 사용자 변경은 되돌리지 않는다.
 4. 기록된 관련 파일 내용과 현재 작업 트리를 비교한다. 성공 이후 새 scope 변경이 있다면 이미 완료한 commit의 복구와 새로운 변경을 구분한다.
 5. 일치가 확인되면 committed SHA를 의도 파일·commit 보고·task.md에 기록한다([Commit Intent](commit-check.md#commit-intent)의 성공 순서). 구현·검증·커밋을 다시 하지 않고 누락된 완료/집계/포인터 단계만 복구한다.
 6. 확인이 불충분하거나 실제 commit 내용이 검증 snapshot과 다르면 blocked로 기록하고 차이를 설명한다. trailer만으로 성공을 인정하거나 중복 commit을 시도하지 않는다.
 
+### 보존 지문 대조
+
+커밋이 있었는지는 위의 두 절로 먼저 정한다. 지문이 같다는 이유만으로 커밋 성공을 인정하지 않는다. 그다음 표에서 위부터 처음 맞는 행을 따른다. 앞의 두 행이 아니면 task.md의 [보존 지문](commit-check.md#보존-지문)에 적힌 후보 목록으로 세 묶음을 다시 계산한다. 해결되지 않은 커밋 의도 때문에 대조할 때는 줄에 `끝남` 표시가 있어도 그 줄로 계산한다. 줄을 적은 뒤 이 Task의 후보가 늘었으면 늘어난 경로도 작업 트리에서 뺀다. 적힌 HEAD는 그 뒤에 생긴 커밋을 찾는 기준이며, HEAD가 달라진 것만으로 다름으로 보지 않는다.
+
+| 결과 | 조건 | 다음 행동 |
+| :--- | :--- | :--- |
+| 커밋 단계 끝남 | 보존 지문 줄에 `끝남` 표시가 있다. 줄이 없으면 Commit Status가 committed이고 commit 보고에 대조 결과가 있거나, Task가 이미 done이다. 해결되지 않은 커밋 의도(prepared·failed)가 있으면 이 행이 아니다 | **대조 안 함** — Task가 done이면 [done 뒤](#done-뒤-완료-처리-중단), done이 아니고 Commit Status가 committed면 [커밋 확인 뒤](#커밋-확인-뒤-완료-처리-중단) 완료 처리 절을 따른다. 둘 다 아니면(다시 열었거나 재검사로 되돌린 Task) task.md의 재개 단계로 이어 간다 |
+| 추가 전 | 이 Task가 후보를 추가했다는 기록(보존 지문 줄이나 추가했다고 적은 Staging 결과), 커밋 의도, 이 Task의 커밋이 모두 없다. 사용자가 직접 stage한 후보와 그 index를 점검한 기록만 있어도 같다 | **다음 단계** — 대조하지 않고 Task의 다음 적용 단계로 진행한다 |
+| 확인할 수 없음 | 줄이 없거나 형식이 다르다. 후보 목록을 읽을 수 없거나, 줄에 적힌 후보 수와 목록의 경로 수가 다르다. 기록이나 지금 계산에 읽지 못한 항목이 있다 | **차단** — 사용자 변경을 그대로 두고 복구와 재시도를 멈춘다. 빠진 근거와 필요한 확인을 blocker로 남긴다. 사용자가 지금 상태로 이어 가도 된다고 확인하면 `다름`과 같이 적고 이어 간다 |
+| 다름 | 개수나 SHA256이 다른 묶음이 있다 | **보류** — 다른 묶음의 이름을 알리고 아무것도 되돌리지 않는다. 사용자가 나중에 한 변경이라고 확인하면 그 확인을 task.md에 적고, 커밋 전이면 지문을 새로 쓴 뒤 이어 간다. 응답할 사용자가 없으면 blocker로 남긴다 |
+| 같음 | 세 묶음이 모두 같다 | **계속** — 남은 단계를 이어 간다 |
+
+사용자 확인 없이 지난 상태의 지문을 만들어 넣지 않는다.
+
 ### 커밋 확인 뒤 완료 처리 중단
 
-현재 실행의 task.md Commit Status가 committed이고 commit 보고에 확인한 SHA와 대조 결과가 있는데, Task가 아직 done이 아니면 적용한다. 의도 파일은 완료 정리에서 이미 지워졌거나 이름이 바뀌었을 수 있다. [항목별 소유 확인](commit-check.md#task-폴더의-소유-확인)과 이동 전 기록에 있는 원래·옮긴 경로를 현재 보호 상태와 대조한다.
+현재 실행의 task.md Commit Status가 committed이고 commit 보고에 확인한 SHA와 대조 결과가 있는데, Task가 아직 done이 아니면 적용한다. [보존 지문](commit-check.md#보존-지문) 줄이 있는데 `끝남`이 없으면 [대조](#보존-지문-대조)부터 한다. 의도 파일은 완료 정리에서 이미 지워졌거나 이름이 바뀌었을 수 있다. [항목별 소유 확인](commit-check.md#task-폴더의-소유-확인)과 이동 전 기록에 있는 원래·옮긴 경로를 현재 보호 상태와 대조한다.
 
 현재 실행의 완료 재검사가 Task를 미완료 단계로 되돌렸다면 [재개 순서](#resume-order)의 Progress·Resume Stage·blocker 확인을 먼저 적용한다. 그 근거는 task.md에 있다. 필요한 단계나 제품 변경 승인이 남아 있으면 완료 복구를 보류한다.
 
@@ -172,7 +186,7 @@ current Status의 보류 줄이 가리키는 실제 task.md의 `Status: done`을
 
 ### done 뒤 완료 처리 중단
 
-Task Status가 done인데 그 뒤의 완료 처리가 끝나지 않았으면 적용한다. 같은 Task의 history 완료 기록(줄 맨 앞의 `## [기록 N] task-done-<plan-id>-<task-id>`)이 없거나, current가 아직 그 Task를 가리키는데 Phase·Plan·current가 그 done을 반영하지 않은 경우다. 커밋한 Task와 커밋 없이 완료한 Task가 모두 해당한다. 활성 Task를 재개할 때와, 사용자가 Task를 지정해 빠진 완료 기록을 요청할 때([prj-memory-tidy](../../memory-tidy/SKILL.md) 11번의 안내) 쓴다. [History](conventions.md#history) 규칙 적용 전에 done이 된 Task(적용 시점은 tidy 11번과 같다)는 대상이 아니다.
+Task Status가 done인데 그 뒤의 완료 처리가 끝나지 않았으면 적용한다. 같은 Task의 history 완료 기록(줄 맨 앞의 `## [기록 N] task-done-<plan-id>-<task-id>`)이 없거나, current가 아직 그 Task를 가리키는데 Phase·Plan·current가 그 done을 반영하지 않은 경우다. 커밋한 Task와 커밋 없이 완료한 Task가 모두 해당한다. 활성 Task를 재개할 때와, 사용자가 Task를 지정해 빠진 완료 기록을 요청할 때([prj-memory-tidy](../../memory-tidy/SKILL.md) 11번의 안내) 쓴다. [History](conventions.md#history) 규칙 적용 전에 done이 된 Task(적용 시점은 tidy 11번과 같다)는 대상이 아니다. [보존 지문](commit-check.md#보존-지문) 줄이 있는데 `끝남`이 없으면 [대조](#보존-지문-대조)부터 한다.
 
 1. done 근거를 확인한다. 커밋한 Task는 [커밋 확인 뒤 완료 처리 중단](#커밋-확인-뒤-완료-처리-중단) 1번처럼 SHA와 trailer를, 커밋 없이 완료한 Task는 Completion Check와 Workflow commit 행의 사유를 본다. 근거가 맞지 않으면 Status·집계·기록을 바꾸지 않고 차이를 보고한다. 구현·검증·커밋은 다시 하지 않는다.
 2. `task-done`을 쓰기 전에 [통합 완료 검사](commit-check.md#통합-완료-검사)를 다시 실행한다. current가 그 Task를 가리키면 그 결과는 [완료 직후 Task 기록 재검사](commit-check.md#완료-직후-task-기록-재검사)로 처리한다. current가 이미 다른 Task로 옮겨 갔으면 exit 0이 아닌 결과를 고치지 않고 보고한 뒤 멈춘다.
